@@ -65,10 +65,13 @@ Fedora 43 and 44. A missing crate fails the build. Get explicit approval
 before vendoring any Rust crates for Fedora. Fedora 46 currently uses the Rawhide
 COPR chroot. Fedora 43 remains a compatibility target after end of life.
 
-The EPEL specs request compatible packaged crates and features through
-`crate(name/feature)` BuildRequires. EPEL 9 builds the PyO3 extension directly
-with Cargo. EPEL 10 and Fedora use Maturin. Each target rebuilds its own
-SRPM and checks the resulting packages in a clean container.
+The EPEL specs use short RPM names such as `rust-clap+derive-devel`.
+Keep `+default` when the crate uses its default features so DNF also pulls
+their dependencies. EL10 uses short `crate(name/feature)` requirements for
+confy and PyO3 because Rocky and Stream package them under different names.
+EPEL 9 builds the PyO3 extension directly with Cargo. EPEL 10 and Fedora use
+Maturin. Each target rebuilds its own SRPM and checks the resulting packages
+in a clean container.
 
 ### EPEL Rust dependencies
 
@@ -98,7 +101,10 @@ for compilation. It fails on missing crate sources or unused fallbacks.
 When the workspace or repositories change, run these checks.
 
 1. Run `cargo2rpm --path Cargo.toml buildrequires --with-check --all-features`
-   on a system with cargo2rpm. Compare its output with both EPEL specs.
+   on a system with cargo2rpm. Match the generated version ranges and
+   features to the short package names in each EPEL spec using DNF.
+   Compare the selected source and feature RPMs on every target. Keep the
+   full version range wherever shortening it would lose a required package.
    Include `pyo3/extension-module` and the dependencies of any fallbacks.
    Cargo resolves test and optional dependencies even for release builds.
 2. In each target with EPEL and CRB enabled, run

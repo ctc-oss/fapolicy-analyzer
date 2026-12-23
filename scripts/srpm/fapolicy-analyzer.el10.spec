@@ -65,41 +65,43 @@ BuildRequires: lmdb-devel
 
 # Cargo resolves all workspace members, including optional and test dependencies.
 # Include the RPM dependencies of the crates in Source2.
-BuildRequires: (crate(arc-swap/default) >= 1.0.0 with crate(arc-swap/default) < 2.0.0~)
-BuildRequires: (crate(ariadne/default) >= 0.4.0 with crate(ariadne/default) < 0.5.0~)
-BuildRequires: (crate(assert_matches/default) >= 1.5.0 with crate(assert_matches/default) < 2.0.0~)
-BuildRequires: (crate(bitflags/default) >= 1.0.0 with crate(bitflags/default) < 2.0.0~)
-BuildRequires: (crate(cc/default) >= 1.0.0 with crate(cc/default) < 2.0.0~)
-BuildRequires: (crate(chrono/default) >= 0.4.0 with crate(chrono/default) < 0.5.0~)
-BuildRequires: (crate(clap/default) >= 4.5.0 with crate(clap/default) < 5.0.0~)
-BuildRequires: (crate(clap/derive) >= 4.5.0 with crate(clap/derive) < 5.0.0~)
-BuildRequires: (crate(confy/default) >= 0.4.0 with crate(confy/default) < 0.5.0~)
-BuildRequires: (crate(digest/default) >= 0.10.0 with crate(digest/default) < 0.11.0~)
-BuildRequires: (crate(directories/default) >= 6.0.0 with crate(directories/default) < 7.0.0~)
-BuildRequires: (crate(env_logger/default) >= 0.11.0 with crate(env_logger/default) < 0.12.0~)
-BuildRequires: (crate(human-panic/default) >= 2.0.0 with crate(human-panic/default) < 3.0.0~)
-BuildRequires: (crate(indoc/default) >= 2.0.0 with crate(indoc/default) < 3.0.0~)
-BuildRequires: (crate(is_executable/default) >= 1.0.0 with crate(is_executable/default) < 2.0.0~)
-BuildRequires: (crate(libc/default) >= 0.2.66 with crate(libc/default) < 0.3.0~)
-BuildRequires: (crate(log/default) >= 0.4.0 with crate(log/default) < 0.5.0~)
-BuildRequires: (crate(log/std) >= 0.4.21 with crate(log/std) < 0.5.0~)
-BuildRequires: (crate(nom/default) >= 7.1.0 with crate(nom/default) < 8.0.0~)
-BuildRequires: (crate(notify/default) >= 8.1.0 with crate(notify/default) < 9.0.0~)
-BuildRequires: (crate(pkg-config/default) >= 0.3.0 with crate(pkg-config/default) < 0.4.0~)
-BuildRequires: (crate(pyo3/abi3-py39) >= 0.29.0 with crate(pyo3/abi3-py39) < 0.30.0~)
-BuildRequires: (crate(pyo3/auto-initialize) >= 0.29.0 with crate(pyo3/auto-initialize) < 0.30.0~)
-BuildRequires: (crate(pyo3/default) >= 0.29.0 with crate(pyo3/default) < 0.30.0~)
-BuildRequires: (crate(pyo3/extension-module) >= 0.29.0 with crate(pyo3/extension-module) < 0.30.0~)
-BuildRequires: (crate(pyo3/py-clone) >= 0.29.0 with crate(pyo3/py-clone) < 0.30.0~)
-BuildRequires: (crate(rayon/default) >= 1.5.0 with crate(rayon/default) < 2.0.0~)
-BuildRequires: (crate(serde/default) >= 1.0.0 with crate(serde/default) < 2.0.0~)
-BuildRequires: (crate(serde/derive) >= 1.0.0 with crate(serde/derive) < 2.0.0~)
-BuildRequires: (crate(sha2/default) >= 0.10.0 with crate(sha2/default) < 0.11.0~)
-BuildRequires: (crate(similar/default) >= 2.1.0 with crate(similar/default) < 3.0.0~)
-BuildRequires: (crate(strip-ansi-escapes/default) >= 0.2.0 with crate(strip-ansi-escapes/default) < 0.3.0~)
-BuildRequires: (crate(tempfile/default) >= 3.3.0 with crate(tempfile/default) < 4.0.0~)
-BuildRequires: (crate(thiserror/default) >= 2.0.0 with crate(thiserror/default) < 3.0.0~)
-BuildRequires: crate(bindgen/default) >= 0.63.0
+BuildRequires: rust-arc-swap+default-devel
+BuildRequires: rust-ariadne+default-devel
+BuildRequires: rust-assert_matches+default-devel
+BuildRequires: rust-bindgen+default-devel
+BuildRequires: rust-bitflags1+default-devel
+BuildRequires: rust-cc+default-devel
+BuildRequires: rust-chrono+default-devel
+BuildRequires: rust-clap+default-devel
+BuildRequires: rust-clap+derive-devel
+BuildRequires: rust-digest0.10+default-devel
+BuildRequires: rust-directories+default-devel
+BuildRequires: rust-env_logger+default-devel
+BuildRequires: rust-human-panic+default-devel
+BuildRequires: rust-indoc+default-devel
+BuildRequires: rust-is_executable+default-devel
+BuildRequires: rust-libc+default-devel
+BuildRequires: rust-log+default-devel
+BuildRequires: rust-log+std-devel
+BuildRequires: rust-nom7+default-devel
+BuildRequires: rust-notify+default-devel
+BuildRequires: rust-pkg-config+default-devel
+BuildRequires: rust-rayon+default-devel
+BuildRequires: rust-serde+default-devel
+BuildRequires: rust-serde+derive-devel
+BuildRequires: rust-sha2_0.10+default-devel
+BuildRequires: rust-similar2+default-devel
+BuildRequires: rust-strip-ansi-escapes+default-devel
+BuildRequires: rust-tempfile+default-devel
+BuildRequires: rust-thiserror+default-devel
+
+# Rocky and Stream use different RPM names for confy and PyO3.
+BuildRequires: crate(confy/default) < 0.5.0~
+BuildRequires: crate(pyo3/abi3-py39) < 0.30.0~
+BuildRequires: crate(pyo3/auto-initialize) < 0.30.0~
+BuildRequires: crate(pyo3/default) < 0.30.0~
+BuildRequires: crate(pyo3/extension-module) < 0.30.0~
+BuildRequires: crate(pyo3/py-clone) < 0.30.0~
 
 %global module          fapolicy_analyzer
 

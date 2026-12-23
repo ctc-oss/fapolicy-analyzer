@@ -121,10 +121,16 @@ class ArchiveTest(unittest.TestCase):
         for target, gaps in vendor.GAPS.items():
             spec = Path(__file__).with_name(f"fapolicy-analyzer.{target}.spec").read_text()
             self.assertIn("vendor-rs-%{version}." + target + ".tar.gz", spec)
-            self.assertIn("crate(pyo3/extension-module)", spec)
-            self.assertEqual("crate(pyo3-log/default)" in spec, target == "el9")
+            self.assertIn("BuildRequires: rust-clap+derive-devel", spec)
+            self.assertEqual("BuildRequires: rust-pyo3-log+default-devel" in spec, target == "el9")
+            for feature in ("abi3-py39", "auto-initialize", "default", "extension-module", "py-clone"):
+                self.assertTrue(
+                    f"rust-pyo3_0.29+{feature}-devel" in spec or f"crate(pyo3/{feature})" in spec,
+                    f"Missing PyO3 feature {feature} for {target}",
+                )
             for name, *_ in gaps:
                 self.assertNotIn(f"crate({name}/", spec)
+                self.assertNotIn(f"BuildRequires: rust-{name}+", spec)
 
     def test_failed_or_empty_buildrequires_stops_before_dnf(self):
         script = Path(__file__).resolve().parents[1] / "lock2dnf.sh"
