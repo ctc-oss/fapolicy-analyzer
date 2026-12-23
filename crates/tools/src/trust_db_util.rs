@@ -13,26 +13,30 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use std::fs::File;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::io::{BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use clap::Parser;
-use lmdb::{Cursor, DatabaseFlags, Environment, Transaction, WriteFlags};
+use lmdb::{Cursor, DatabaseFlags, Environment, EnvironmentFlags, Transaction, WriteFlags};
 use thiserror::Error;
 
 use fapolicy_app::cfg;
-use fapolicy_daemon::fapolicyd::TRUST_LMDB_NAME;
-use fapolicy_trust::db::DB;
+use fapolicy_daemon::fapolicyd::{TRUST_LMDB_NAME, TRUST_LMDB_PATH};
 use fapolicy_trust::read::rpm_trust;
 use fapolicy_trust::stat::Status::{Discrepancy, Missing, Trusted};
 use fapolicy_trust::{check, load, parse, read, Trust};
 use fapolicy_util::sha::sha256_digest;
 
-use crate::Error::{DirTrustError, TrustError};
+use crate::Error::{DirTrustError, ScratchOnly};
 use crate::Subcommand::{Add, Check, Clear, Count, Del, Dump, Init, Load, Search};
+
+#[cfg(test)]
+#[path = "trust_db_util/tests.rs"]
+mod tests;
 
 /// An Error that can occur in this app
 #[derive(Error, Debug)]
@@ -58,6 +62,9 @@ pub enum Error {
     #[error("cant trust a directory")]
     DirTrustError,
 
+    #[error("Refusing to write ({0}). Use --scratch with an explicit, isolated legacy test directory. For daemon trust edits, use file changesets in fapolicy-analyzer.")]
+    ScratchOnly(&'static str),
+
     #[error("file io error, {0}")]
     FileError(#[from] io::Error),
 
@@ -69,7 +76,12 @@ pub enum Error {
 }
 
 #[derive(Parser)]
-#[clap(name = "Trust DB Util", version = "1.5.1")]
+#[clap(
+    name = "Trust DB Util",
+    version = "1.5.1",
+    about = "Inspect active LMDB records without a trust file overlay",
+    after_help = "Writes require --scratch and a separate legacy test directory. For real trust edits, use file changesets in fapolicy-analyzer."
+)]
 struct Opts {
     #[clap(subcommand)]
     cmd: Subcommand,
@@ -78,9 +90,12 @@ struct Opts {
     #[clap(short, long)]
     verbose: bool,
 
-    /// The fapolicyd database directory
-    /// Defaults to XDG conf value
-    dbdir: Option<String>,
+    /// Permit writes to an explicitly selected legacy test database only
+    #[clap(long)]
+    scratch: bool,
+
+    /// Database directory (reads default to the configured directory)
+    dbdir: Option<PathBuf>,
 }
 
 #[derive(Parser)]
@@ -93,13 +108,13 @@ enum Subcommand {
     Add(AddRecOpts),
     /// Remove a file from the trust database
     Del(DelRecOpts),
-    /// Dump all trust entries to file or stdout
+    /// Dump active LMDB entries to file or stdout without a trust file overlay
     Dump(DumpDbOpts),
-    /// Search for a trust entry
+    /// Search for an active LMDB entry
     Search(SearchDbOpts),
-    /// Check trust status
+    /// Check active LMDB entries against disk without a trust file overlay
     Check(CheckDbOpts),
-    /// Count the number of trust entries
+    /// Count active LMDB entries
     Count(CountOpts),
     /// Load file trust entries
     Load(LoadOpts),
@@ -146,14 +161,14 @@ struct DelRecOpts {
 
 #[derive(Parser)]
 struct DumpDbOpts {
-    /// Optional file
+    /// Create a new output file (defaults to stdout)
     #[clap(short, long)]
     outfile: Option<String>,
 }
 
 #[derive(Parser)]
 struct SearchDbOpts {
-    /// File to delete
+    /// Path to find
     #[clap(long)]
     key: String,
 }
@@ -174,61 +189,121 @@ struct LoadOpts {
 #[derive(Parser)]
 struct CountOpts {}
 
-fn main() -> Result<(), Error> {
+fn main() {
     fapolicy_tools::setup_human_panic();
     env_logger::init();
 
-    let sys_conf = cfg::All::load()?;
-    let all_opts: Opts = Opts::parse();
-    let trust_db_path = match all_opts.dbdir {
-        Some(ref p) => Path::new(p),
-        None => Path::new(&sys_conf.system.trust_lmdb_path),
-    };
-
-    if !trust_db_path.exists() {
-        panic!("dbdir does not exist")
-    } else if !trust_db_path.is_dir() {
-        panic!("dbdir must be a directory")
-    }
-
-    if all_opts.verbose {
-        println!("opening trust db at {}", trust_db_path.to_string_lossy());
-    }
-
-    let env = Environment::new()
-        .set_max_dbs(1)
-        .set_map_size(104857600)
-        .open(trust_db_path)?;
-
-    match all_opts.cmd {
-        Clear(opts) => clear(opts, &sys_conf, &env),
-        Init(opts) => init(opts, all_opts.verbose, &sys_conf, &env),
-        Add(opts) => add(opts, &sys_conf, &env),
-        Del(opts) => del(opts, &sys_conf, &env),
-        Dump(opts) => dump(opts, &sys_conf),
-        Search(opts) => find(opts, &sys_conf, &env),
-        Check(opts) => check(opts, &sys_conf),
-        Count(opts) => count(opts, &sys_conf, &env),
-        Load(opts) => load(opts, all_opts.verbose, &sys_conf, &env),
+    let opts = Opts::parse();
+    if let Err(e) = cfg::All::load()
+        .map_err(Error::from)
+        .and_then(|cfg| run(opts, &cfg, &mut io::stdout()))
+    {
+        eprintln!("{e}");
+        std::process::exit(1);
     }
 }
 
-fn clear(_: ClearOpts, _: &cfg::All, env: &Environment) -> Result<(), Error> {
-    if let Ok(db) = env.open_db(Some(TRUST_LMDB_NAME)) {
-        let mut tx = env.begin_rw_txn()?;
-        tx.clear_db(db)?;
-        tx.commit()?;
+fn run(opts: Opts, cfg: &cfg::All, out: &mut dyn Write) -> Result<(), Error> {
+    let configured = Path::new(&cfg.system.trust_lmdb_path);
+    let path = opts.dbdir.as_deref().unwrap_or(configured);
+    if opts.verbose {
+        if matches!(opts.cmd, Dump(_) | Search(_) | Check(_) | Count(_)) {
+            eprintln!(
+                "active LMDB without a trust file overlay: {}",
+                path.display()
+            );
+        } else {
+            eprintln!("trust database directory: {}", path.display());
+        }
+    }
+    let initialize = matches!(opts.cmd, Init(_));
+    let writer = || {
+        if !opts.scratch || opts.dbdir.is_none() {
+            return Err(ScratchOnly("missing --scratch or directory"));
+        }
+        if !initialize && !path.join("data.mdb").try_exists()? {
+            return Err(ScratchOnly("initialize the scratch database first"));
+        }
+        open_scratch(path, configured)
     };
 
+    match opts.cmd {
+        Dump(args) => dump(args, path, out),
+        Search(args) => find(args, path, out),
+        Check(_) => check(path, out),
+        Count(_) => count(path, out),
+        Clear(_) => clear(&writer()?),
+        Init(args) => init(args, opts.verbose, cfg, &writer()?),
+        Add(args) => add(args, &writer()?),
+        Del(args) => del(args, &writer()?),
+        Load(args) => load(args, opts.verbose, &writer()?),
+    }
+}
+
+fn open_scratch(path: &Path, configured: &Path) -> Result<Environment, Error> {
+    let path = path.canonicalize()?;
+    let selected = path.metadata()?;
+    if !selected.is_dir() {
+        return Err(ScratchOnly("expected a directory"));
+    }
+    // Compare filesystem identities to catch symlinks and bind mounts, even
+    // when the analyzer configuration points away from the live default.
+    for protected in [configured, Path::new(TRUST_LMDB_PATH)] {
+        match protected.metadata() {
+            Ok(dir) if (dir.dev(), dir.ino()) == (selected.dev(), selected.ino()) => {
+                return Err(ScratchOnly("daemon directory"));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    for name in ["data.mdb", "lock.mdb"] {
+        match fs::symlink_metadata(path.join(name)) {
+            Ok(file) if !file.is_file() || file.nlink() != 1 => {
+                return Err(ScratchOnly("linked or nonregular database file"));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if path.join("data.mdb").try_exists()? {
+        // The unnamed database is LMDB's catalog. Reject even partially
+        // published layouts (orphan slots, absent or malformed current key).
+        let env = Environment::new()
+            .set_flags(EnvironmentFlags::READ_ONLY)
+            .open_with_permissions(&path, 0o660)?;
+        let catalog = env.open_db(None)?;
+        let tx = env.begin_ro_txn()?;
+        let mut cursor = tx.open_ro_cursor(catalog)?;
+        if cursor
+            .iter()
+            .any(|(key, _)| key != TRUST_LMDB_NAME.as_bytes())
+        {
+            return Err(ScratchOnly("nonlegacy database layout"));
+        }
+    }
+
+    Ok(Environment::new()
+        .set_max_dbs(1)
+        .set_map_size(104857600)
+        .open_with_permissions(&path, 0o600)?)
+}
+
+fn clear(env: &Environment) -> Result<(), Error> {
+    let db = env.open_db(Some(TRUST_LMDB_NAME))?;
+    let mut tx = env.begin_rw_txn()?;
+    tx.clear_db(db)?;
+    tx.commit()?;
     Ok(())
 }
 
 fn init(opts: InitOpts, verbose: bool, cfg: &cfg::All, env: &Environment) -> Result<(), Error> {
-    if opts.force {
-        clear(ClearOpts {}, cfg, env)?;
-    }
-
     let db = env.create_db(Some(TRUST_LMDB_NAME), DatabaseFlags::DUP_SORT)?;
+    if opts.force {
+        clear(env)?;
+    }
 
     if opts.empty {
         return Ok(());
@@ -284,7 +359,7 @@ fn init(opts: InitOpts, verbose: bool, cfg: &cfg::All, env: &Environment) -> Res
     Ok(())
 }
 
-fn load(opts: LoadOpts, verbose: bool, _: &cfg::All, env: &Environment) -> Result<(), Error> {
+fn load(opts: LoadOpts, verbose: bool, env: &Environment) -> Result<(), Error> {
     let source = match PathBuf::from(&opts.path) {
         source if source.is_dir() => read::from_dir(&source)?,
         source => read::from_file(&source)?,
@@ -311,7 +386,7 @@ fn load(opts: LoadOpts, verbose: bool, _: &cfg::All, env: &Environment) -> Resul
     Ok(())
 }
 
-fn add(opts: AddRecOpts, _: &cfg::All, env: &Environment) -> Result<(), Error> {
+fn add(opts: AddRecOpts, env: &Environment) -> Result<(), Error> {
     let trust = new_trust_record(&opts.path)?;
     let db = env.open_db(Some(TRUST_LMDB_NAME))?;
     let mut tx = env.begin_rw_txn()?;
@@ -322,7 +397,7 @@ fn add(opts: AddRecOpts, _: &cfg::All, env: &Environment) -> Result<(), Error> {
     Ok(())
 }
 
-fn del(opts: DelRecOpts, _: &cfg::All, env: &Environment) -> Result<(), Error> {
+fn del(opts: DelRecOpts, env: &Environment) -> Result<(), Error> {
     let db = env.open_db(Some(TRUST_LMDB_NAME))?;
     let mut tx = env.begin_rw_txn()?;
     tx.del(db, &opts.path, None)?;
@@ -331,39 +406,37 @@ fn del(opts: DelRecOpts, _: &cfg::All, env: &Environment) -> Result<(), Error> {
     Ok(())
 }
 
-fn find(opts: SearchDbOpts, _: &cfg::All, env: &Environment) -> Result<(), Error> {
-    let db = env.open_db(Some(TRUST_LMDB_NAME))?;
-    let tx = env.begin_ro_txn()?;
-    match tx.get(db, &opts.key) {
-        Ok(e) => println!("{}", String::from_utf8(Vec::from(e))?),
-        Err(_) => println!("entry not found"),
-    };
-
+fn find(opts: SearchDbOpts, path: &Path, out: &mut dyn Write) -> Result<(), Error> {
+    let result = load::with_active_db(path, |tx, db, _| match tx.get(db, &opts.key) {
+        Ok(value) => Ok(Some(value.to_vec())),
+        Err(lmdb::Error::NotFound) => Ok(None),
+        Err(e) => Err(e.into()),
+    })?;
+    match result {
+        Some(value) => writeln!(out, "{}", String::from_utf8(value)?)?,
+        None => writeln!(out, "entry not found")?,
+    }
     Ok(())
 }
 
-fn dump(opts: DumpDbOpts, cfg: &cfg::All) -> Result<(), Error> {
-    let db = load_trust_db(cfg)?;
-
-    match opts.outfile {
-        None => {
-            for (_, v) in db.iter() {
-                println!("{}", v.trusted)
-            }
-        }
-        Some(path) => {
-            let mut f = File::create(path)?;
-            for (_, v) in db.iter() {
-                f.write_all(format!("{}\n", v.trusted).as_bytes())?;
-            }
-        }
+fn dump(opts: DumpDbOpts, path: &Path, out: &mut dyn Write) -> Result<(), Error> {
+    let db = load::from_lmdb(path)?;
+    // Never truncate an existing file, including an alias of data.mdb.
+    let mut file;
+    let dest: &mut dyn Write = if let Some(path) = opts.outfile {
+        file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        &mut file
+    } else {
+        out
     };
-
+    for (_, v) in db.iter() {
+        writeln!(dest, "{}", v.trusted)?;
+    }
     Ok(())
 }
 
-fn check(_: CheckDbOpts, cfg: &cfg::All) -> Result<(), Error> {
-    let db = load_trust_db(cfg)?;
+fn check(path: &Path, out: &mut dyn Write) -> Result<(), Error> {
+    let db = load::from_lmdb(path)?;
 
     let t = SystemTime::now();
     let db = check::disk_sync(&db)?;
@@ -371,39 +444,30 @@ fn check(_: CheckDbOpts, cfg: &cfg::All) -> Result<(), Error> {
 
     for (_, v) in db.iter() {
         match &v.status {
-            Some(Missing(t)) => println!("missing: {}", t.path),
-            Some(Discrepancy(t, _)) => println!("mismatch: {}", t.path),
+            Some(Missing(t)) => writeln!(out, "missing: {}", t.path)?,
+            Some(Discrepancy(t, _)) => writeln!(out, "mismatch: {}", t.path)?,
             Some(Trusted(_, _)) => {}
             None => {}
         }
     }
 
     let count = db.iter().count();
-    println!(
-        "checked {} entries in {} seconds",
+    writeln!(
+        out,
+        "checked {} active LMDB entries in {} seconds",
         count,
         duration.as_secs()
-    );
+    )?;
 
     Ok(())
 }
 
-fn load_trust_db(cfg: &cfg::All) -> Result<DB, Error> {
-    load::trust_db(
-        &PathBuf::from(&cfg.system.trust_lmdb_path),
-        &PathBuf::from(&cfg.system.trust_dir_path),
-        Some(&PathBuf::from(&cfg.system.trust_file_path)),
-    )
-    .map_err(TrustError)
-}
-
-fn count(_: CountOpts, _: &cfg::All, env: &Environment) -> Result<(), Error> {
-    let db = env.open_db(Some(TRUST_LMDB_NAME))?;
-    let tx = env.begin_ro_txn()?;
-    let mut c = tx.open_ro_cursor(db)?;
-    let cnt = c.iter().count();
-    println!("{cnt}");
-
+fn count(path: &Path, out: &mut dyn Write) -> Result<(), Error> {
+    let cnt = load::with_active_db(path, |tx, db, _| {
+        let mut cursor = tx.open_ro_cursor(db)?;
+        Ok(cursor.iter().count())
+    })?;
+    writeln!(out, "{cnt}")?;
     Ok(())
 }
 

@@ -1,0 +1,214 @@
+// Copyright Concurrent Technologies Corporation 2026
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use std::os::unix::fs::symlink;
+use tempfile::tempdir;
+
+fn config(path: &Path) -> cfg::All {
+    let mut cfg = cfg::All::default();
+    cfg.system.trust_lmdb_path = path.display().to_string();
+    cfg.system.trust_dir_path = path.join("trust.d").display().to_string();
+    cfg.system.trust_file_path = path.join("fapolicyd.trust").display().to_string();
+    cfg
+}
+
+fn invoke(cfg: &cfg::All, args: &[&str]) -> Result<String, Error> {
+    let opts = Opts::try_parse_from(std::iter::once("tdb").chain(args.iter().copied())).unwrap();
+    let mut output = Vec::new();
+    run(opts, cfg, &mut output)?;
+    Ok(String::from_utf8(output)?)
+}
+
+fn fixture(path: &Path, published: bool) {
+    let env = Environment::new().set_max_dbs(4).open(path).unwrap();
+    let legacy = env
+        .create_db(Some(TRUST_LMDB_NAME), DatabaseFlags::DUP_SORT)
+        .unwrap();
+    let mut tx = env.begin_rw_txn().unwrap();
+    tx.put(legacy, b"/stale", b"1 1 stale", WriteFlags::empty())
+        .unwrap();
+    tx.commit().unwrap();
+    if published {
+        let meta = env
+            .create_db(Some("trust.meta"), DatabaseFlags::empty())
+            .unwrap();
+        let slot = env
+            .create_db(Some("trust.slot_1"), DatabaseFlags::DUP_SORT)
+            .unwrap();
+        let mut tx = env.begin_rw_txn().unwrap();
+        tx.put(
+            meta,
+            b"current",
+            b"generation=6\nname=trust.slot_1\nentries=2\n",
+            WriteFlags::empty(),
+        )
+        .unwrap();
+        tx.put(
+            slot,
+            &path.join("first").display().to_string(),
+            b"1 2 aaa",
+            WriteFlags::empty(),
+        )
+        .unwrap();
+        tx.put(
+            slot,
+            &path.join("second").display().to_string(),
+            b"2 3 bbb",
+            WriteFlags::empty(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+}
+
+#[test]
+fn reads_use_selected_active_database_without_file_overlay() {
+    let configured = tempdir().unwrap();
+    let supplied = tempdir().unwrap();
+    let cfg = config(configured.path());
+    fixture(configured.path(), false);
+    fixture(supplied.path(), true);
+    fs::create_dir(&cfg.system.trust_dir_path).unwrap();
+    fs::write(&cfg.system.trust_file_path, "/overlay 1 xyz\n").unwrap();
+    let dir = supplied.path().to_str().unwrap();
+    let first = format!("{dir}/first");
+    let second = format!("{dir}/second");
+    let before = fs::read(supplied.path().join("data.mdb")).unwrap();
+    assert_eq!(invoke(&cfg, &["count"]).unwrap(), "1\n");
+    assert_eq!(invoke(&cfg, &[dir, "count"]).unwrap(), "2\n");
+    assert_eq!(
+        invoke(&cfg, &[dir, "search", "--key", &first]).unwrap(),
+        "1 2 aaa\n"
+    );
+    let dump = invoke(&cfg, &[dir, "dump"]).unwrap();
+    assert_eq!(dump.lines().count(), 2);
+    assert!(dump.contains(&format!("{first} 2 aaa\n")));
+    assert!(dump.contains(&format!("{second} 3 bbb\n")));
+    let check = invoke(&cfg, &[dir, "check"]).unwrap();
+    assert!(check.contains(&format!("missing: {first}\n")));
+    assert!(check.contains(&format!("missing: {second}\n")));
+    assert!(!check.contains("/overlay"));
+    assert!(!check.contains("/stale"));
+    let alias = supplied.path().join("alias");
+    symlink(supplied.path().join("data.mdb"), &alias).unwrap();
+    assert!(invoke(&cfg, &[dir, "dump", "--outfile", alias.to_str().unwrap()]).is_err());
+    assert_eq!(before, fs::read(supplied.path().join("data.mdb")).unwrap());
+}
+
+#[test]
+fn all_mutations_refuse_configured_or_published_data_even_with_scratch() {
+    let configured = tempdir().unwrap();
+    let published = tempdir().unwrap();
+    let cfg = config(configured.path());
+    fixture(configured.path(), false);
+    fixture(published.path(), true);
+    for path in [configured.path(), published.path()] {
+        let before = fs::read(path.join("data.mdb")).unwrap();
+        let dir = path.to_str().unwrap();
+        let alias = path.join("alias");
+        symlink(path, &alias).unwrap();
+        let cases: &[&[&str]] = &[
+            &["--scratch", dir, "init", "--empty", "--force"],
+            &[
+                "--scratch",
+                alias.to_str().unwrap(),
+                "init",
+                "--force",
+                "--empty",
+            ],
+            &["--scratch", dir, "add", "/unused"],
+            &["--scratch", dir, "del", "/stale"],
+            &["--scratch", dir, "load", "/unused"],
+            &["--scratch", dir, "clear"],
+        ];
+        for args in cases {
+            assert!(
+                matches!(invoke(&cfg, args), Err(ScratchOnly(_))),
+                "{args:?}"
+            );
+            // Compare the whole data file, including the current publication.
+            assert_eq!(before, fs::read(path.join("data.mdb")).unwrap());
+        }
+    }
+}
+
+#[test]
+fn incomplete_generation_layout_cannot_be_initialized_as_scratch() {
+    let configured = tempdir().unwrap();
+    let cfg = config(configured.path());
+    for name in ["trust.meta", "trust.slot_2"] {
+        let dir = tempdir().unwrap();
+        let env = Environment::new().set_max_dbs(1).open(dir.path()).unwrap();
+        env.create_db(Some(name), DatabaseFlags::empty()).unwrap();
+        drop(env);
+        let lock = dir.path().join("lock.mdb");
+        fs::remove_file(&lock).unwrap();
+        let args = [
+            "--scratch",
+            dir.path().to_str().unwrap(),
+            "init",
+            "--force",
+            "--empty",
+        ];
+        assert!(matches!(invoke(&cfg, &args), Err(ScratchOnly(_))));
+        assert_eq!(lock.metadata().unwrap().mode() & 0o007, 0);
+    }
+}
+
+#[test]
+fn scratch_rejects_links_to_individual_database_files() {
+    let configured = tempdir().unwrap();
+    let cfg = config(configured.path());
+    fixture(configured.path(), false);
+    for name in ["data.mdb", "lock.mdb"] {
+        let dir = tempdir().unwrap();
+        let original = configured.path().join(name);
+        let alias = dir.path().join(name);
+        let args = ["--scratch", dir.path().to_str().unwrap(), "init", "--empty"];
+        symlink(&original, &alias).unwrap();
+        assert!(matches!(invoke(&cfg, &args), Err(ScratchOnly(_))));
+        fs::remove_file(&alias).unwrap();
+        fs::hard_link(&original, &alias).unwrap();
+        assert!(matches!(invoke(&cfg, &args), Err(ScratchOnly(_))));
+    }
+}
+
+#[test]
+fn legacy_writes_require_explicit_directory_and_scratch_opt_in() {
+    let configured = tempdir().unwrap();
+    let scratch = tempdir().unwrap();
+    let cfg = config(configured.path());
+    let dir = scratch.path().to_str().unwrap();
+    assert!(matches!(
+        invoke(&cfg, &["--scratch", "init", "--empty"]),
+        Err(ScratchOnly(_))
+    ));
+    assert!(matches!(
+        invoke(&cfg, &[dir, "init", "--empty"]),
+        Err(ScratchOnly(_))
+    ));
+    assert!(!scratch.path().join("data.mdb").exists());
+    assert!(!configured.path().join("data.mdb").exists());
+    invoke(&cfg, &["--scratch", dir, "init", "--empty"]).unwrap();
+    for file in ["data.mdb", "lock.mdb"] {
+        assert_eq!(
+            scratch.path().join(file).metadata().unwrap().mode() & 0o077,
+            0
+        );
+    }
+    let file = scratch.path().join("example");
+    fs::write(&file, b"abc").unwrap();
+    let file = file.to_str().unwrap();
+    invoke(&cfg, &["--scratch", dir, "add", file]).unwrap();
+    assert!(matches!(invoke(&cfg, &[dir, "clear"]), Err(ScratchOnly(_))));
+    assert!(invoke(&cfg, &[dir, "search", "--key", file])
+        .unwrap()
+        .starts_with("2 3 "));
+    invoke(&cfg, &["--scratch", dir, "del", file]).unwrap();
+    assert_eq!(
+        invoke(&cfg, &[dir, "search", "--key", file]).unwrap(),
+        "entry not found\n"
+    );
+    assert_eq!(invoke(&cfg, &[dir, "count"]).unwrap(), "0\n");
+}
