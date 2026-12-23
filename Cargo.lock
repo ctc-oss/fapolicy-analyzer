@@ -522,6 +522,7 @@ dependencies = [
  "log",
  "nom",
  "strip-ansi-escapes",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

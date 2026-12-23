@@ -1,17 +1,53 @@
 .\" Manpage for the fapolicy-analyzer Trust CLI.
-.TH man 8 "30 Dec 2023" "1.0" "fapolicy-analyzer-cli-trust man page"
+.TH FAPOLICY-ANALYZER-CLI-TRUST 8 "December 2026" "fapolicy-analyzer"
 .SH NAME
-fapolicy-analyzer-cli-trust \- Configuration and analysis CLI for fapolicyd trust entries
+fapolicy-analyzer-cli-trust \- inspect the published fapolicyd trust database
 .SH SYNOPSIS
-Provides command line tool to assist with the configuration and management of fapolicyd trust.
-.P
-This tool allows setup and customization of trust entries suitable for a variety of use cases.
-
+.B fapolicy-analyzer-cli-trust
+.RB [ \-\-verbose ]
+.RI [ directory ]
+.I command
+.RI [ options ]
+.br
+.B fapolicy-analyzer-cli-trust
+.B \-\-scratch
+.I directory command
+.RI [ options ]
 .SH DESCRIPTION
-Provides File Access Policy Analyzer trust functionality from the command line.
-
+The commands
+.BR count ", " search ", " dump " and " check
+read the active LMDB database in the selected directory.
+The default directory comes from the analyzer configuration.
+The reader follows the name published in
+.B trust.meta
+and uses
+.B trust.db
+only when the metadata database or its current key is absent.
+Invalid metadata or a missing published database causes an error.
+Pending file trust edits are excluded.
+Use
+.B \-\-verbose
+to identify the source directory.
+.PP
+.B dump \-\-outfile
+requires a new file.
+The count includes duplicate records, but the analyzer model used by
+dump and check can represent only one record per path.
+.SH SCRATCH DATABASES
+Use file trust changesets in the analyzer for daemon trust edits.
+The commands
+.BR init ", " add ", " del ", " load " and " clear
+require
+.B \-\-scratch
+and an explicit, separate directory for a legacy test database.
+The configured and default daemon directories, their aliases, linked
+database files and published generation layouts are refused.
+.SH EXAMPLES
+.nf
+fapolicy-analyzer-cli-trust \-\-verbose count
+scratch=$(mktemp \-d)
+fapolicy-analyzer-cli-trust \-\-scratch "$scratch" init \-\-empty
+fapolicy-analyzer-cli-trust "$scratch" count
+.fi
 .SH SEE ALSO
 fapolicy-analyzer(8), fapolicyd.trust(5), fapolicyd(8)
-
-.SH BUGS
-No known bugs.
