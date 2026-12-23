@@ -1,4 +1,4 @@
-.PHONY: clean identify prepfs dnf vendor vendor-app vendor-py vendor-rs dep srpm
+.PHONY: clean identify prepfs dnf vendor vendor-app vendor-rs dnf-epel dep srpm
 .SILENT: clean
 
 OS_PRETTY_NAME = $(shell grep /etc/os-release -e "^PRETTY_NAME=" | tr -d '"' | cut -d= -f2 | cut -d: -f1)
@@ -19,31 +19,28 @@ prep_rpmbuild_dir:
 
 clean:
 	rm -f fapolicy-analyzer-${VERSION}.tar.gz
-	rm -f vendor-rs-${VERSION}.tar.gz
+	rm -f vendor-rs-${VERSION}.el9.tar.gz vendor-rs-${VERSION}.el10.tar.gz
 
 dnf: dnf-common
 
 dnf-common:
-	dnf install -y git which openssl-devel dbus-devel audit-libs-devel clang python3-devel python3-pip python3-toml python3-beautifulsoup4 python3-requests python3-babel itstool
+	dnf install -y git which openssl-devel dbus-devel audit-libs-devel clang python3-devel python3-pip python3-beautifulsoup4 python3-requests python3-babel itstool
 	dnf install -y python3-markdown2 || python3 -m pip install markdown2
-	dnf install -y rust-packaging
+	dnf install -y cargo-rpm-macros rpm-build
 
-ifeq ($(OS_ID),rhel)
-# we only need to vendor rust and python on rhel
-vendor: prep_rpmbuild_dir vendor-app vendor-doc vendor-py
-else
 vendor: prep_rpmbuild_dir vendor-app vendor-doc
+ifneq ($(filter %.el9.spec %.el10.spec,$(spec)),)
+dnf-common: dnf-epel
+dnf-epel:
+	dnf install -y cargo python3-tomli
+vendor: vendor-rs
 endif
 
 vendor-app:
 	git archive HEAD -o "fapolicy-analyzer-${VERSION}.tar.gz" --prefix=fapolicy-analyzer/
 
-vendor-py:
-	which spectool && spectool -g -C /tmp/rpmbuild/SOURCES/ \$(spec) || true
-
-vendor-rs:
-	./scripts/srpm/vendor-rs.sh ${VERSION}
-	cp vendor-rs-${VERSION}.tar.gz /tmp/rpmbuild/SOURCES/vendor-rs-${VERSION}.tar.gz
+vendor-rs: prep_rpmbuild_dir
+	./scripts/srpm/vendor-rs.sh ${VERSION} /tmp/rpmbuild/SOURCES/
 
 move-sources: prepfs
 	cp fapolicy-analyzer-${VERSION}.tar.gz /tmp/rpmbuild/SOURCES/

@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-# Only the EPEL 9 and 10 specs use this archive.
+# Prepare separate archives for the two EPEL specs.
 set -euo pipefail
 
 version=${1:?usage: vendor-rs.sh <package-version> [output-directory]}
@@ -23,5 +23,19 @@ out=${2:-.}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-cargo vendor --quiet --locked --versioned-dirs "$stage/vendor"
-tar czf "$out/vendor-rs-$version.tar.gz" -C "$stage" vendor
+cargo vendor --quiet --locked --versioned-dirs "$stage/all"
+mkdir -p "$out"
+for target in el9 el10; do
+    mkdir "$stage/$target"
+    python3 scripts/srpm/epel_vendor.py "$target" --stage "$stage/all" "$stage/$target/vendor"
+    archive="vendor-rs-$version.$target.tar.gz"
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+        -cf - -C "$stage/$target" vendor | gzip -n > "$stage/$archive"
+done
+
+# Publish only after both sets of checksums and versions pass.
+for target in el9 el10; do
+    archive="vendor-rs-$version.$target.tar.gz"
+    mv "$stage/$archive" "$out/$archive"
+    sha256sum "$out/$archive"
+done

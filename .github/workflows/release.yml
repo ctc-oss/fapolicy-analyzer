@@ -59,6 +59,7 @@ jobs:
             artifacts/source0/scripts/srpm/fapolicy-analyzer.el10.spec
             artifacts/source0/fapolicy-analyzer-*.tar.gz
             artifacts/source0/vendor-docs-*.tar.gz
-            artifacts/epel-rust/vendor-rs-*.tar.gz
+            artifacts/epel-rust/vendor-rs-*.el9.tar.gz
+            artifacts/epel-rust/vendor-rs-*.el10.tar.gz
             artifacts/srpm-artifacts-*/*.src.rpm
             artifacts/rpm-artifacts-*/*.rpm

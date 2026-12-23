@@ -114,6 +114,18 @@ class ArchiveTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "vendor contents"):
                 vendor.verify("test", registry)
 
+    def test_epel10_extra_and_spec_requirements(self):
+        self.assertEqual(
+            set(vendor.GAPS["el10"]) - set(vendor.GAPS["el9"]), {("pyo3-log", "0.13.5", "0.13.0", "0.14.0")}
+        )
+        for target, gaps in vendor.GAPS.items():
+            spec = Path(__file__).with_name(f"fapolicy-analyzer.{target}.spec").read_text()
+            self.assertIn("vendor-rs-%{version}." + target + ".tar.gz", spec)
+            self.assertIn("crate(pyo3/extension-module)", spec)
+            self.assertEqual("crate(pyo3-log/default)" in spec, target == "el9")
+            for name, *_ in gaps:
+                self.assertNotIn(f"crate({name}/", spec)
+
     def test_failed_or_empty_buildrequires_stops_before_dnf(self):
         script = Path(__file__).resolve().parents[1] / "lock2dnf.sh"
         env = dict(os.environ, PATH=f"{self.root}:/usr/bin:/bin")

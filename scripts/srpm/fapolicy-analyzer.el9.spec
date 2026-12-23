@@ -43,8 +43,8 @@ Source0:       %{url}/releases/download/v%{version}/%{name}-%{version}.tar.gz
 # vendored documentation sources, used to generate help docs
 Source1:       %{url}/releases/download/v%{version}/vendor-docs-%{version}.tar.gz
 
-# vendored rust dependencies
-Source2:       %{url}/releases/download/v%{version}/vendor-rs-%{version}.tar.gz
+# Only reviewed gaps in the EPEL registry
+Source2:       %{url}/releases/download/v%{version}/vendor-rs-%{version}.el9.tar.gz
 
 BuildRequires: python3-devel
 
@@ -60,6 +60,43 @@ BuildRequires: pkgconfig
 BuildRequires: audit-libs-devel
 BuildRequires: dbus-devel
 BuildRequires: lmdb-devel
+
+# Cargo resolves all workspace members, including optional and test dependencies.
+# Include the RPM dependencies of the crates in Source2.
+BuildRequires: (crate(ariadne/default) >= 0.4.0 with crate(ariadne/default) < 0.5.0~)
+BuildRequires: (crate(assert_matches/default) >= 1.5.0 with crate(assert_matches/default) < 2.0.0~)
+BuildRequires: (crate(bitflags/default) >= 1.0.0 with crate(bitflags/default) < 2.0.0~)
+BuildRequires: (crate(cc/default) >= 1.0.0 with crate(cc/default) < 2.0.0~)
+BuildRequires: (crate(chrono/default) >= 0.4.0 with crate(chrono/default) < 0.5.0~)
+BuildRequires: (crate(clap/default) >= 4.5.0 with crate(clap/default) < 5.0.0~)
+BuildRequires: (crate(clap/derive) >= 4.5.0 with crate(clap/derive) < 5.0.0~)
+BuildRequires: (crate(confy/default) >= 0.4.0 with crate(confy/default) < 0.5.0~)
+BuildRequires: (crate(digest/default) >= 0.10.0 with crate(digest/default) < 0.11.0~)
+BuildRequires: (crate(directories/default) >= 6.0.0 with crate(directories/default) < 7.0.0~)
+BuildRequires: (crate(env_logger/default) >= 0.11.0 with crate(env_logger/default) < 0.12.0~)
+BuildRequires: (crate(human-panic/default) >= 2.0.0 with crate(human-panic/default) < 3.0.0~)
+BuildRequires: (crate(indoc/default) >= 2.0.0 with crate(indoc/default) < 3.0.0~)
+BuildRequires: (crate(is_executable/default) >= 1.0.0 with crate(is_executable/default) < 2.0.0~)
+BuildRequires: (crate(libc/default) >= 0.2.66 with crate(libc/default) < 0.3.0~)
+BuildRequires: (crate(log/default) >= 0.4.0 with crate(log/default) < 0.5.0~)
+BuildRequires: (crate(nom/default) >= 7.1.0 with crate(nom/default) < 8.0.0~)
+BuildRequires: (crate(notify/default) >= 8.1.0 with crate(notify/default) < 9.0.0~)
+BuildRequires: (crate(pkg-config/default) >= 0.3.0 with crate(pkg-config/default) < 0.4.0~)
+BuildRequires: (crate(pyo3-log/default) >= 0.13.0 with crate(pyo3-log/default) < 0.14.0~)
+BuildRequires: (crate(pyo3/abi3-py39) >= 0.29.0 with crate(pyo3/abi3-py39) < 0.30.0~)
+BuildRequires: (crate(pyo3/auto-initialize) >= 0.29.0 with crate(pyo3/auto-initialize) < 0.30.0~)
+BuildRequires: (crate(pyo3/default) >= 0.29.0 with crate(pyo3/default) < 0.30.0~)
+BuildRequires: (crate(pyo3/extension-module) >= 0.29.0 with crate(pyo3/extension-module) < 0.30.0~)
+BuildRequires: (crate(pyo3/py-clone) >= 0.29.0 with crate(pyo3/py-clone) < 0.30.0~)
+BuildRequires: (crate(rayon/default) >= 1.5.0 with crate(rayon/default) < 2.0.0~)
+BuildRequires: (crate(serde/default) >= 1.0.0 with crate(serde/default) < 2.0.0~)
+BuildRequires: (crate(serde/derive) >= 1.0.0 with crate(serde/derive) < 2.0.0~)
+BuildRequires: (crate(sha2/default) >= 0.10.0 with crate(sha2/default) < 0.11.0~)
+BuildRequires: (crate(similar/default) >= 2.1.0 with crate(similar/default) < 3.0.0~)
+BuildRequires: (crate(strip-ansi-escapes/default) >= 0.2.0 with crate(strip-ansi-escapes/default) < 0.3.0~)
+BuildRequires: (crate(tempfile/default) >= 3.3.0 with crate(tempfile/default) < 4.0.0~)
+BuildRequires: (crate(thiserror/default) >= 2.0.0 with crate(thiserror/default) < 3.0.0~)
+BuildRequires: crate(bindgen/default) >= 0.63.0
 
 %global module          fapolicy_analyzer
 
@@ -113,13 +150,23 @@ GUI Tools to assist with the configuration and management of fapolicyd.
 %autosetup -n %{name}
 tar xzf %{SOURCE1}
 tar xzf %{SOURCE2}
+# Refuse a duplicate instead of silently shadowing a packaged source.
+ln -s %{cargo_registry}/* vendor/
 %cargo_prep -v vendor
+# Packaged manifests and checksums differ from the crates.io lock.
+rm -f Cargo.lock
 
 scripts/build-info.py --os --time
 
 %build
 export RUSTFLAGS="%{build_rustflags}"
 export CARGO_NET_OFFLINE=true
+# lmdb-sys probes liblmdb.pc, while EL ships lmdb.pc.
+ln -s "$(pkg-config --variable=pcfiledir lmdb)/lmdb.pc" .cargo/liblmdb.pc
+export PKG_CONFIG_PATH="$PWD/.cargo${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+pkg-config --exists liblmdb
+cargo generate-lockfile --offline
+%{python3} scripts/srpm/epel_vendor.py el9 --verify %{cargo_registry}
 
 %if %{with cli}
 cargo build --frozen --release -p fapolicy-tools --bins
