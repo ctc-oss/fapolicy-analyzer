@@ -1,0 +1,26 @@
+name: Install native dependencies
+description: Install Rust build prerequisites and optional GTK 3 test dependencies on Ubuntu
+inputs:
+  gtk:
+    description: Include GTK 3, the headless display and the Spanish locale
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        WITH_GTK: ${{ inputs.gtk }}
+      run: |
+        packages=(build-essential python3-dev pkg-config libclang-dev libdbus-1-dev libaudit-dev libauparse-dev)
+        if [[ "$WITH_GTK" == true ]]; then
+          packages+=(
+            libgtk-3-dev libgirepository-2.0-dev libcairo2-dev libffi-dev
+            gir1.2-gtk-3.0 gir1.2-gtksource-3.0 gir1.2-webkit2-4.1
+            adwaita-icon-theme hicolor-icon-theme xvfb xauth gettext locales
+          )
+        fi
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        if [[ "$WITH_GTK" == true ]]; then
+          sudo locale-gen es_ES.UTF-8
+        fi

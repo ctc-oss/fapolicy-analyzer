@@ -15,43 +15,13 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-set -e
+# Only the EPEL 9 and 10 specs use this archive.
+set -euo pipefail
 
-if [[ -z "$1" ]]; then
-  echo "usage: vendor-rs.sh <epel-version>"
-  exit 1
-fi
+version=${1:?usage: vendor-rs.sh <package-version> [output-directory]}
+out=${2:-.}
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
 
-# clean previous vendor dir
-rm -rf vendor-rs
-
-# the build expects this dir structure
-vendor_dest=vendor-rs/vendor
-
-id=$(. /etc/os-release && echo $ID)
-
-case $id in
-  fedora | rocky)
-    echo "$id: vendoring packages"
-    mkdir -p ${vendor_dest}
-    cp -r /usr/share/cargo/registry/* ${vendor_dest}
-    ;;
-
-  ubuntu)
-    echo "ubuntu: vendoring crates.io"
-    cargo check
-    cargo vendor-filterer --platform=x86_64-unknown-linux-gnu ${vendor_dest} &> /dev/null
-    ;;
-
-  *)
-    echo "error: $id is an unsupported build platform"
-    exit 1
-    ;;
-esac
-
-uv run --only-group vendor scripts/srpm/lock2spec.py --epel "$1" --vendor_dir=${vendor_dest}
-
-vendor_tar="vendor-rs.el${1}.tar.gz"
-vendor_root=$(dirname ${vendor_dest})
-tar czf ${vendor_tar} -C ${vendor_root} .
-du -sh ${vendor_tar}
+cargo vendor --quiet --locked --versioned-dirs "$stage/vendor"
+tar czf "$out/vendor-rs-$version.tar.gz" -C "$stage" vendor

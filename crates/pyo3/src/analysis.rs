@@ -271,7 +271,7 @@ pub fn init_module(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{DateTime, NaiveDateTime, Utc};
+    use chrono::DateTime;
     use fapolicy_rules::{Decision, Object, Permission, Subject};
 
     const TEST_PATH: &str = "/bin/bash";
@@ -291,10 +291,7 @@ mod tests {
         let events = (0..=5)
             .map(|i| Event {
                 rule_id: i,
-                when: Some(DateTime::from_utc(
-                    NaiveDateTime::from_timestamp(i as i64, 0),
-                    Utc,
-                )),
+                when: DateTime::from_timestamp(i as i64, 0),
                 ..t.clone()
             })
             .collect();

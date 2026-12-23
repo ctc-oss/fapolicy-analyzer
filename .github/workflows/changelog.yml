@@ -2,19 +2,45 @@ name: Changelog
 
 on:
   pull_request:
-    types: [ opened, synchronize, labeled, unlabeled, edited ]
-    branches:
-      - 'master'
+    types: [opened, reopened, synchronize, labeled, unlabeled, edited]
+    branches: [master]
+
+permissions:
+  contents: read
 
 jobs:
   changelog:
     name: Enforce changelog entry
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: jw3/newsforce@v0
+      - uses: actions/checkout@v7
         with:
-          ignores: ci,documentation,release
-          contrib_url: https://github.com/ctc-oss/fapolicy-analyzer/blob/master/CONTRIBUTING.md#changelog-updates
-          debug: true
+          persist-credentials: false
+      - name: Check for a Towncrier fragment or a documented exemption
+        shell: python
+        run: |
+          import json
+          import os
+          import tomllib
+          from pathlib import Path
+
+          pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+          exempt = {"ci", "documentation", "release"}
+          labels = {label["name"].casefold() for label in pr["labels"]}
+          prefix, colon, _ = pr["title"].partition(":")
+          if labels & exempt or (colon and prefix.strip().casefold() in exempt):
+              print("Changelog entry exempt under CONTRIBUTING.md")
+              raise SystemExit(0)
+
+          config = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["towncrier"]
+          for category in config["fragment"]:
+              article = Path(config["directory"]) / f"{pr['number']}.{category}.md"
+              if article.is_file() and article.read_text().strip():
+                  print(f"Found {article}")
+                  break
+          else:
+              raise SystemExit(
+                  f"Add a nonempty news/{pr['number']}.<category>.md file. "
+                  "See CONTRIBUTING.md#changelog-updates."
+              )

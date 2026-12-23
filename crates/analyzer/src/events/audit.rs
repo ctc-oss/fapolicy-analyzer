@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::error::Error::MetaError;
 use crate::events::event::Event;
 use audit::Parser;
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::DateTime;
 use fapolicy_auparse::audit;
 use fapolicy_auparse::logs::Logs;
 use fapolicy_auparse::record::Type;
@@ -44,10 +44,7 @@ impl Parser<Event> for Parse {
             subj: Subject::from_exe(&e.str("exe").map(strip_outer_quotes)?),
             perm: perm_from_i32(e.int("syscall")?)?,
             obj: Object::from_path(&e.str("name").map(strip_outer_quotes)?),
-            when: Some(DateTime::from_utc(
-                NaiveDateTime::from_timestamp(e.ts(), 0),
-                Utc,
-            )),
+            when: DateTime::from_timestamp(e.ts(), 0),
         })
     }
 

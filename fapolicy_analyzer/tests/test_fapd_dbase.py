@@ -16,7 +16,6 @@
 import pytest
 from unittest.mock import MagicMock
 import tarfile
-import os
 import logging
 import fnmatch
 from fapolicy_analyzer.util.fapd_dbase import (
@@ -55,14 +54,15 @@ def glob_fapd_archives(strSearchPattern):
 
 
 @pytest.fixture
-def manifest():
+def manifest(tmp_path):
     """Manifest file contents"""
-    strHome = os.environ.get("HOME")
-    return f"/var/lib/fapolicyd\n/etc/fapolicyd\n{strHome}/.bashrc"
+    return f"/var/lib/fapolicyd\n/etc/fapolicyd\n{tmp_path}/custom.conf"
 
 
 @pytest.fixture
-def tarfile_fs(mocker, manifest):
+def tarfile_fs(mocker, manifest, tmp_path):
+    mocker.patch("fapolicy_analyzer.util.xdg_utils.app_data_dir", return_value=str(tmp_path))
+    mocker.patch("fapolicy_analyzer.util.xdg_utils.app_config_dir", return_value=str(tmp_path))
     mocker.patch("fapolicy_analyzer.util.fapd_dbase.open", read_data=manifest)
     mocker.patch("fapolicy_analyzer.util.fapd_dbase.os.path.isfile", return_value=True)
     mocker.patch(
@@ -108,9 +108,12 @@ def test_fapd_dbase_cleanup_snapshots_no_argument():
     assert not fapd_dbase_cleanup_snapshots(None)
 
 
-def test_fapd_dbase_snapshot_fails():
-    # An unwritable directory should generates a tar failure
-    assert not fapd_dbase_snapshot(strArchiveFile="/usr/lib/x.tgz")
+def test_fapd_dbase_snapshot_fails(tmp_path):
+    # A missing parent directory prevents creating an archive even when run as root.
+    assert not fapd_dbase_snapshot(
+        strArchiveFile=str(tmp_path / "missing" / "x.tgz"),
+        strListFile=str(tmp_path / "manifest"),
+    )
 
 
 def test_fapd_dbase_snapshot_w_exception(mocker, tarfile_fs):

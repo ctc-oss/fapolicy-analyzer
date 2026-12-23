@@ -170,8 +170,7 @@ pub(crate) fn to_vec(db: &DB) -> Vec<PyRule> {
         .iter()
         .map(|e| {
             let (valid, text, info) = if e.valid {
-                if e.msg.is_some() {
-                    let w = e.msg.as_ref().unwrap();
+                if let Some(w) = &e.msg {
                     (true, e.text.clone(), vec![("w".to_string(), w.clone())])
                 } else {
                     (true, e.text.clone(), vec![])

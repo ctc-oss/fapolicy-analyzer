@@ -1,52 +1,37 @@
 name: User Guide
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_call:
+
+permissions: {}
 
 jobs:
   pdf:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - name: install deps
+      - name: Fetch the matching wiki tag
         run: |
-          sudo apt update
-          sudo apt install git pandoc texlive-latex-recommended texlive-latex-extra
+          git init --quiet guide
+          git -C guide fetch --depth=1 https://github.com/ctc-oss/fapolicy-analyzer.wiki.git "$GITHUB_REF"
+          git -C guide checkout --detach FETCH_HEAD
+          test -s guide/User-Guide.md
 
-      - uses: actions/checkout@v4
+      - name: Install Pandoc and LaTeX
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pandoc texlive-latex-base texlive-latex-recommended texlive-latex-extra \
+            texlive-fonts-recommended lmodern
+
+      - name: Build versioned user guide
+        working-directory: guide
+        run: |
+          printf '\n\n---\n\nFile Access Policy Analyzer version %s\n' "$GITHUB_REF_NAME" >> User-Guide.md
+          pandoc --fail-if-warnings User-Guide.md -o "fapolicy-analyzer-user-guide-${GITHUB_REF_NAME#v}.pdf"
+
+      - uses: actions/upload-artifact@v7
         with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-
-      - name: Strip ref to tag
-        id: tag_name
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: echo "VERSION=$(echo $GITHUB_REF | cut -d/ -f3)" >> $GITHUB_OUTPUT
-
-      - name: clone wiki
-        run: |
-          git clone --depth 1 --branch ${{ steps.tag_name.outputs.VERSION }} https://github.com/ctc-oss/fapolicy-analyzer.wiki
-
-      - name: append version number
-        run: |
-          echo "" >> User-Guide.md
-          echo "---" >> User-Guide.md
-          echo "File Access Policy Analyzer version ${{ steps.tag_name.outputs.VERSION }}" >> User-Guide.md
-        working-directory: fapolicy-analyzer.wiki
-
-      - name: generate pdf
-        run: |
-          tag=${{ steps.tag_name.outputs.VERSION }}
-          tag_version="${tag#v}"
-          pandoc -V CJKmainfont="KaiTi" User-Guide.md -o fapolicy-analyzer-user-guide-${tag_version}.pdf
-        working-directory: fapolicy-analyzer.wiki
-
-      - name: release
-        uses: softprops/action-gh-release@v1
-        with:
-          tag_name: ${{ steps.tag_name.outputs.VERSION }}
-          prerelease: ${{ startsWith(github.ref, 'refs/tags/v0') || contains(github.ref, 'rc') }}
-          draft: true
-          files: |
-            fapolicy-analyzer.wiki/fapolicy-analyzer-user-guide-*.pdf
+          name: fapolicy-analyzer-user-guide
+          path: guide/fapolicy-analyzer-user-guide-*.pdf
+          if-no-files-found: error

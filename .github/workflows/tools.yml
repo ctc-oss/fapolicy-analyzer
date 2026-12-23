@@ -2,66 +2,43 @@ name: Tools
 
 on:
   push:
-    branches:
-      - 'master'
-      - 'release/*'
-    tags:
-      - 'v*'
+    branches: [master, 'release/*']
   pull_request:
-    branches:
-      - 'master'
-      - 'release/*'
+    branches: [master, 'release/*']
+  workflow_call:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: tools-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
     name: Build
-    runs-on: ubuntu-22.04
-    # 35 has glibc-2.34, compatible >= el9, fc >= 35, ubuntu >= 22.04
-    container: fedora:35
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Build against glibc 2.34 for EL9 compatibility.
+    container: quay.io/rockylinux/rockylinux:9
     steps:
-      - name: Install build deps
+      - name: Install build dependencies
         run: |
-          dnf groupinstall -y "Development Tools"
-          dnf install -y dbus-devel audit-libs-devel clang
-
-      - name: Install toolchain
-        uses: dtolnay/rust-toolchain@v1
+          dnf install -y git gcc gcc-c++ make pkgconf-pkg-config dbus-devel \
+            audit-libs-devel clang clang-libs tar gzip
+      - uses: actions/checkout@v7
         with:
-          toolchain: 1.88.0
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
       - name: Build tools
-        uses: actions-rs/cargo@v1
-        with:
-          command: build
-          args: --bins --release
-
-      - name: Export files
         run: |
-          mkdir /tmp/tools
-          mv target/release/tdb /tmp/tools/tdb
-          mv target/release/rulec /tmp/tools/rulec
-          mv target/release/faprofiler /tmp/tools/faprofiler
-
-      - name: Archive Tools
-        uses: actions/upload-artifact@v4
+          cargo build --locked --release -p fapolicy-tools --bins
+          mkdir tools
+          for tool in tdb rulec faprofiler; do
+            install -m 755 "target/release/$tool" tools/
+          done
+      - uses: actions/upload-artifact@v7
         with:
           name: fapolicy-analyzer-tools
-          path: /tmp/tools/*
-
-      - name: Release artifacts
-        uses: softprops/action-gh-release@v1
-        if: startsWith(github.ref, 'refs/tags/v')
-        with:
-          tag_name: ${{ steps.tag_name.outputs.VERSION }}
-          prerelease: ${{ startsWith(github.ref, 'refs/tags/v0') || contains(github.ref, 'rc') }}
-          draft: true
-          files: /tmp/tools/*
+          path: tools/
+          if-no-files-found: error

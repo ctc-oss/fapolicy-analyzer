@@ -98,7 +98,7 @@ def _markdown_to_html(markdown_file: str) -> str:
 </body>
 </html>
 """
-    body = markdown2.markdown_path(markdown_file, extras=["header-ids"])
+    body = markdown2.markdown_path(markdown_file, extras=["header-ids", "fenced-code-blocks"])
     title = get_title()
     return template.format(title=title, body=body)
 
@@ -274,14 +274,8 @@ def install_help(
     source: str = DEFAULT_BUILD_DIR,
     dest: str = DEFAULT_INSTALL_DIR,
 ):
-    name = "fapolicy-analyzer"
-    print(f"Installing langs to {dest}")
-    selected_languages = _get_languages(source)
-    for lang in selected_languages:
-        print(f"\t{lang}")
-        lang_source = path.join(source, lang)
-        lang_dest = path.join(dest, lang, name)
-        shutil.copytree(lang_source, lang_dest, dirs_exist_ok=True)
+    # build_help already creates <language>/fapolicy-analyzer/ for each guide.
+    shutil.copytree(source, dest, dirs_exist_ok=True)
 
 
 def _args():
@@ -334,7 +328,7 @@ def _args():
     parser_i.add_argument(
         "--source",
         help="The built documentation to install",
-        default=DEFAULT_OUTPUT_DIR,
+        default=DEFAULT_BUILD_DIR,
     )
     parser_i.add_argument(
         "-d",

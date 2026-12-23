@@ -20,7 +20,8 @@ fn main() {
         .generate()
         .expect("Unable to generate bindings");
 
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     bindings
-        .write_to_file("src/bindings.rs")
+        .write_to_file(out.join("bindings.rs"))
         .expect("Couldn't write bindings!");
 }

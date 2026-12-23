@@ -42,7 +42,7 @@ def create_application_feature() -> ReduxFeatureModule:
 
     def _get_app_config(_: Action) -> Action:
         path = config_file_path()
-        with open(path, "r") as f:
+        with open(path, "rb") as f:
             config = tomli.load(f)
         return received_app_config(config.get("ui", {}))
 

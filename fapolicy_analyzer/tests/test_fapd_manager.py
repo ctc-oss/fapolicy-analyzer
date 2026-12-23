@@ -13,8 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import os
-import glob
 import pytest
 from unittest.mock import MagicMock
 from fapolicy_analyzer.ui.fapd_manager import FapdManager, FapdMode, ServiceStatus
@@ -91,6 +89,8 @@ def test_stop_profiling(fapdManager, mocker):
 
 
 def test_start_profiling(fapdManager, mocker):
+    mocker.patch("fapolicy_analyzer.ui.fapd_manager.sleep")
+    open_log = mocker.patch("fapolicy_analyzer.ui.fapd_manager.open", create=True)
     mockFapdHandle = MagicMock()
     fapdManager._fapd_ref = mockFapdHandle
     fapdManager._fapd_status = ServiceStatus.TRUE
@@ -101,14 +101,10 @@ def test_start_profiling(fapdManager, mocker):
     )
     fapdManager.mode = FapdMode.ONLINE
     fapdManager.start(FapdMode.PROFILING)
+    open_log.assert_any_call(fapdManager.fapd_profiling_stdout, "w")
+    open_log.assert_any_call(fapdManager.fapd_profiling_stderr, "w")
     mockFapdHandle.stop.assert_called()
     assert fapdManager.mode == FapdMode.PROFILING
-
-    # Clean up
-    for f in glob.glob("/tmp/fapd_profiling_*.stdout"):
-        os.remove(f)
-    for f in glob.glob("/tmp/fapd_profiling_*.stderr"):
-        os.remove(f)
 
 
 def test_status_disabled(fapdManager, mocker):

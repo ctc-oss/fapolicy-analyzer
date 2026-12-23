@@ -46,7 +46,7 @@ Source1:       %{url}/releases/download/v%{version}/vendor-docs-%{version}.tar.g
 
 BuildRequires: python3-devel
 BuildRequires: python3dist(pip)
-BuildRequires: python3dist(wheel)
+BuildRequires: maturin
 
 BuildRequires: babel
 BuildRequires: gettext
@@ -54,13 +54,15 @@ BuildRequires: itstool
 BuildRequires: desktop-file-utils
 
 BuildRequires: clang
+BuildRequires: gcc
+BuildRequires: pkgconfig
 BuildRequires: audit-libs-devel
 BuildRequires: dbus-devel
 BuildRequires: lmdb-devel
 
-BuildRequires: uv
-BuildRequires: maturin
 BuildRequires: cargo-rpm-macros
+# Maturin enables this feature outside the workspace manifests.
+BuildRequires: (crate(pyo3/extension-module) >= 0.29.0 with crate(pyo3/extension-module) < 0.30.0~)
 
 Requires:      %{name}-cli
 Requires:      %{name}-gui
@@ -82,12 +84,9 @@ Requires:      python3
 Requires:      python3-gobject
 Requires:      python3-configargparse
 Requires:      python3-more-itertools
-Requires:      python3-importlib-metadata
 Requires:      python3-tomli
 Requires:      python3-matplotlib-gtk3
-
-%global __requires_exclude ^python3\.[0-9]+dist\\(rx\\)
-Requires:      python3-rx
+Requires:      python3dist(reactivex)
 
 Requires:      gtk3
 Requires:      gtksourceview3
@@ -95,11 +94,7 @@ Requires:      gnome-icon-theme
 
 # runtime required for rendering user guide
 Requires:      mesa-dri-drivers
-%if 0%{?fedora} < 40
-Requires:      webkit2gtk3
-%else
 Requires:      webkit2gtk4.1
-%endif
 
 %global module          fapolicy_analyzer
 # pep440 versions handle dev and rc differently, so we call them out explicitly here
@@ -123,8 +118,7 @@ sed -i '/tools/d' Cargo.toml
 sed -i '/pyo3/d' Cargo.toml
 %endif
 
-# extract our doc sourcs
-tar xvzf %{SOURCE1}
+tar xzf %{SOURCE1}
 
 # patch pyproject.toml version
 scripts/version.py --patch --toml pyproject.toml --version %{module_version}
@@ -132,32 +126,26 @@ scripts/version.py --patch --toml pyproject.toml --version %{module_version}
 # capture build info
 scripts/build-info.py --os --time
 
-# enable the audit feature for 39 and up
-%if 0%{?fedora} >= 39
-echo "audit" > FEATURES
-%endif
-
 %generate_buildrequires
 %cargo_generate_buildrequires -a
 
 %build
 # ensure standard Rust compiler flags are set
 export RUSTFLAGS="%{build_rustflags}"
+export CARGO_NET_OFFLINE=true
 
 %if %{with cli}
-cargo build --release -p fapolicy-tools --bin tdb
-cargo build --release -p fapolicy-tools --bin faprofiler
-cargo build --release -p fapolicy-tools --bin rulec --features pretty
+cargo build --release -p fapolicy-tools --bins --features pretty
 %endif
 
 %if %{with gui}
 pybabel compile -f -d locale -D fapolicy-analyzer
 %{python3} help build
-maturin build --release --skip-auditwheel -o dist
+maturin build --release --skip-auditwheel -o dist --features pyo3/extension-module,audit
 %endif
 
-%{cargo_license_summary}
-%{cargo_license} > LICENSE.dependencies
+%{cargo_license_summary -a}
+%{cargo_license -a} > LICENSE.dependencies
 
 %install
 
@@ -170,6 +158,9 @@ install -D target/release/rulec %{buildroot}/%{_sbindir}/%{name}-cli-rules
 %if %{with gui}
 wheel=$(basename dist/*.whl)
 %{py3_install_wheel $wheel}
+# Maturin omits generated files listed in .gitignore.
+install -m 644 %{module}/resources/build-info.json %{buildroot}%{python3_sitearch}/%{module}/resources/
+rm %{buildroot}/%{_bindir}/gui
 %{python3} help install --dest %{buildroot}/%{_datadir}/help
 install -D bin/%{name} %{buildroot}/%{_sbindir}/%{name}
 install -D data/%{name}.8 -t %{buildroot}/%{_mandir}/man8/
@@ -178,9 +169,6 @@ install -D data/config.toml -t %{buildroot}%{_sysconfdir}/%{name}/
 desktop-file-install data/%{name}.desktop
 find locale -name %{name}.mo -exec cp --parents -rv {} %{buildroot}/%{_datadir} \;
 %find_lang %{name} --with-gnome
-
-# remove gui entrypoint
-rm %{buildroot}/%{_bindir}/gui
 %endif
 
 %check

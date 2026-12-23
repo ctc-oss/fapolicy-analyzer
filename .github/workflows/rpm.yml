@@ -2,568 +2,233 @@ name: RPM
 
 on:
   push:
-    branches:
-      - 'master'
-      - 'release/*'
-      - 'rpm/test/*'
-    tags:
-      - 'v*'
+    branches: [master, 'release/*', 'rpm/test/*']
   pull_request:
-    branches:
-      - 'master'
-      - 'release/*'
+    branches: [master, 'release/*']
+  workflow_call:
+    secrets:
+      COPR_CONFIG:
+        required: false
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: rpm-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  config:
-    name: Load configuration
-    runs-on: ubuntu-22.04
+  sources:
+    name: Prepare RPM sources
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-      is-copr-enabled: ${{ steps.is-copr-enabled.outputs.defined }}
+      matrix: ${{ steps.config.outputs.matrix }}
+      has_epel: ${{ steps.config.outputs.has_epel }}
+      version: ${{ steps.sources.outputs.version }}
+      copr: ${{ steps.config.outputs.copr }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Load config matrix
-        id: set-matrix
-        run: |
-          echo "matrix=$(cat .github/rpm-matrix.json | tr -d '\n' | tr -d ' ')" >> $GITHUB_OUTPUT
-
-      - name: Copr token discovery
-        id: is-copr-enabled
-        if: "${{ env.COPR_KEY != '' }}"
-        run: echo "defined=true" >> $GITHUB_OUTPUT
+      - name: Load build targets
+        id: config
         env:
-          COPR_KEY: ${{ secrets.COPR_API_LOGIN }}
+          COPR_ENABLED: >-
+            ${{ github.event_name == 'push' && secrets.COPR_CONFIG != '' &&
+                (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/release/') ||
+                 startsWith(github.ref, 'refs/tags/v')) }}
+        run: |
+          matrix=$(jq -ce . .github/rpm-matrix.json)
+          has_epel=$(jq -r 'any(.include[].dist; startswith("el"))' .github/rpm-matrix.json)
+          {
+            echo "matrix=$matrix"
+            echo "has_epel=$has_epel"
+            echo "copr=$COPR_ENABLED"
+          } >> "$GITHUB_OUTPUT"
 
-  source0:
-    name: Vendor Source0
-    container: registry.fedoraproject.org/fedora:43
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Install deps
-        run: dnf install -y git make python3
-
-      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
+          version: '0.14.0'
 
-      - name: Mark as git safe
+      - name: Install documentation tools
         run: |
-          git config --global --add safe.directory $GITHUB_WORKSPACE
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends itstool libxml2-utils
 
-      - name: Generate build info
-        run: |
-          scripts/build-info.py --git
-          git add -f fapolicy_analyzer/resources/build-info.json
-          git config user.name 'CI'
-          git config user.email '<>'
-          git commit -m build-info
+      - name: Prepare specs, help and application sources
+        id: sources
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
+        run: scripts/srpm/ci-sources.sh
 
-      - name: Vendor
-        run: |
-          make -f .copr/Makefile vendor-app spec=fapolicy-analyzer.spec
-
-      - name: Rename source0 with prerelease version
-        if: endsWith(github.ref, '/master')
-        run: |
-          spec_version=$(grep "Version:" fapolicy-analyzer.spec | tr -s ' ' | cut -d' ' -f2)
-          commit_number=$(git rev-list HEAD~1 --count)
-          patched_version="$spec_version~dev${commit_number}"
-          mv fapolicy-analyzer-${spec_version}.tar.gz fapolicy-analyzer-${patched_version}.tar.gz
-
-      - name: Rename source0 with pull request version
-        if: github.event_name == 'pull_request'
-        run: |
-          spec_version=$(grep "Version:" fapolicy-analyzer.spec | tr -s ' ' | cut -d' ' -f2)
-          commit_number=${{ github.event.pull_request.commits }}
-          pr_number=${{ github.event.pull_request.number }}
-          patched_version="0.${pr_number}.${commit_number}"
-          mv fapolicy-analyzer-${spec_version}.tar.gz fapolicy-analyzer-${patched_version}.tar.gz
-
-      - name: Upload
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: source0
           path: |
-            fapolicy-analyzer-*.tar.gz
+            dist/fapolicy-analyzer.spec
+            dist/scripts/srpm/*.spec
+            dist/fapolicy-analyzer-*.tar.gz
+            dist/vendor-docs-*.tar.gz
+          if-no-files-found: error
 
-      - name: Checksum
-        run: |
-          sha256sum fapolicy-analyzer-*.tar.gz
-
-  crates0:
-    name: Vendor Crates0
-    container: registry.fedoraproject.org/fedora:43
-    runs-on: ubuntu-22.04
+  epel_crates:
+    name: Prepare locked Rust crates for EPEL
+    needs: sources
+    if: needs.sources.outputs.has_epel == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - name: Install RPM build dependencies
-        run: |
-          dnf install -y git dnf5-plugins dnf-plugins-core cargo2rpm uv cmake cairo-devel
-
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-
-      - name: Local crates config
-        run: |
-          mkdir .cargo
-          cp scripts/srpm/cargo.toml .cargo/config.toml
-
-      - name: Install build dependencies
-        run: |
-          sed -i '/nodocs/d' /etc/dnf/dnf.conf
-          scripts/lock2dnf.sh Cargo.toml
-          cargo generate-lockfile
-
-      - name: Tar crates
-        run: |
-          ls -l /usr/share/cargo/registry
-          scripts/srpm/vendor-rs.sh 9
-          scripts/srpm/vendor-rs.sh 10
-
-      - name: Upload tarball
-        uses: actions/upload-artifact@v4
+          persist-credentials: false
+      - name: Collect EPEL dependencies
+        env:
+          VERSION: ${{ needs.sources.outputs.version }}
+        run: scripts/srpm/vendor-rs.sh "$VERSION"
+      - uses: actions/upload-artifact@v7
         with:
-          name: crates0
-          path: |
-            vendor-rs.el9.tar.gz
-            vendor-rs.el10.tar.gz
+          name: epel-rust
+          path: vendor-rs-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
 
-      - name: Checksum
-        run: |
-          sha256sum vendor-rs.el*.tar.gz
-
-  docs0:
-    name: Vendor Docs0
-    container: registry.fedoraproject.org/fedora:latest
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Install RPM build dependencies
-        run: |
-          dnf install -y git make python3-pip python3-toml python3-beautifulsoup4 python3-markdown2 itstool
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-
-      - name: Generate doc tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          echo "${{ steps.tag_name.outputs.VERSION }}" > help/version
-          cat help/version
-
-      - name: Build SRPM
-        run: |
-          mkdir -p /tmp/rpmbuild/SOURCES /tmp/archives
-          make -f .copr/Makefile vendor-doc
-
-      - name: Export common tarballs
-        run: |
-          mv /tmp/rpmbuild/SOURCES/vendor-docs-*.tar.gz vendor-docs.tar.gz
-
-      - name: Upload tarball
-        uses: actions/upload-artifact@v4
-        with:
-          name: docs0
-          path: |
-            vendor-docs.tar.gz
-
-      - name: Checksum
-        run: |
-          sha256sum vendor-docs.tar.gz
-
-  python0:
-    name: Vendor Python0
-    container: registry.fedoraproject.org/fedora:latest
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Install RPM build dependencies
-        run: |
-          dnf install -y git which rpm-build rpmdevtools
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-
-      - name: Build SRPM
-        run: |
-          mkdir -p /tmp/SOURCES
-          spectool -g -C /tmp/SOURCES scripts/srpm/fapolicy-analyzer.el9.spec
-
-      - name: Export common tarballs
-        run: |
-          mv /tmp/SOURCES/*.tar.gz .
-
-      - name: Upload tarball
-        uses: actions/upload-artifact@v4
-        with:
-          name: python0
-          path: |
-            ./*.tar.gz
-
-      - name: Checksum
-        run: |
-          sha256sum ./*.tar.gz
-
-  srpm:
-    needs: [ config, source0, crates0, docs0, python0 ]
-    name: SRPM Build ${{ matrix.props.dist }}
-    runs-on: ubuntu-22.04
+  build:
+    name: Build SRPM and RPMs (${{ matrix.dist }})
+    needs: [sources, epel_crates]
+    # Fedora can still build if the EPEL archive is unavailable.
+    if: ${{ !cancelled() && needs.sources.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
-      matrix: ${{ fromJson(needs.config.outputs.matrix) }}
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.sources.outputs.matrix) }}
+    container: ${{ matrix.image }}
     steps:
-      - name: Install Git
-        run: sudo apt install -y git
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-
-      - name: Strip ref to tag
-        id: tag_name
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: echo "VERSION=$(echo $GITHUB_REF | cut -d/ -f3)" >> $GITHUB_OUTPUT
-
-      - name: Mark as git safe
-        run: |
-          git config --global --add safe.directory $GITHUB_WORKSPACE
-
-      - name: Ensure spec version matches tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          spec_version=$(grep "Version:" ${{ matrix.props.spec }} | tr -s ' ' | cut -d' ' -f2)
-          tag="${{ steps.tag_name.outputs.VERSION }}"
-          tag_version="${tag#v}"
-          echo "Got version $tag_version from git tag $tag"
-          
-          if [[ "$tag_version" == *-rc* ]] && [[ "$spec_version" != *~rc* ]]; then
-            echo "The spec version ($spec_version) prerelease tag does not agree with git ($tag_version)"
-            exit 1
-          fi
-          
-          normalized_spec_version=$(echo "$spec_version" | tr "~" "-")
-          if [[ ! "$tag_version" == "$normalized_spec_version" ]]; then
-            echo "The spec version ($normalized_spec_version) does not agree with git ($tag_version)"
-            exit 2
-          fi
-          
-          echo "The spec version $spec_version is correct based on git tag $tag"
-
-      - name: Patch spec with prerelease version
-        if: endsWith(github.ref, '/master')
-        run: |
-          spec_version=$(grep "Version:" ${{ matrix.props.spec }} | tr -s ' ' | cut -d' ' -f2)
-          commit_number=$(git rev-list HEAD --count)
-          patched_version="$spec_version~dev${commit_number}"
-          sed -i "s#Version:\s*${spec_version}#Version: ${patched_version}#" ${{ matrix.props.spec }}
-          grep Version ${{ matrix.props.spec }}
-
-      - name: Patch spec with pull request version
-        if: github.event_name == 'pull_request'
-        run: |
-          spec_version=$(grep "Version:" ${{ matrix.props.spec }} | tr -s ' ' | cut -d' ' -f2)
-          commit_number=${{ github.event.pull_request.commits }}
-          pr_number=${{ github.event.pull_request.number }}
-          patched_version="0.${pr_number}.${commit_number}"
-          sed -i "s#Version:\s*${spec_version}#Version: ${patched_version}#" ${{ matrix.props.spec }}
-          grep Version ${{ matrix.props.spec }}
-
-      - name: Fetch Source0 tarball
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: source0
-          path: /tmp/rpmbuild/SOURCES/
-
-      - name: Fetch Docs0 tarball
-        uses: actions/download-artifact@v4
+          path: SOURCES
+      - uses: actions/download-artifact@v8
+        if: startsWith(matrix.dist, 'el')
         with:
-          name: docs0
-          path: /tmp/rpmbuild/SOURCES/
+          name: epel-rust
+          path: SOURCES
 
-      - name: Fetch Crates0 tarballs
-        uses: actions/download-artifact@v4
+      - &enable-epel
+        name: Enable EPEL and CRB
+        if: startsWith(matrix.dist, 'el')
+        run: |
+          dnf install -y dnf-plugins-core epel-release
+          dnf config-manager --set-enabled crb
+
+      - name: Build source RPM
+        env:
+          SPEC: ${{ matrix.spec }}
+        run: |
+          if [[ -f /etc/fedora-release ]]; then
+            dnf install -y dnf5-plugins
+          fi
+          dnf install -y rpm-build redhat-rpm-config
+          rpmbuild -bs --define "_topdir $PWD" "SOURCES/$SPEC"
+
+      - uses: actions/upload-artifact@v7
         with:
-          name: crates0
-          path: /tmp/rpmbuild/SOURCES/
+          name: srpm-artifacts-${{ matrix.dist }}
+          path: SRPMS/*.src.rpm
+          if-no-files-found: error
+          compression-level: 0
 
-      - name: Fetch Python0 tarball
-        if: startsWith(matrix.props.dist, 'el9')
-        uses: actions/download-artifact@v4
+      - name: Install static build dependencies
+        run: dnf builddep -y SRPMS/*.src.rpm
+
+      - name: Resolve Fedora crate dependencies from the SRPM
+        if: startsWith(matrix.dist, 'fc')
+        run: |
+          # Exit 11 means RPM emitted unsatisfied dynamic BuildRequires.
+          status=0
+          rpmbuild -rd --define "_topdir $PWD" SRPMS/*.src.rpm || status=$?
+          if [[ $status == 11 ]]; then
+            dnf5 builddep -y --srpm SRPMS/*.buildreqs.nosrc.rpm
+          elif [[ $status != 0 ]]; then
+            exit "$status"
+          fi
+
+      - name: Rebuild from the SRPM and run package checks
+        run: |
+          rpmbuild --rebuild --define "_topdir $PWD" SRPMS/*.src.rpm
+          rpm -qpl RPMS/x86_64/fapolicy-analyzer-[0-9]*.rpm | grep -Fx /usr/share/help/es/fapolicy-analyzer/User-Guide.html
+
+      - uses: actions/upload-artifact@v7
         with:
-          name: python0
-          path: /tmp/rpmbuild/SOURCES/
-
-      - name: Tag doc tarballs
-        run: |
-          spec_version=$(grep "Version:" ${{ matrix.props.spec }} | tr -s ' ' | cut -d' ' -f2)
-          cd /tmp/rpmbuild/SOURCES/
-          mv vendor-docs.tar.gz vendor-docs-${spec_version}.tar.gz
-
-      - name: Tag crates0 tarballs
-        if: startsWith(matrix.props.dist, 'el')
-        run: |
-          spec_version=$(grep "Version:" ${{ matrix.props.spec }} | tr -s ' ' | cut -d' ' -f2)
-          cd /tmp/rpmbuild/SOURCES/
-          mv vendor-rs.${{ matrix.props.dist }}.tar.gz vendor-rs-${spec_version}.${{ matrix.props.dist }}.tar.gz
-
-      - name: Create container
-        run: |
-          sudo apt install -y podman
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          podman run -dt --name $cid --privileged fedora:43
-
-      - name: Init container
-        run: |
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          podman exec $cid dnf install -y mock
-          podman exec $cid mock -r ${{ matrix.props.chroot }} --init
-          podman exec $cid mkdir -p /tmp/SPECS /tmp/SOURCES
-
-      - name: Build SRPM with Mock
-        run: |
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          spec_file=$(basename ${{ matrix.props.spec }})
-          podman cp ${{ matrix.props.spec }} $cid:/tmp/SPECS/
-          podman cp /tmp/rpmbuild/SOURCES $cid:/tmp
-          podman exec $cid ls -al /tmp/SOURCES
-          podman exec $cid mock -r ${{ matrix.props.chroot }} --resultdir /tmp/rpmbuild/ --buildsrpm --sources /tmp/SOURCES/ --spec /tmp/SPECS/${spec_file}
-
-      - name: Show logs
-        if: always()
-        run: |
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          podman exec $cid ls -R /tmp/rpmbuild
-          podman exec $cid cat /tmp/rpmbuild/build.log
-
-      - name: Export SRPM
-        run: |
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          podman cp $cid:/tmp/rpmbuild/ /tmp/build
-          mkdir -p /tmp/archives
-          cd /tmp/build
-          ls | grep -v -e debug -e log | xargs mv -t /tmp/archives
-
-      - name: Export common tarballs
-        run: |
-          mkdir -p /tmp/archives
-          mv /tmp/rpmbuild/SOURCES/vendor-docs-*.tar.gz /tmp/archives
-
-      - name: Export el tarballs
-        if: startsWith(matrix.props.dist, 'el')
-        run: |
-          version=$(grep "Version:" ${{ matrix.props.spec }} | tr -s ' ' | cut -d' ' -f2)
-          mv /tmp/rpmbuild/SOURCES/vendor-rs-${version}.${{ matrix.props.dist }}.tar.gz /tmp/archives/
-
-      - name: Upload Tarballs
-        uses: actions/upload-artifact@v4
-        with:
-          name: tarball-artifacts-${{ matrix.props.dist }}
+          name: rpm-artifacts-${{ matrix.dist }}
           path: |
-            /tmp/archives/*.tar.gz
-
-      - name: Upload SRPMs
-        uses: actions/upload-artifact@v4
-        with:
-          name: srpm-artifacts-${{ matrix.props.dist }}
-          path: |
-            /tmp/archives/*.src.rpm
-
-      - name: Checksum artifacts
-        run: |
-          sha256sum /tmp/archives/* || true
-
-  copr:
-    needs: [ config, srpm ]
-    name: Copr Build ${{ matrix.props.dist }}
-    if: needs.config.outputs.is-copr-enabled == 'true'
-    container: 'rockylinux:9'
-    runs-on: ubuntu-22.04
-    strategy:
-      matrix: ${{ fromJson(needs.config.outputs.matrix) }}
-    steps:
-      - name: Install Copr CLI
-        run: |
-          dnf install -y epel-release
-          dnf install -y copr-cli
-
-      - name: Download srpm artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: srpm-artifacts-${{ matrix.props.dist }}
-          path: /tmp/
-
-      - name: Checksum artifacts
-        run: |
-          sha256sum /tmp/*.src.rpm
-
-      - name: Install Config
-        run: |
-          install -d -m 0700 "$HOME/.config"
-          umask 077
-          printf '%s' "${{ secrets.COPR_CONFIG }}" > "$HOME/.config/copr"
-          chmod 0600 "$HOME/.config/copr"
-
-      - name: Check auth
-        run: copr-cli whoami
-
-      - name: build
-        run: |
-          chroot=$(echo ${{ matrix.props.chroot }} | cut -d+ -f2)
-          copr-cli build --chroot $chroot fapolicy-analyzer /tmp/fapolicy-analyzer-*.${{ matrix.props.dist }}.src.rpm
-
-  rpm:
-    needs: [ config, srpm ]
-    name: Rebuild ${{ matrix.props.dist }}
-    runs-on: ubuntu-22.04
-    strategy:
-      matrix: ${{ fromJson(needs.config.outputs.matrix )}}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-
-      - name: Download srpm artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: srpm-artifacts-${{ matrix.props.dist }}
-          path: /tmp/src/
-
-      - name: Download tarball artifacts
-        if: startsWith(matrix.props.dist, 'el')
-        uses: actions/download-artifact@v4
-        with:
-          name: tarball-artifacts-${{ matrix.props.dist }}
-          path: /tmp/src/
-
-      - name: Checksum artifacts
-        run: |
-          sha256sum /tmp/src/*
-
-      - name: Create container
-        run: |
-          sudo apt install -y podman
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          podman run -dt --name $cid --privileged fedora:43
-
-      - name: Init container
-        run: |
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          podman exec $cid dnf install -y mock
-          podman exec $cid mock -r ${{ matrix.props.chroot }} --init
-
-      - name: Build for FC with Mock
-        if: startsWith(matrix.props.dist, 'fc')
-        run: |
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          srpm=$(find . -name *.${{ matrix.props.dist }}.src.rpm)
-          podman cp $srpm $cid:/tmp/$srpm
-          podman exec $cid mock -r ${{ matrix.props.chroot }} --resultdir /tmp/rpmbuild --rebuild /tmp/$srpm
-        working-directory: /tmp/src/
-
-      - name: Build for EL with Mock
-        if: startsWith(matrix.props.dist, 'el')
-        run: |
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          srpm=$(find . -name *.${{ matrix.props.dist }}.src.rpm)
-          podman cp $srpm $cid:/tmp/$srpm
-          podman exec $cid mock --trace -v -r ${{ matrix.props.chroot }} --resultdir /tmp/rpmbuild --enablerepo=crb --rebuild /tmp/$srpm
-        working-directory: /tmp/src/
-
-      - name: Show logs
-        if: always()
-        run: |
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          podman exec $cid ls -R /tmp/rpmbuild
-          podman exec $cid cat /tmp/rpmbuild/build.log
-
-      - name: Export RPMs
-        run: |
-          cid="${{ matrix.props.dist }}-${{ github.run_id }}"
-          podman cp $cid:/tmp/rpmbuild/ /tmp/rpmbuild
-          mkdir -p /tmp/archives
-          cd /tmp/rpmbuild
-          ls | grep -v -e debug -e log | xargs mv -t /tmp/archives
-
-      - name: Upload RPMs
-        uses: actions/upload-artifact@v4
-        with:
-          name: rpm-artifacts-${{ matrix.props.dist }}
-          path: |
-            /tmp/archives/*.x86_64.rpm
+            RPMS/x86_64/fapolicy-analyzer-[0-9]*.rpm
+            RPMS/x86_64/fapolicy-analyzer-cli-[0-9]*.rpm
+            RPMS/x86_64/fapolicy-analyzer-gui-[0-9]*.rpm
+          if-no-files-found: error
 
   install:
-    needs: [ config, srpm, rpm ]
-    name: Install ${{ matrix.props.dist }}
-    container: ${{ matrix.props.image }}
-    runs-on: ubuntu-22.04
+    name: Verify clean installation (${{ matrix.dist }})
+    needs: [sources, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
-      matrix: ${{ fromJson(needs.config.outputs.matrix )}}
-    continue-on-error: ${{ matrix.props.prerelease }}
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.sources.outputs.matrix) }}
+    container: ${{ matrix.image }}
     steps:
-      - name: Download rpm artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
-          name: rpm-artifacts-${{ matrix.props.dist }}
-          path: /tmp/src/
+          name: rpm-artifacts-${{ matrix.dist }}
+          path: packages
 
-      - name: Checksum artifacts
+      - *enable-epel
+
+      - name: Install and check the CLI, Python extension and help
         run: |
-          sha256sum /tmp/src/*
+          # The help check needs documentation even in minimal containers.
+          dnf --setopt=tsflags= install -y ./packages/*.rpm
+          rpm -q fapolicy-analyzer fapolicy-analyzer-cli fapolicy-analyzer-gui
+          for command in trust rules profiler; do
+            "fapolicy-analyzer-cli-$command" --help > /dev/null
+          done
+          python3 -c 'import fapolicy_analyzer.rust, reactivex, gi; print(fapolicy_analyzer.__version__)'
+          test -s /usr/share/help/C/fapolicy-analyzer/User-Guide.html
 
-      - name: Enable EPEL
-        if: startsWith(matrix.props.dist, 'el')
-        run: |
-          dnf install -y epel-release
-
-      - name: Install RPM
-        run: |
-          dnf install -y /tmp/src/fapolicy-analyzer-*.${{ matrix.props.dist }}.x86_64.rpm
-
-      - name: Check RPM
-        run: |
-          rpm -qa --dump fapolicy-analyzer
-          rpm -q fapolicy-analyzer
-
-  publish:
-    needs: [ srpm, rpm, install, copr ]
-    name: Publish
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-22.04
+  copr:
+    name: Build in COPR (${{ matrix.dist }})
+    needs: [sources, install]
+    if: needs.sources.outputs.copr == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.sources.outputs.matrix) }}
+    container: registry.fedoraproject.org/fedora:45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8
         with:
-          ref: ${{ github.ref }}
-
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: /tmp/archives/
-
-      - name: Checksum
+          name: srpm-artifacts-${{ matrix.dist }}
+          path: packages
+      - name: Install COPR client
+        run: dnf install -y copr-cli
+      - name: Submit verified source RPM
+        env:
+          COPR_CREDENTIALS: ${{ secrets.COPR_CONFIG }}
+          CHROOT: ${{ matrix.chroot }}
         run: |
-          sha256sum /tmp/archives/*/* || true
-
-      - name: Release artifacts
-        uses: softprops/action-gh-release@v1
-        with:
-          tag_name: ${{ steps.tag_name.outputs.VERSION }}
-          prerelease: ${{ startsWith(github.ref, 'refs/tags/v0') || contains(github.ref, 'rc') }}
-          draft: true
-          files: |
-            fapolicy-analyzer.spec
-            /tmp/archives/source0/*.tar.gz
-            /tmp/archives/rpm-artifacts-*/*.rpm
-            /tmp/archives/srpm-artifacts-*/*.src.rpm
-            /tmp/archives/tarball-artifacts-el9/*.tar.gz
-            /tmp/archives/tarball-artifacts-el10/*.tar.gz
+          umask 077
+          mkdir -p "$HOME/.config"
+          printf '%s' "$COPR_CREDENTIALS" > "$HOME/.config/copr"
+          unset COPR_CREDENTIALS
+          copr-cli whoami
+          copr-cli build --chroot "$CHROOT" fapolicy-analyzer packages/*.src.rpm

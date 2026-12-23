@@ -301,18 +301,24 @@ def test_request_events_epic_bad_request(mocker):
     mock_received_action.assert_called_with([])
 
 
-def test_deploy_system_epic(mocker):
+@pytest.fixture
+def snapshot(mocker):
+    return mocker.patch("fapolicy_analyzer.ui.features.system_feature.fapd_dbase_snapshot", return_value=True)
+
+
+def test_deploy_system_epic(mocker, snapshot):
     mock_system = MagicMock()
     mock_received_action = mocker.patch(
         "fapolicy_analyzer.ui.features.system_feature.system_deployed"
     )
     init_store(mock_system)
     dispatch(deploy_system())
+    snapshot.assert_called_once_with()
     mock_system.deploy.assert_called()
     mock_received_action.assert_called_with()
 
 
-def test_deploy_system_epic_error(mocker):
+def test_deploy_system_epic_error(mocker, snapshot):
     mock_system = MagicMock(
         deploy=MagicMock(side_effect=Exception("deploy system error"))
     )
@@ -321,14 +327,12 @@ def test_deploy_system_epic_error(mocker):
     )
     init_store(mock_system)
     dispatch(deploy_system())
+    snapshot.assert_called_once_with()
     mock_error_action.assert_called_with("deploy system error")
 
 
-def test_deploy_system_epic_snapshot_error(mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.features.system_feature.fapd_dbase_snapshot",
-        return_value=False,
-    )
+def test_deploy_system_epic_snapshot_error(mocker, snapshot):
+    snapshot.return_value = False
     mock_logger = mocker.patch("fapolicy_analyzer.ui.features.system_feature.logging")
     init_store(MagicMock())
     dispatch(deploy_system())

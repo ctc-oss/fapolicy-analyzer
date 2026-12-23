@@ -58,8 +58,8 @@ name = "Packaging"
 
 [dependency-groups]
 dev = [
-    "ruff>=0.14.3",
-    "pytest>=8.4.2",
+    "ruff>=0.14.3,<0.15",
+    "pytest>=8.4.2,<9",
     "pytest-cov",
     "pytest-mock",
     "pytest-testmon",
@@ -84,6 +84,6 @@ vendor = [
 
 # pull gtk deps from pypi
 pypiui = [
-    "pycairo==1.25.1",
-    "PyGObject==3.46.0",
+    "pycairo>=1.26",
+    "PyGObject>=3.52",
 ]

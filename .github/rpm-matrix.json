@@ -1,36 +1,40 @@
 {
-  "props": [
+  "include": [
     {
-      "platform": "fedora",
+      "dist": "fc46",
+      "spec": "fapolicy-analyzer.spec",
+      "image": "registry.fedoraproject.org/fedora:46",
+      "chroot": "fedora-rawhide-x86_64"
+    },
+    {
+      "dist": "fc45",
+      "spec": "fapolicy-analyzer.spec",
+      "image": "registry.fedoraproject.org/fedora:45",
+      "chroot": "fedora-45-x86_64"
+    },
+    {
       "dist": "fc44",
       "spec": "fapolicy-analyzer.spec",
       "image": "registry.fedoraproject.org/fedora:44",
-      "chroot": "fedora-rawhide-x86_64",
-      "prerelease": true
+      "chroot": "fedora-44-x86_64"
     },
     {
-      "platform": "fedora",
       "dist": "fc43",
       "spec": "fapolicy-analyzer.spec",
       "image": "registry.fedoraproject.org/fedora:43",
-      "chroot": "fedora-43-x86_64",
-      "prerelease": false
+      "chroot": "fedora-43-x86_64"
     },
     {
-      "platform": "rhel",
       "dist": "el9",
       "spec": "scripts/srpm/fapolicy-analyzer.el9.spec",
       "image": "quay.io/rockylinux/rockylinux:9",
-      "chroot": "rocky+epel-9-x86_64",
-      "prerelease": false
+      "chroot": "epel-9-x86_64"
     },
     {
-      "platform": "rhel",
       "dist": "el10",
       "spec": "scripts/srpm/fapolicy-analyzer.el10.spec",
       "image": "quay.io/centos/centos:stream10",
-      "chroot": "centos-stream+epel-10-x86_64",
-      "prerelease": false
+      "chroot": "epel-10-x86_64"
     }
   ]
 }

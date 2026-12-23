@@ -2,36 +2,63 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
 
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# A single job creates the draft once all three builds have uploaded their files.
 jobs:
+  guide:
+    if: ${{ !github.event.deleted }}
+    uses: ./.github/workflows/pdf.yml
+
+  tools:
+    if: ${{ !github.event.deleted }}
+    uses: ./.github/workflows/tools.yml
+
+  packages:
+    if: ${{ !github.event.deleted }}
+    uses: ./.github/workflows/rpm.yml
+    secrets:
+      COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+
   release:
-    runs-on: ubuntu-22.04
-    name: Build
+    name: Create draft
+    needs: [guide, tools, packages]
+    # RPM skips its optional COPR job when credentials are absent.
+    if: ${{ !github.event.deleted && !failure() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
-      - name: Install git
-        run: |
-          sudo apt update
-          sudo apt install -y git
-
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8
         with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
+          path: artifacts
 
-      - name: Strip ref to tag
-        id: tag_name
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: echo "VERSION=$(echo $GITHUB_REF | cut -d/ -f3)" >> $GITHUB_OUTPUT
-
-      - uses: softprops/action-gh-release@v1
-        name: Create Release
-        id: create_release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload release files
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
-          name: ${{ steps.tag_name.outputs.VERSION }}
-          tag_name: ${{ steps.tag_name.outputs.VERSION }}
-          prerelease: ${{ startsWith(github.ref, 'refs/tags/v0') || contains(github.ref, 'rc') }}
+          name: ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
           draft: true
+          prerelease: ${{ startsWith(github.ref_name, 'v0') || contains(github.ref_name, 'rc') }}
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/fapolicy-analyzer-user-guide/fapolicy-analyzer-user-guide-*.pdf
+            artifacts/fapolicy-analyzer-tools/tdb
+            artifacts/fapolicy-analyzer-tools/rulec
+            artifacts/fapolicy-analyzer-tools/faprofiler
+            artifacts/source0/fapolicy-analyzer.spec
+            artifacts/source0/scripts/srpm/fapolicy-analyzer.el9.spec
+            artifacts/source0/scripts/srpm/fapolicy-analyzer.el10.spec
+            artifacts/source0/fapolicy-analyzer-*.tar.gz
+            artifacts/source0/vendor-docs-*.tar.gz
+            artifacts/epel-rust/vendor-rs-*.tar.gz
+            artifacts/srpm-artifacts-*/*.src.rpm
+            artifacts/rpm-artifacts-*/*.rpm
