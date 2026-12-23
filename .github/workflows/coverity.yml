@@ -29,7 +29,8 @@ jobs:
         uses: vapier/coverity-scan-action@8fe7b0af23cbbd4eced5f63dcd2384640eaa5d49 # v1.10.0
         with:
           dry_run: true
-          command: --no-command --fs-capture-search fapolicy_analyzer
+          command: ''
+          capture_command: --project-dir fapolicy_analyzer
           project: ${{ env.COVERITY_PROJECT }}
           email: ${{ secrets.COVERITY_SCAN_EMAIL }}
           token: ${{ secrets.COVERITY_SCAN_TOKEN }}
