@@ -24,12 +24,11 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
-          dnf install -y git gcc gcc-c++ make pkgconf-pkg-config dbus-devel \
+          dnf install -y git rust cargo gcc gcc-c++ make pkgconf-pkg-config dbus-devel \
             audit-libs-devel clang clang-libs tar gzip
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
       - name: Build tools
         run: |
           cargo build --locked --release -p fapolicy-tools --bins
