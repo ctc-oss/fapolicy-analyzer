@@ -35,10 +35,8 @@ except ImportError:
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # isort: skip
 
-DOMAIN = "fapolicy_analyzer"
-locale.setlocale(locale.LC_ALL, locale.getlocale())
-locale_path = resources.path("fapolicy_analyzer", "locale")
-locale.bindtextdomain(DOMAIN, str(locale_path))
+DOMAIN = "fapolicy-analyzer"
+locale.setlocale(locale.LC_ALL, "")
 locale.textdomain(DOMAIN)
 
 _RESOURCES: Dict[str, str] = {}

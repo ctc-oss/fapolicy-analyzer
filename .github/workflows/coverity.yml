@@ -2,17 +2,50 @@ name: Coverity Scan
 
 on:
   push:
-    branches:
-      - 'master'
+    branches: [master]
+
+permissions:
+  contents: read
 
 jobs:
   coverity:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COVERITY_PROJECT: ctc-oss/fapolicy-analyzer
+      SCAN_CONFIGURED: ${{ secrets.COVERITY_SCAN_EMAIL != '' && secrets.COVERITY_SCAN_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: vapier/coverity-scan-action@v1
+      - name: Report missing Coverity credentials
+        if: env.SCAN_CONFIGURED != 'true'
+        run: echo "::notice::Set COVERITY_SCAN_EMAIL and COVERITY_SCAN_TOKEN to enable the Coverity scan."
+
+      - uses: actions/checkout@v7
+        if: env.SCAN_CONFIGURED == 'true'
         with:
+          persist-credentials: false
+
+      - name: Capture Python sources
+        if: env.SCAN_CONFIGURED == 'true'
+        uses: vapier/coverity-scan-action@8fe7b0af23cbbd4eced5f63dcd2384640eaa5d49 # v1.10.0
+        with:
+          dry_run: true
           command: --no-command --fs-capture-search fapolicy_analyzer
-          project: ctc-oss/fapolicy-analyzer
+          project: ${{ env.COVERITY_PROJECT }}
           email: ${{ secrets.COVERITY_SCAN_EMAIL }}
           token: ${{ secrets.COVERITY_SCAN_TOKEN }}
+
+      # The action's built-in upload ignores HTTP errors.
+      - name: Submit the scan
+        if: env.SCAN_CONFIGURED == 'true'
+        env:
+          SCAN_EMAIL: ${{ secrets.COVERITY_SCAN_EMAIL }}
+          SCAN_TOKEN: ${{ secrets.COVERITY_SCAN_TOKEN }}
+        run: |
+          curl --fail --silent --show-error \
+            --url-query "project=$COVERITY_PROJECT" \
+            --form-string "token=$SCAN_TOKEN" \
+            --form-string "email=$SCAN_EMAIL" \
+            --form-string "version=$GITHUB_SHA" \
+            --form-string "description=$GITHUB_REPOSITORY / $GITHUB_REF" \
+            --form file=@cov-int.tgz \
+            https://scan.coverity.com/builds

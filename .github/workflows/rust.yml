@@ -2,13 +2,12 @@ name: Rust CI
 
 on:
   push:
-    branches:
-      - 'master'
-      - 'release/*'
+    branches: [master, 'release/*']
   pull_request:
-    branches:
-      - 'master'
-      - 'release/*'
+    branches: [master, 'release/*']
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -17,103 +16,77 @@ concurrency:
 jobs:
   fmt:
     name: Rustfmt
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@v1
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-          toolchain: 1.88.0
-      - run: rustup component add rustfmt
-      # use a placeholder for bindgen bindings
-      - run: echo "//placeholder" | tee crates/auparse/sys/src/bindings.rs
-      - uses: actions-rs/cargo@v1
-        with:
-          command: fmt
-          args: --all -- --check
+      - run: cargo fmt --all -- --check
 
   check:
     name: Check
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - name: Install package dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install libdbus-1-dev libaudit-dev libauparse-dev
-      - uses: dtolnay/rust-toolchain@v1
+      - uses: actions/checkout@v7
         with:
-          toolchain: 1.88.0
-      - uses: actions-rs/cargo@v1
-        with:
-          command: check
+          persist-credentials: false
+      - uses: ./.github/actions/install-deps
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - run: cargo check --workspace --locked
 
   clippy:
     name: Clippy
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install package dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install libdbus-1-dev libaudit-dev libauparse-dev
-      - uses: dtolnay/rust-toolchain@v1
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-deps
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          toolchain: 1.88.0
-      - run: rustup component add clippy
-      - uses: actions-rs/cargo@v1
-        with:
-          command: clippy
-          args: -- -D warnings
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
 
   semver-checks:
     name: Semver Check
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     continue-on-error: true
-    if: ${{ github.event.pull_request }}
+    if: github.event_name == 'pull_request'
     steps:
-      - name: Install package dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install libdbus-1-dev libaudit-dev libauparse-dev
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: pr
+          persist-credentials: false
+      - uses: ./pr/.github/actions/install-deps
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
         with:
-          ref: ${{ github.base_ref }}
-          path: './base'
-      - uses: actions/checkout@v4
-        with:
-          path: './pr'
-      - name: Install cargo-semver-checks
-        uses: robinraju/release-downloader@v1.8
-        with:
-          repository: obi1kenobi/cargo-semver-checks
-          filename: cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz
-          latest: true
-          extract: true
-      - name: Run cargo-semver-checks
+          tool: cargo-semver-checks@0.52.0
+      - name: Compare public APIs with the PR base
         run: >-
-          ./cargo-semver-checks semver-checks
-          --manifest-path './pr/Cargo.toml'
-          --baseline-root './base'
-          --default-features
-          --release-type minor
+          cargo semver-checks --workspace --manifest-path pr/Cargo.toml
+          --baseline-root base --default-features --release-type minor
 
   test:
     name: Test Suite
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - name: Install package dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install libdbus-1-dev libaudit-dev libauparse-dev
-      - uses: dtolnay/rust-toolchain@v1
+      - uses: actions/checkout@v7
         with:
-          toolchain: 1.88.0
-      - uses: actions-rs/cargo@v1
-        with:
-          command: test
-          args: --all
+          persist-credentials: false
+      - uses: ./.github/actions/install-deps
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace --locked

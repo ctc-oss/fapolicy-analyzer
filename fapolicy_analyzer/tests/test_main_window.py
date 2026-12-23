@@ -16,7 +16,8 @@
 import context  # noqa: F401 # isort: skip
 import locale
 import os
-from importlib import reload
+import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import gi
@@ -26,9 +27,9 @@ from mocks import mock_System
 from reactivex import create
 from reactivex.subject import Subject
 
-import fapolicy_analyzer.ui
 from fapolicy_analyzer.redux import Action
 from fapolicy_analyzer.tests.helpers import refresh_gui
+from fapolicy_analyzer.ui import DOMAIN
 from fapolicy_analyzer.ui.actions import ADD_NOTIFICATION
 from fapolicy_analyzer.ui.changeset_wrapper import TrustChangeset
 from fapolicy_analyzer.ui.fapd_manager import ServiceStatus
@@ -53,9 +54,20 @@ def mock_dispatch(mocker):
     return mocker.patch("fapolicy_analyzer.ui.main_window.dispatch")
 
 
+@pytest.fixture(autouse=True)
+def isolated_autosaves(tmp_path):
+    # A preexisting session would open a blocking restore dialog on startup.
+    sessionManager.set_autosave_filename(str(tmp_path / "FaCurrentSession.tmp"))
+
+
 @pytest.fixture
-def mock_init_store():
+def mock_init_store(fresh_store):
     init_store(mock_System())
+
+
+@pytest.fixture
+def changesets_state():
+    return mock_changesets_state(changesets=[])
 
 
 @pytest.fixture
@@ -107,15 +119,23 @@ def mainWindow(mock_init_store, mock_dispatches, mock_application_feature, mock_
 
 
 @pytest.fixture
-def es_locale():
-    original = os.environ.get("LANGUAGE", "en")
-    os.environ["LANGUAGE"] = "es"
-    locale.setlocale(locale.LC_ALL, "es_ES.UTF-8")
-    reload(fapolicy_analyzer.ui)
-    yield
-    os.environ["LANGUAGE"] = original
-    locale.setlocale(locale.LC_ALL, "")
-    reload(fapolicy_analyzer.ui)
+def es_locale(monkeypatch, tmp_path):
+    catalog = Path("es/LC_MESSAGES") / DOMAIN
+    source = Path(__file__).resolve().parents[2] / "locale" / catalog.with_suffix(".po")
+    output = tmp_path / catalog.with_suffix(".mo")
+    output.parent.mkdir(parents=True)
+    subprocess.run(["msgfmt", "-o", output, source], check=True)
+
+    previous_dir = locale.bindtextdomain(DOMAIN, None)
+    previous_locale = locale.setlocale(locale.LC_MESSAGES)
+    monkeypatch.setenv("LANGUAGE", "es")
+    try:
+        locale.bindtextdomain(DOMAIN, str(tmp_path))
+        locale.setlocale(locale.LC_MESSAGES, "es_ES.UTF-8")
+        yield
+    finally:
+        locale.setlocale(locale.LC_MESSAGES, previous_locale)
+        locale.bindtextdomain(DOMAIN, previous_dir)
 
 
 @pytest.fixture
@@ -313,7 +333,6 @@ def test_handles_bad_initial_view(mocker):
     assert Gtk.Buildable.get_name(content) == "rulesAdminPage"
 
 
-@pytest.mark.skip(reason="Not currently working in GitHub CI")
 @pytest.mark.usefixtures("es_locale", "mock_init_store", "mock_dispatches")
 def test_localization():
     mainWindow = MainWindow()
@@ -587,7 +606,7 @@ def test_on_start_w_failed_restore(mock_dispatch, mocker):
     )
 
 
-@pytest.mark.usefixtures("mock_application_feature")
+@pytest.mark.usefixtures("mock_init_store", "mock_application_feature")
 def test_toolbar_deploy_operation(mocker):
     mocker.patch(
         "fapolicy_analyzer.ui.operations.deploy_changesets_op.get_system_feature"
@@ -599,7 +618,7 @@ def test_toolbar_deploy_operation(mocker):
     mockDeploy.assert_called_once()
 
 
-def test_toggles_deploy_changes_toolbar_btn(mocker):
+def test_toggles_deploy_changes_toolbar_btn(mock_init_store, mocker):
     system_features_mock = Subject()
     mocker.patch(
         "fapolicy_analyzer.ui.main_window.get_system_feature",
@@ -609,7 +628,6 @@ def test_toggles_deploy_changes_toolbar_btn(mocker):
         "fapolicy_analyzer.ui.main_window.get_application_feature",
         return_value=Subject(),
     )
-    init_store(mock_System())
     tool_bar = MainWindow().get_object("appArea").get_children()[1]
     deploy_btn = tool_bar.get_nth_item(0)
     assert not deploy_btn.get_sensitive()
@@ -631,7 +649,7 @@ def test_toggles_deploy_changes_toolbar_btn(mocker):
     assert not deploy_btn.get_sensitive()
 
 
-def test_toggles_dirty_title(mocker):
+def test_toggles_dirty_title(mock_init_store, mocker):
     system_features_mock = Subject()
     mocker.patch(
         "fapolicy_analyzer.ui.main_window.get_system_feature",
@@ -641,7 +659,6 @@ def test_toggles_dirty_title(mocker):
         "fapolicy_analyzer.ui.main_window.get_application_feature",
         return_value=Subject(),
     )
-    init_store(mock_System())
     windowRef = MainWindow().get_ref()
     assert not windowRef.get_title().startswith("*")
     system_features_mock.on_next(

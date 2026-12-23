@@ -20,7 +20,9 @@
 #
 # example: lock2dnf.sh Cargo.toml --enable-repo updates-testing
 
-if [ -z "$1" ]; then
+set -euo pipefail
+
+if [[ $# -eq 0 ]]; then
   echo "usage: lock2dnf <path-to-cargo-toml> [optional builddep args]"
   exit 1
 fi
@@ -34,5 +36,10 @@ echo "Version: 0.0.0" | tee -a "${tmpfile}"
 echo "License: None" | tee -a "${tmpfile}"
 echo "Release: 1" | tee -a "${tmpfile}"
 cargo2rpm --path "$1" buildrequires --with-check --all-features | sed 's/^/BuildRequires: /' | tee -a "${tmpfile}"
+if ! grep -q '^BuildRequires: .*crate(' "${tmpfile}"; then
+  echo "cargo2rpm returned no crate requirements for $1" >&2
+  exit 1
+fi
 echo "%description" | tee -a "${tmpfile}"
-dnf builddep -y ${2} --spec "${tmpfile}"
+shift
+dnf builddep -y "$@" --spec "${tmpfile}"

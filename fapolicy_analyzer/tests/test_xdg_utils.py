@@ -25,7 +25,8 @@ from fapolicy_analyzer.util.xdg_utils import (
 
 
 @pytest.fixture
-def feature_xdg(mocker):
+def feature_xdg(mocker, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
     _home = os.path.expanduser("~")
     fapa = "fapolicy-analyzer"
     mocker.patch(
@@ -44,6 +45,7 @@ def feature_xdg(mocker):
 
 @pytest.fixture
 def feature_no_xdg(mocker):
+    mocker.patch("fapolicy_analyzer.util.xdg_utils.os.path.exists", return_value=False)
     fapa = "fapolicy-analyzer"
     mocker.patch(
         "fapolicy_analyzer.util.xdg_utils.app_log_dir",

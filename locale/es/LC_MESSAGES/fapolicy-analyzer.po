@@ -14,6 +14,11 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 msgid ""
+msgstr ""
+"Language: es\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid ""
 "File: {trust.path}\n"
 "Size: {trust.size}\n"
 "SHA256: {trust.hash}"

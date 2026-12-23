@@ -15,17 +15,19 @@
 
 import logging
 import os
-import shutil
 import sys
 from unittest.mock import patch
 
 import pytest
 
-from fapolicy_analyzer.ui.__main__ import main
 from fapolicy_analyzer.ui.session_manager import sessionManager
 from fapolicy_analyzer.util.xdg_utils import app_state_dir_prefix
 
 import context  # noqa: F401
+
+# Importing the entry point opens the application log in write mode.
+with patch("fapolicy_analyzer.util.xdg_utils.app_data_dir_prefix", return_value=os.devnull):
+    from fapolicy_analyzer.ui.__main__ import main
 
 
 @pytest.fixture
@@ -47,7 +49,8 @@ def mocks(mocker):
 
 
 @pytest.fixture
-def feature_xdg(mocker):
+def feature_xdg(mocker, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
     _home = os.path.expanduser("~")
     fapa = "fapolicy-analyzer"
     mocker.patch(
@@ -66,6 +69,8 @@ def feature_xdg(mocker):
 
 @pytest.fixture
 def feature_no_xdg(mocker):
+    mocker.patch("fapolicy_analyzer.util.xdg_utils.os.path.exists", return_value=False)
+    mocker.patch("fapolicy_analyzer.util.xdg_utils.os.makedirs", side_effect=PermissionError)
     fapa = "fapolicy-analyzer"
     mocker.patch(
         "fapolicy_analyzer.util.xdg_utils.app_log_dir",
@@ -96,9 +101,6 @@ def test_parse_args_no_options_w_xdg():
         assert not sessionManager._SessionManager__bAutosaveEnabled
         assert sessionManager._SessionManager__iTmpFileCount == 2
         assert sessionManager._SessionManager__tmpFileBasename == expectTmpPath
-
-        # Tear down
-        shutil.rmtree(xdg_state_home + "/fapolicy-analyzer/")
 
 
 @pytest.mark.usefixtures("mocks", "session", "feature_no_xdg")
@@ -154,9 +156,6 @@ def test_main_no_options_w_xdg(mocker):
         mockSplash.assert_called_once()
         mockGtk.main.assert_called_once()
         mockStore.assert_called_once()
-
-        # Tear down
-        shutil.rmtree(xdg_state_home + "/fapolicy-analyzer/")
 
 
 @pytest.mark.usefixtures("session", "feature_no_xdg")

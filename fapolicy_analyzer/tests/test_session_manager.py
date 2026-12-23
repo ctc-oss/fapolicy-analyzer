@@ -63,39 +63,30 @@ def mock_changesets_state(changesets=test_changesets, error=False):
 
 
 @pytest.fixture
-def uut():
+def uut(tmp_path):
     sessionManager = SessionManager()
     sessionManager.set_autosave_enable(False)
-    sessionManager.set_autosave_filename("/tmp/UnitTestSession")
+    sessionManager.set_autosave_filename(str(tmp_path / "UnitTestSession"))
     yield sessionManager
     sessionManager.cleanup()
 
 
 @pytest.fixture
-def uut_autosave_enabled():
+def uut_autosave_enabled(tmp_path):
     sessionManager = SessionManager()
+    sessionManager.set_autosave_filename(str(tmp_path / "FaCurrentSession.tmp"))
     sessionManager.set_autosave_enable(True)
     yield sessionManager
     sessionManager.cleanup()
 
 
 @pytest.fixture
-def autosaved_files():
-    with open("/tmp/FaCurrentSession.tmp_20210803_130622_059045.json", "w") as fp0:
-        fp0.write(f"""[{json.dumps(test_changes[0], sort_keys=True)}]""")
-
-    with open("/tmp/FaCurrentSession.tmp_20210803_130622_065690.json", "w") as fp1:
-        fp1.write(json.dumps(test_changes, sort_keys=True))
-
-    # yields  a list of the autosaved files
-    yield [
-        "/tmp/FaCurrentSession.tmp_20210803_130622_065690.json",
-        "/tmp/FaCurrentSession.tmp_20210803_130622_059045.json",
-    ]
-
-    # Clean up the filesystem
-    os.remove("/tmp/FaCurrentSession.tmp_20210803_130622_059045.json")
-    os.remove("/tmp/FaCurrentSession.tmp_20210803_130622_065690.json")
+def autosaved_files(tmp_path):
+    older = tmp_path / "FaCurrentSession.tmp_20210803_130622_059045.json"
+    newer = tmp_path / "FaCurrentSession.tmp_20210803_130622_065690.json"
+    older.write_text(json.dumps(test_changes[:1], sort_keys=True), encoding="utf-8")
+    newer.write_text(json.dumps(test_changes, sort_keys=True), encoding="utf-8")
+    return [str(newer), str(older)]
 
 
 @pytest.fixture()

@@ -6,7 +6,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_until};
 use nom::character::complete::anychar;
@@ -57,10 +57,10 @@ pub fn parse_event(i: &str) -> nom::IResult<&str, Event> {
 }
 
 fn rfc3339_date(i: &str) -> nom::IResult<&str, DateTime<Utc>> {
-    match nom::combinator::complete(nom::sequence::tuple((
-        terminated(digit1, tag("-")), // y
-        terminated(digit1, tag("-")), // m
-        digit1,                       // d
+    let timestamp = nom::sequence::tuple((
+        terminated(digit1::<&str, _>, tag("-")), // y
+        terminated(digit1, tag("-")),            // m
+        digit1,                                  // d
         anychar,
         terminated(digit1, tag(":")),             // h
         terminated(digit1, tag(":")),             // m
@@ -68,24 +68,12 @@ fn rfc3339_date(i: &str) -> nom::IResult<&str, DateTime<Utc>> {
         digit1,                                   // ns
         alt((tag("+"), tag("-"))),                // offset +,-
         separated_pair(digit1, tag(":"), digit1), // offset
-    )))(i)
-    {
-        Ok((remaining_input, (y, m, d, _, h, min, s, _, _, (_, _)))) => Ok((
-            remaining_input,
-            DateTime::from_utc(
-                NaiveDateTime::new(
-                    NaiveDate::from_ymd(y.parse().unwrap(), m.parse().unwrap(), d.parse().unwrap()),
-                    NaiveTime::from_hms(
-                        h.parse().unwrap(),
-                        min.parse().unwrap(),
-                        s.parse().unwrap(),
-                    ),
-                ),
-                Utc,
-            ),
-        )),
-        Err(e) => Err(e),
-    }
+    ));
+    nom::combinator::map_opt(timestamp, |(y, m, d, _, h, min, s, _, _, _)| {
+        let date = NaiveDate::from_ymd_opt(y.parse().ok()?, m.parse().ok()?, d.parse().ok()?)?;
+        let time = date.and_hms_opt(h.parse().ok()?, min.parse().ok()?, s.parse().ok()?)?;
+        Some(time.and_utc())
+    })(i)
 }
 
 #[cfg(test)]
@@ -116,6 +104,12 @@ mod tests {
     }
 
     #[test]
+    fn invalid_timestamp() {
+        assert!(rfc3339_date("2021-02-29T11:59:09.388568+00:00").is_err());
+        assert!(rfc3339_date("2021-12-28T25:59:09.388568+00:00").is_err());
+    }
+
+    #[test]
     fn timestamped() {
         let e = "2021-12-28T11:59:09.388568+00:00 fedora fapolicyd[17294]: rule=3 dec=allow_syslog perm=execute uid=1004 gid=100,1002 pid=50519 exe=/usr/bin/bash : path=/usr/lib64/ld-2.33.so ftype=application/x-sharedlib trust=1";
         let (rem, e) = parse_event(e).ok().unwrap();
@@ -123,9 +117,9 @@ mod tests {
         assert_eq!(e.gid, vec![100, 1002]);
 
         let t = e.when.unwrap();
-        assert_eq!(t.date().year(), 2021);
-        assert_eq!(t.date().month(), 12);
-        assert_eq!(t.date().day(), 28);
+        assert_eq!(t.year(), 2021);
+        assert_eq!(t.month(), 12);
+        assert_eq!(t.day(), 28);
         assert_eq!(t.time().hour(), 11);
         assert_eq!(t.time().minute(), 59);
         assert_eq!(t.time().second(), 9);
@@ -137,9 +131,9 @@ mod tests {
         assert!(t.is_ok());
 
         let (_, t) = t.ok().unwrap();
-        assert_eq!(t.date().year(), 2021);
-        assert_eq!(t.date().month(), 12);
-        assert_eq!(t.date().day(), 28);
+        assert_eq!(t.year(), 2021);
+        assert_eq!(t.month(), 12);
+        assert_eq!(t.day(), 28);
         assert_eq!(t.time().hour(), 11);
         assert_eq!(t.time().minute(), 59);
         assert_eq!(t.time().second(), 9);

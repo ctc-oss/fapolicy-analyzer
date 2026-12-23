@@ -2,65 +2,72 @@ name: Python CI
 
 on:
   push:
-    branches:
-      - "master"
-      - "release/*"
+    branches: [master, 'release/*']
   pull_request:
-    branches:
-      - "master"
-      - "release/*"
+    branches: [master, 'release/*']
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  UV_VERSION: '0.14.0'
+
 jobs:
   ruff:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: chartboost/ruff-action@v1
+      - uses: actions/checkout@v7
         with:
-          src: fapolicy_analyzer
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv run --locked --only-group dev ruff check fapolicy_analyzer
 
   ui_test:
     name: UI Test Suite for Python ${{ matrix.python-version }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     strategy:
+      fail-fast: false
       matrix:
-        python-version: [ "3.9", "3.10", "3.11", "3.12" ]
+        # Every supported minor from RHEL 9.9 through Fedora Rawhide.
+        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
-      - uses: actions/checkout@v4
-      - name: Install requirements
-        run: |
-          sudo apt-get update
-          sudo apt-get install libgtk-3-dev
-          sudo apt-get install libgirepository1.0-dev
-          sudo apt-get install xvfb
-          sudo apt-get install libgtksourceview-3.0-dev
-          sudo apt-get install gir1.2-webkit2-4.0
-          sudo apt-get install libdbus-1-dev libaudit-dev libauparse-dev
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v4
+      - uses: actions/checkout@v7
         with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-deps
+        with:
+          gtk: 'true'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
           python-version: ${{ matrix.python-version }}
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.88.0
-      - name: Install extra locales
-        id: install_locales
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Build PyO3 bindings and install GTK dependencies
+        run: uv sync --locked --dev --group pypiui --managed-python --python "${{ matrix.python-version }}"
+
+      - name: Run GTK 3 tests under Xvfb
+        env:
+          GSETTINGS_BACKEND: memory
+          NO_AT_BRIDGE: '1'
+          EXPECTED_PYTHON: ${{ matrix.python-version }}
         run: |
-          sudo apt-get -y install locales
-          sudo locale-gen es_ES.UTF-8
-      - name: Install dependencies
-        id: install_deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install uv
-          pip install maturin
-          uv sync --dev --group pypiui --python ${{ matrix.python-version }}
-      - name: Setup Bindings
-        run: uv run maturin develop
-      - name: Test with pytest
-        run: uv run xvfb-run -a pytest -s --cov=fapolicy_analyzer fapolicy_analyzer/tests/
+          .venv/bin/python - <<'PY'
+          import os
+          import sys
+          from fapolicy_analyzer import System
+          print(sys.version, System)
+
+          assert ".".join(map(str, sys.version_info[:2])) == os.environ["EXPECTED_PYTHON"]
+          PY
+          xvfb-run -a .venv/bin/python -m pytest -q --cov=fapolicy_analyzer fapolicy_analyzer/tests/

@@ -19,7 +19,7 @@
 # CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 from typing import Any
-from reactivex import pipe
+from reactivex import compose
 from reactivex.operators import map, ignore_elements
 
 from fapolicy_analyzer.redux import (
@@ -53,12 +53,12 @@ def create_init_feature() -> ReduxFeatureModule:
 
     sample_reducer = handle_actions({ADD_INIT_ACTION: handle_init_action})
 
-    add_epic = pipe(
+    add_epic = compose(
         of_type(ADD_INIT_ACTION),
         ignore_elements(),
     )
 
-    init_epic = pipe(
+    init_epic = compose(
         of_init_feature(INIT_FEATURE),
         map(lambda x: add_init_action("init")),
     )

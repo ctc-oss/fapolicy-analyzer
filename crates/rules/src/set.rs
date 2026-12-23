@@ -39,6 +39,6 @@ impl Set {
 impl Display for Set {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let list: String = self.values.join(",");
-        f.write_fmt(format_args!("%{}={}", &self.name, list))
+        write!(f, "%{}={list}", self.name)
     }
 }

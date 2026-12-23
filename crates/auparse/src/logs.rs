@@ -26,27 +26,13 @@ impl<T, E> Iterator for Logs<T, E> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            match self.c.next() {
-                Some(next) => {
-                    let e = match self.f {
-                        Some(filter) => {
-                            if filter(next.t0().into()) {
-                                next
-                            } else {
-                                continue;
-                            }
-                        }
-                        None => next,
-                    };
-                    match self.p.parse(&e) {
-                        Ok(i) => return Some(i),
-                        Err(e) => {
-                            self.p.on_error(e);
-                            continue;
-                        }
-                    }
-                }
-                None => return None,
+            let next = self.c.next()?;
+            if self.f.is_some_and(|filter| !filter(next.t0().into())) {
+                continue;
+            }
+            match self.p.parse(&next) {
+                Ok(item) => return Some(item),
+                Err(e) => self.p.on_error(e),
             }
         }
     }

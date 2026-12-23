@@ -13,10 +13,11 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import datetime
+import os
+import pwd
 
 import gi
 import pytest
-import os
 
 from callee import InstanceOf, Attrs
 from fapolicy_analyzer.redux import Action
@@ -162,14 +163,16 @@ def test_start_click_with_bad_uid(widget, mock_dispatch):
 
 ###########################################################################
 # Profiler arg specific unit tests
-def test_validateArgs():
-    test_user = os.getenv("USER")
-    test_home = os.getenv("HOME")
+def test_validateArgs(tmp_path):
+    non_executable = tmp_path / "non-executable"
+    non_executable.touch()
+    missing_cmd = str(tmp_path / "missing-command")
+    missing_dir = str(tmp_path / "missing-directory")
     dictArgs = {
         "cmd": "/usr/bin/ls",
         "arg": "-ltr /tmp",
-        "uid": test_user,
-        "pwd": test_home,
+        "uid": pwd.getpwuid(os.getuid()).pw_name,
+        "pwd": str(tmp_path),
         "env": "XYZ=123",
     }
 
@@ -188,14 +191,14 @@ def test_validateArgs():
 
     # Verify non-existent exec path is detected
     dict_in = dict(dictArgs)
-    dict_in["cmd"] = "/usr/bin/l"
+    dict_in["cmd"] = missing_cmd
     dict_valid_args_return = FaProfArgs.validateArgs(dict_in)
     assert len(dict_valid_args_return) == 1
     assert ProfArgsStatus.EXEC_DOESNT_EXIST in dict_valid_args_return
 
     # Verify non-executable exec path is detected
     dict_in = dict(dictArgs)
-    dict_in["cmd"] = os.getenv("HOME") + "/.bashrc"
+    dict_in["cmd"] = str(non_executable)
     dict_valid_args_return = FaProfArgs.validateArgs(dict_in)
     assert len(dict_valid_args_return) == 1
     assert ProfArgsStatus.EXEC_NOT_EXEC in dict_valid_args_return
@@ -209,23 +212,23 @@ def test_validateArgs():
 
     # Verify non-existent pwd is detected
     dict_in = dict(dictArgs)
-    dict_in["pwd"] = os.getenv("HOME") + "/ng/"
+    dict_in["pwd"] = missing_dir
     dict_valid_args_return = FaProfArgs.validateArgs(dict_in)
     assert len(dict_valid_args_return) == 1
     assert ProfArgsStatus.PWD_DOESNT_EXIST in dict_valid_args_return
 
     # Verify non-directory pwd is detected
-    dict_in["pwd"] = os.getenv("HOME") + "/.bashrc"
+    dict_in["pwd"] = str(non_executable)
     dict_valid_args_return = FaProfArgs.validateArgs(dict_in)
     assert len(dict_valid_args_return) == 1
     assert ProfArgsStatus.PWD_ISNT_DIR in dict_valid_args_return
 
     # Verify multiple invalid fields are packed into returned dict
     dict_in = {
-        "cmd": "/usr/bin/l",
+        "cmd": missing_cmd,
         "arg": "-ltr /tmp",
         "uid": "ooo",
-        "pwd": os.getenv("HOME") + "/ng/",
+        "pwd": missing_dir,
         "env": "XYZ=123",
     }
 
@@ -236,12 +239,12 @@ def test_validateArgs():
     assert ProfArgsStatus.PWD_DOESNT_EXIST in dict_valid_args_return
 
 
-def test_throwOnInvalidSessionArgs():
+def test_throwOnInvalidSessionArgs(tmp_path):
     dict_in = {
-        "cmd": "/usr/bin/l",
+        "cmd": str(tmp_path / "missing-command"),
         "arg": "-ltr /tmp",
         "uid": "ooo",
-        "pwd": os.getenv("HOME") + "/ng/",
+        "pwd": str(tmp_path / "missing-directory"),
         "env": "XYZ=123",
     }
 
@@ -266,8 +269,9 @@ def test_expand_user_home():
 
 
 def test_args_user_home_expansion():
-    test_user = os.getenv("USER")
-    test_home = os.getenv("HOME")
+    account = pwd.getpwuid(os.getuid())
+    test_user = account.pw_name
+    test_home = account.pw_dir
     dictArgs = {
         "cmd": "/usr/bin/ls",
         "arg": "-ltr /tmp",

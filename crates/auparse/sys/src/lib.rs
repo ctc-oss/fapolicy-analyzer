@@ -12,7 +12,9 @@
 #![allow(unused)]
 #![allow(clippy::missing_safety_doc)]
 
-mod bindings;
+mod bindings {
+    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+}
 pub use bindings::*;
 
 pub mod cursor;

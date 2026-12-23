@@ -13,33 +13,13 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import os
 import subprocess
 
 from fapolicy_analyzer.util.fs import sha
 
 
-def test_sha():
-    # Create a tmp file
-    strTmpFilepath = "/tmp/now_is_the_time.tmp.txt"
-    try:
-        fp = open(strTmpFilepath, "w")
-        fp.write(
-            "Now is the time for all good men to come to the aid of " "their country\n"
-        )
-
-        # Capture the sha256 hash for path
-        strSha256FuncReturn = sha(strTmpFilepath)
-
-        # Independently generate the sha256 hash from a utility for the same path
-        strSha256CmdStdout = subprocess.run(
-            ["sha256sum", strTmpFilepath],
-            universal_newlines=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        ).stdout.split()[0]
-    finally:
-        fp.close()
-        os.remove(strTmpFilepath)
-
-    assert strSha256FuncReturn == strSha256CmdStdout
+def test_sha(tmp_path):
+    path = tmp_path / "now_is_the_time.tmp.txt"
+    path.write_text("Now is the time for all good men to come to the aid of their country\n", encoding="utf-8")
+    expected = subprocess.check_output(["sha256sum", path], text=True).split()[0]
+    assert sha(str(path)) == expected

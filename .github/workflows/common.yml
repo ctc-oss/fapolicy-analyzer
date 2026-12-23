@@ -2,22 +2,53 @@ name: Common CI
 
 on:
   push:
-    branches:
-      - 'master'
-      - 'release/*'
+    branches: [master, 'release/*']
   pull_request:
-    branches:
-      - 'master'
-      - 'release/*'
+    branches: [master, 'release/*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   headers:
     name: License header check
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - name: Check for required headers
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check for required headers in tracked sources
         run: |
-          ! grep -R -L --exclude-dir=vendor \
-            --include='*.py' --include='*.rs' --include='*.glade' --include='*.sh' \
-            'Copyright Concurrent Technologies Corporation' *
+          if missing=$(git grep -L -F 'Copyright Concurrent Technologies Corporation' -- \
+            '*.py' '*.rs' '*.glade' '*.sh'); then
+            printf 'Missing copyright headers in\n%s\n' "$missing"
+            exit 1
+          else
+            # git grep returns 1 when no files are missing the header.
+            test "$?" -eq 1
+          fi
+
+  workflows:
+    name: Validate GitHub Actions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run actionlint with ShellCheck
+        env:
+          VERSION: '1.7.12'
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="actionlint_${VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/rhysd/actionlint/releases/download/v$VERSION/$archive"
+          echo "$SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" actionlint
+          ./actionlint -color
+          shellcheck scripts/srpm/*.sh

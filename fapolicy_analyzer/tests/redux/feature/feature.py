@@ -19,7 +19,7 @@
 # CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 from typing import Any
-from reactivex import pipe
+from reactivex import compose
 from reactivex.operators import ignore_elements
 
 from fapolicy_analyzer.redux import (
@@ -52,7 +52,7 @@ def create_sample_feature() -> ReduxFeatureModule:
 
     sample_reducer = handle_actions({ADD_SAMPLE_ACTION: handle_sample_action})
 
-    add_epic = pipe(
+    add_epic = compose(
         of_type(ADD_SAMPLE_ACTION),
         ignore_elements(),
     )

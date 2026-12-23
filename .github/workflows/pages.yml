@@ -2,74 +2,74 @@ name: Pages
 
 on:
   push:
-    branches:
-      - 'master'
+    branches: [master]
   pull_request:
-    branches:
-      - 'master'
+    branches: [master]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+# Keep preview builds out of the production deployment queue.
 concurrency:
-  group: 'pages'
-  cancel-in-progress: false
+  group: pages-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
-    env:
-      HUGO_VERSION: 0.123.1
-      HUGO_ENVIRONMENT: production
-      HUGO_ENV: production
-
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: read
     steps:
-      - name: Install Hugo CLI
-        run: |
-          wget -O ${{ runner.temp }}/hugo.deb https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.deb \
-          && sudo dpkg -i ${{ runner.temp }}/hugo.deb
-
-      - run: sudo snap install dart-sass
-
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          submodules: recursive
-          fetch-depth: 0
+          persist-credentials: false
 
-      - id: pages
-        uses: actions/configure-pages@v4
-
-      - name: Install Node.js dependencies
-        run: "[[ -f package-lock.json || -f npm-shrinkwrap.json ]] && npm ci || true"
-
-      - name: Install Hugo modules
-        run: |
-          hugo config
-        working-directory: doc/site
-
-      - name: Hugo build
-        run: |
-          hugo \
-            --gc \
-            --minify \
-            --baseURL "${{ steps.pages.outputs.base_url }}/"
-        working-directory: doc/site
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+      - uses: actions/setup-go@v7
         with:
-          path: ./doc/site/public
+          go-version: stable
+          cache: false
+
+      - name: Install Hugo Extended
+        uses: peaceiris/actions-hugo@d1c81a15d4e6dca7086a17b9c2565cb70fd576bf # v3.3.0
+        with:
+          hugo-version: '0.123.1'
+          extended: true
+
+      # PRs can build the site using hugo.toml without access to the Pages API.
+      - uses: actions/configure-pages@v6
+        id: pages
+        if: github.ref == 'refs/heads/master' && !github.event.repository.fork
+
+      - name: Build site
+        working-directory: doc/site
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          args=(--gc --minify --environment production)
+          if [[ -n "$BASE_URL" ]]; then
+            args+=(--baseURL "${BASE_URL%/}/")
+          fi
+          hugo "${args[@]}"
+          test -s public/index.html
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: doc/site/public
 
   deploy:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' && !github.event.repository.fork
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-22.04
-    needs: build
     steps:
-      - id: deployment
-        uses: actions/deploy-pages@v3
+      - uses: actions/deploy-pages@v5
+        id: deployment
