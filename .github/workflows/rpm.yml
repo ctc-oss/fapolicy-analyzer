@@ -148,7 +148,8 @@ jobs:
           compression-level: 0
 
       - name: Install static build dependencies
-        run: dnf builddep -y SRPMS/*.src.rpm
+        # Some Fedora crates compile files marked %doc with include_str!().
+        run: dnf --setopt=tsflags= builddep -y SRPMS/*.src.rpm
 
       - name: Resolve Fedora crate dependencies from the SRPM
         if: startsWith(matrix.dist, 'fc')
@@ -157,7 +158,7 @@ jobs:
           status=0
           rpmbuild -rd --define "_topdir $PWD" SRPMS/*.src.rpm || status=$?
           if [[ $status == 11 ]]; then
-            dnf5 builddep -y --srpm SRPMS/*.buildreqs.nosrc.rpm
+            dnf5 --setopt=tsflags= builddep -y --srpm SRPMS/*.buildreqs.nosrc.rpm
           elif [[ $status != 0 ]]; then
             exit "$status"
           fi
