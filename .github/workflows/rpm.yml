@@ -81,7 +81,7 @@ jobs:
           if-no-files-found: error
 
   epel_crates:
-    name: Prepare locked Rust crates for EPEL
+    name: Prepare minimal Rust archives for EPEL
     needs: sources
     if: needs.sources.outputs.has_epel == 'true'
     runs-on: ubuntu-24.04
@@ -90,14 +90,25 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Test EPEL pruning
+        run: python3 -m unittest discover -s scripts/srpm
       - name: Collect EPEL dependencies
         env:
           VERSION: ${{ needs.sources.outputs.version }}
-        run: scripts/srpm/vendor-rs.sh "$VERSION"
+        run: |
+          mkdir epel
+          cp scripts/srpm/epel_vendor.py epel/
+          scripts/srpm/vendor-rs.sh "$VERSION" epel | tee epel-crates.log
+          {
+            echo '### EPEL Rust fallback archives'
+            echo '```'
+            cat epel-crates.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: epel-rust
-          path: vendor-rs-*.tar.gz
+          path: epel/
           if-no-files-found: error
           compression-level: 0
 
@@ -129,6 +140,12 @@ jobs:
         run: |
           dnf install -y dnf-plugins-core epel-release
           dnf config-manager --set-enabled crb
+
+      - name: Check for newly packaged fallback crates
+        if: startsWith(matrix.dist, 'el')
+        env:
+          DIST: ${{ matrix.dist }}
+        run: python3 SOURCES/epel_vendor.py "$DIST" --check-repos
 
       - name: Build source RPM
         env:

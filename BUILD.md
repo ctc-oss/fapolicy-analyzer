@@ -65,9 +65,51 @@ Fedora 43 and 44. A missing crate fails the build. Get explicit approval
 before vendoring any Rust crates for Fedora. Fedora 46 currently uses the Rawhide
 COPR chroot. Fedora 43 remains a compatibility target after end of life.
 
-The EPEL jobs share a separate Rust archive. EPEL 9 builds the PyO3 extension
-directly with Cargo. EPEL 10 and Fedora use Maturin. Each target rebuilds
-its own SRPM and checks the resulting packages in a clean container.
+The EPEL specs request compatible packaged crates and features through
+`crate(name/feature)` BuildRequires. EPEL 9 builds the PyO3 extension directly
+with Cargo. EPEL 10 and Fedora use Maturin. Each target rebuilds its own
+SRPM and checks the resulting packages in a clean container.
+
+### EPEL Rust dependencies
+
+Use EPEL 9 as the baseline when changing Cargo requirements. Check EPEL 10
+independently. To prepare both Source2 archives on a machine with Cargo,
+GNU tar, gzip and Python 3.11+ (or Python 3.9+ with tomli), run from the
+repository root with the version from the specs.
+
+```sh
+python3 -m unittest discover -s scripts/srpm
+scripts/srpm/vendor-rs.sh 1.5.1 dist
+```
+
+The temporary Cargo vendor directory uses the upstream lock. The two
+`vendor-rs-<version>.elN.tar.gz` files contain only the reviewed fallbacks in
+[epel_vendor.py](scripts/srpm/epel_vendor.py). Both include dbus, libdbus-sys,
+lmdb and lmdb-sys. EL10 also includes pyo3-log. The script drops the staged
+dbus manifest's Windows-only dependency and the C source trees for D-Bus
+and LMDB. Both native libraries must come from the distribution.
+
+The RPM build combines these archives with installed registry sources.
+It generates a local lock offline because RPMs can patch manifests and
+provide different versions and checksums. The checkout's lock stays intact.
+The build prints the selected RPM and fallback versions and uses `--frozen`
+for compilation. It fails on missing crate sources or unused fallbacks.
+
+When the workspace or repositories change, run these checks.
+
+1. Run `cargo2rpm --path Cargo.toml buildrequires --with-check --all-features`
+   on a system with cargo2rpm. Compare its output with both EPEL specs.
+   Include `pyo3/extension-module` and the dependencies of any fallbacks.
+   Cargo resolves test and optional dependencies even for release builds.
+2. In each target with EPEL and CRB enabled, run
+   `python3 scripts/srpm/epel_vendor.py el9 --check-repos` or the EL10
+   equivalent. A newly available compatible RPM triggers a review. Remove
+   its fallback, add the corresponding BuildRequires and recheck the graph.
+   A new gap requires an explicit lock version and capability range.
+3. Rebuild both SRPMs in clean environments with documentation installed.
+   Inspect the printed crate lists, license inventory and runtime checks.
+   Keep both the Stream CI target and the Rocky release in mind when their
+   EPEL 10 repositories differ.
 
 COPR submissions require `COPR_CONFIG` and a push to `master`, a `release/*`
 branch or a release tag. The optional Coverity scan on `master` uses
