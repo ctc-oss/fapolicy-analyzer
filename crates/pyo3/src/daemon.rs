@@ -120,22 +120,14 @@ fn fapolicyd_version() -> Option<String> {
     }
 }
 
-pub(crate) fn deploy(system: &PySystem) -> PyResult<()> {
-    let handle = PyHandle::default();
-    match handle.is_active()? {
-        false => system.deploy_only(),
-        true => handle
-            .stop()
-            .and_then(|_| handle.wait_until_inactive(15))
-            .and_then(|_| system.deploy_only())
-            .and_then(|_| handle.start())
-            .and_then(|_| handle.wait_until_active(15)),
-    }
+pub(crate) fn deploy(system: &PySystem, rollback: bool) -> PyResult<()> {
+    fapolicy_app::sys::deploy_with_service(&system.rs, rollback)
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
 }
 
 #[pyfunction]
 fn rollback_fapolicyd(to: PySystem) -> PyResult<()> {
-    deploy(&to)
+    deploy(&to, true)
 }
 
 #[pyfunction]

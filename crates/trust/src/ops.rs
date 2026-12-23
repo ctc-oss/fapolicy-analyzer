@@ -72,11 +72,17 @@ impl Changeset {
         Changeset { changes: vec![] }
     }
 
-    pub fn apply(&self, mut trust: DB) -> DB {
-        for change in self.changes.iter() {
-            change.run(&mut trust.lookup).unwrap()
+    pub fn apply(&self, trust: DB) -> DB {
+        self.try_apply(trust)
+            .expect("failed to apply trust changes")
+    }
+
+    /// Discard the draft if an input disappears or cannot be read.
+    pub fn try_apply(&self, mut trust: DB) -> Result<DB, Error> {
+        for change in &self.changes {
+            change.run(&mut trust.lookup)?;
         }
-        trust
+        Ok(trust)
     }
 
     pub fn add(&mut self, path: &str) {
@@ -106,7 +112,7 @@ fn new_trust_record(path: &str) -> Result<Trust, Error> {
 
     Ok(Trust {
         path: path.to_string(),
-        size: f.metadata().unwrap().len(),
+        size: f.metadata()?.len(),
         hash: sha,
     })
 }

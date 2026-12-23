@@ -43,8 +43,11 @@ PROFILER_EXEC_ERROR = _("Failed to execute profiling target.")
 DEPLOY_ANCILLARY_CONFIRM_DLG_ACTION_COL_HDR = _("Action")
 DEPLOY_ANCILLARY_CONFIRM_DLG_CHANGE_COL_HDR = _("Change")
 DEPLOY_SYSTEM_SUCCESSFUL_MSG = _("Changes successfully deployed.")
-DEPLOY_SYSTEM_ERROR_MSG = _(
-    "An error occurred trying to deploy the changes. Please try again."
+DEPLOY_SYSTEM_ERROR_MSG = _("Deployment failed. {error}")
+REVERT_SYSTEM_ERROR_MSG = _("Could not finish reverting changes. {error}")
+REAPPLY_CHANGESETS_ERROR_MSG = _(
+    "The previous files were restored, but the pending edits could not be reapplied. "
+    "Save your edits separately and reload the system. {error}"
 )
 REVERT_SYSTEM_SUCCESSFUL_MSG = _("Successfully reverted to the previous state.")
 
@@ -200,15 +203,12 @@ access or create the log or config file.
 
 APPLY_CHANGESETS_ERROR_MESSAGE = _("Error applying changes")
 UNSAVED_DIALOG_TITLE = _("Unsaved Changes")
-UNSAVED_RULES_DIALOG_DEPLOY_TEXT = _(
-    """You have unsaved changes to the rules. If you deploy, your changes will be lost.
+UNSAVED_DIALOG_DEPLOY_TEXT = _(
+    """You have unsaved changes in the following editors.
 
-Would you like to continue deploying?"""
-)
-UNSAVED_CONFIG_DIALOG_DEPLOY_TEXT = _(
-    """You have unsaved changes to the config. If you deploy, your changes will be lost.
+{editors}
 
-Would you like to continue deploying?"""
+Deploying will discard these changes. Would you like to continue?"""
 )
 UNSAVED_RULES_DIALOG_NAVIGATE_TEXT = _(
     """You have unsaved changes to the rules. If you navigate away, your changes will be lost.

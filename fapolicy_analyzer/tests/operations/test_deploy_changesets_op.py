@@ -14,7 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import context  # noqa: F401 # isort: skip
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import gi
 import pytest
@@ -26,7 +26,6 @@ from reactivex.subject import Subject
 from fapolicy_analyzer.redux import Action
 from fapolicy_analyzer.ui.actions import (
     ADD_NOTIFICATION,
-    APPLY_CHANGESETS,
     CLEAR_CHANGESETS,
     DEPLOY_SYSTEM,
     RESTORE_SYSTEM_CHECKPOINT,
@@ -38,6 +37,7 @@ from fapolicy_analyzer.ui.store import init_store
 from fapolicy_analyzer.ui.strings import (
     DEPLOY_SYSTEM_ERROR_MSG,
     DEPLOY_SYSTEM_SUCCESSFUL_MSG,
+    REVERT_SYSTEM_ERROR_MSG,
     REVERT_SYSTEM_SUCCESSFUL_MSG,
 )
 
@@ -102,7 +102,7 @@ def revert_dialog(revert_resp, mocker):
 @pytest.mark.parametrize("revert_resp", [Gtk.ResponseType.NO])
 @pytest.mark.usefixtures("revert_dialog")
 def test_on_confirm_deployment(operation, confirm_dialog, mock_dispatch):
-    operation.run([], None, None)
+    operation.run([], mock_System(), None)
     mock_dispatch.assert_called_with(InstanceOf(Action) & Attrs(type=DEPLOY_SYSTEM))
     confirm_dialog.run.assert_called()
     confirm_dialog.hide.assert_called()
@@ -124,7 +124,7 @@ def test_deploy_w_exception(mock_dispatch, mocker):
                 "system": MagicMock(error=None, loading=False),
             }
         )
-        operation.run([], None, None)
+        operation.run([], mock_System(), None)
         system_features_mock.on_next(
             {"changesets": MagicMock(), "system": MagicMock(error="foo")}
         )
@@ -132,7 +132,9 @@ def test_deploy_w_exception(mock_dispatch, mocker):
         InstanceOf(Action)
         & Attrs(
             type=ADD_NOTIFICATION,
-            payload=Attrs(type=NotificationType.ERROR, text=DEPLOY_SYSTEM_ERROR_MSG),
+            payload=Attrs(
+                type=NotificationType.ERROR, text=DEPLOY_SYSTEM_ERROR_MSG.format(error="foo")
+            ),
         )
     )
 
@@ -152,7 +154,7 @@ def test_on_neg_confirm_deployment(confirm_dialog, mock_dispatch, mocker):
                 "system": MagicMock(error=None),
             }
         )
-        operation.run([], None, None)
+        operation.run([], mock_System(), None)
     confirm_dialog.run.assert_called()
     confirm_dialog.hide.assert_called()
     mock_dispatch.assert_not_any_call(InstanceOf(Action) & Attrs(type=DEPLOY_SYSTEM))
@@ -161,7 +163,8 @@ def test_on_neg_confirm_deployment(confirm_dialog, mock_dispatch, mocker):
 @pytest.mark.parametrize("confirm_resp", [Gtk.ResponseType.YES])
 @pytest.mark.parametrize("revert_resp", [Gtk.ResponseType.NO])
 @pytest.mark.usefixtures("confirm_dialog", "revert_dialog")
-def test_on_revert_deployment(mock_dispatch, mocker):
+@pytest.mark.parametrize("error", [None, "Recovery copy at /tmp/recovery"])
+def test_on_revert_deployment(mock_dispatch, mocker, error):
     system_features_mock = Subject()
     mocker.patch(
         "fapolicy_analyzer.ui.operations.deploy_changesets_op.get_system_feature",
@@ -170,41 +173,60 @@ def test_on_revert_deployment(mock_dispatch, mocker):
     init_store(mock_System())
     with DeployChangesetsOp(Gtk.Window()) as operation:
         check_point = MagicMock()
+        staged = MagicMock()
         changeset = MagicMock()
         system_features_mock.on_next(
             {
                 "changesets": MagicMock(),
-                "system": MagicMock(error=None),
+                "system": MagicMock(error=None, system=staged),
             }
         )
-        operation.run([], None, None)
+        operation.run([], mock_System(), None)
         system_features_mock.on_next(
             {
                 "changesets": MagicMock(changesets=[changeset]),
-                "system": MagicMock(error=None),
+                "system": MagicMock(error=None, system=staged),
             }
         )
+        assert [c.args[0].type for c in mock_dispatch.call_args_list] == [
+            DEPLOY_SYSTEM, RESTORE_SYSTEM_CHECKPOINT
+        ]
+        assert mock_dispatch.call_args.args[0].payload == (changeset,)
+        mock_dispatch.reset_mock()
+        system_features_mock.on_next(
+            {
+                "changesets": MagicMock(changesets=[changeset]),
+                "system": MagicMock(error=None, system=staged, checkpoint=check_point),
+            }
+        )
+        mock_dispatch.assert_not_called()
+        if error:
+            system_features_mock.on_next(
+                {
+                    "changesets": MagicMock(changesets=[changeset]),
+                    "system": MagicMock(error=error, checkpoint=check_point),
+                }
+            )
         system_features_mock.on_next(
             {
                 "changesets": MagicMock(changesets=[changeset]),
                 "system": MagicMock(
-                    error=None, system=check_point, checkpoint=check_point
+                    error=None, system=MagicMock(), checkpoint=check_point
                 ),
             }
         )
-    mock_dispatch.assert_any_call(
-        InstanceOf(Action)
-        & Attrs(
-            type=ADD_NOTIFICATION,
-            payload=Attrs(
-                type=NotificationType.SUCCESS, text=DEPLOY_SYSTEM_SUCCESSFUL_MSG
-            ),
+    if error:
+        mock_dispatch.assert_called_once_with(
+            InstanceOf(Action)
+            & Attrs(
+                type=ADD_NOTIFICATION,
+                payload=Attrs(
+                    type=NotificationType.ERROR, text=REVERT_SYSTEM_ERROR_MSG.format(error=error)
+                ),
+            )
         )
-    )
-    mock_dispatch.assert_any_call(
-        InstanceOf(Action) & Attrs(type=RESTORE_SYSTEM_CHECKPOINT)
-    )
-    mock_dispatch.assert_any_call(
+        return
+    mock_dispatch.assert_called_once_with(
         InstanceOf(Action)
         & Attrs(
             type=ADD_NOTIFICATION,
@@ -212,10 +234,6 @@ def test_on_revert_deployment(mock_dispatch, mocker):
                 type=NotificationType.SUCCESS, text=REVERT_SYSTEM_SUCCESSFUL_MSG
             ),
         )
-    )
-    mock_dispatch.assert_any_call(InstanceOf(Action) & Attrs(type=CLEAR_CHANGESETS))
-    mock_dispatch.assert_any_call(
-        InstanceOf(Action) & Attrs(type=APPLY_CHANGESETS, payload=(changeset,))
     )
 
 
@@ -236,7 +254,7 @@ def test_on_neg_revert_deployment(mock_dispatch, mocker):
                 "system": MagicMock(error=None),
             }
         )
-        operation.run([], None, None)
+        operation.run([], mock_System(), None)
         system_features_mock.on_next(
             {
                 "changesets": MagicMock(),
@@ -258,17 +276,32 @@ def test_on_neg_revert_deployment(mock_dispatch, mocker):
     mock_dispatch.assert_any_call(InstanceOf(Action) & Attrs(type=CLEAR_CHANGESETS))
 
 
-@pytest.mark.usefixtures("confirm_dialog")
-@pytest.mark.parametrize("confirm_resp", [Gtk.ResponseType.YES])
-def test_handle_deploy_exception(operation):
-    with patch("fapolicy_analyzer.System") as mock:
-        mock.deploy = MagicMock(
-            return_value=None, side_effect=Exception("mocked error")
-        )
-        operation.system = mock
-        with pytest.raises(Exception) as excinfo:
-            operation.run([])
-            assert excinfo.value.message == "mocked error"
+@pytest.mark.parametrize(
+    "error,notification",
+    [
+        (None, NotificationType.INFO),
+        (RuntimeError("Invalid configuration"), NotificationType.ERROR),
+    ],
+)
+def test_empty_or_invalid_plan_stops_before_confirmation(
+    operation, mock_dispatch, mocker, error, notification
+):
+    system = MagicMock()
+    system.deployment_plan.side_effect = error
+    system.deployment_plan.return_value = []
+    dialog = mocker.patch("fapolicy_analyzer.ui.operations.deploy_changesets_op.ConfirmDeploymentDialog")
+    snapshot = mocker.patch("fapolicy_analyzer.ui.operations.deploy_changesets_op.fapd_dbase_snapshot")
+
+    operation.run([], system, None)
+
+    mock_dispatch.assert_called_once_with(
+        InstanceOf(Action) & Attrs(type=ADD_NOTIFICATION, payload=Attrs(type=notification))
+    )
+    if error:
+        assert str(error) in mock_dispatch.call_args.args[0].payload.text
+    dialog.assert_not_called()
+    snapshot.assert_not_called()
+    system.deploy.assert_not_called()
 
 
 @pytest.mark.usefixtures("mock_dispatch")
@@ -293,7 +326,7 @@ def test_saves_state(operation, mocker):
     mockSnapshot = mocker.patch(
         "fapolicy_analyzer.ui.operations.deploy_changesets_op.fapd_dbase_snapshot"
     )
-    operation.run([], None, None)
+    operation.run([], mock_System(), None)
     mockSnapshot.assert_called_once_with("fooFile")
 
 
@@ -305,32 +338,37 @@ def test_get_icon(operation):
     assert operation.get_icon() == "system-software-update"
 
 
-@pytest.mark.parametrize("confirm_resp", [Gtk.ResponseType.YES])
-@pytest.mark.parametrize("unsave_resp", [Gtk.ResponseType.OK])
-@pytest.mark.usefixtures("confirm_dialog", "unsave_dialog")
-def test_unsaved_change_dialog(operation, mocker, mock_dispatch):
+@pytest.mark.parametrize("unsave_resp", [Gtk.ResponseType.OK, Gtk.ResponseType.CANCEL, Gtk.ResponseType.DELETE_EVENT])
+@pytest.mark.parametrize("modified_filter,other_edits", [("- /", True), ("", False)])
+def test_unsaved_change_dialog(
+    unsave_dialog, unsave_resp, modified_filter, other_edits, mocker, mock_dispatch
+):
     system_features_mock = Subject()
     mocker.patch(
         "fapolicy_analyzer.ui.operations.deploy_changesets_op.get_system_feature",
         return_value=system_features_mock,
     )
-    mockRun = mocker.patch(
-        "fapolicy_analyzer.ui.operations.deploy_changesets_op.Gtk.MessageDialog.run",
-        return_value=Gtk.ResponseType.OK,
-    )
-    init_store(mock_System())
+    confirm = mocker.patch("fapolicy_analyzer.ui.operations.deploy_changesets_op.ConfirmDeploymentDialog")
+    confirm.return_value.get_ref.return_value.run.return_value = Gtk.ResponseType.NO
     with DeployChangesetsOp(Gtk.Window()) as operation:
         system_features_mock.on_next(
             {
                 "changesets": [],
-                "system": MagicMock(
-                    error=None,
-                    loading=False,
-                ),
-                "rules_text": MagicMock(
-                    rules_text="foo", modified_rules_text="foo bar"
-                ),
+                "system": MagicMock(error=None),
+                "rules_text": MagicMock(rules_text="foo", modified_rules_text="foo bar" if other_edits else "foo"),
+                "config_text": MagicMock(config_text="a", modified_config_text="b" if other_edits else "a"),
+                "trust_filter_text": MagicMock(filter_text="+ /", modified_filter_text=modified_filter),
             }
         )
-        operation.run([], None, None)
-    assert mockRun.return_value == Gtk.ResponseType.OK
+        operation.run([], mock_System(), None)
+
+    unsave_dialog.run.assert_called_once()
+    text = Gtk.MessageDialog.call_args.kwargs["text"]
+    assert "Trust filter" in text
+    assert ("Configuration" in text) == other_edits
+    assert ("Rules" in text) == other_edits
+    if unsave_resp == Gtk.ResponseType.OK:
+        assert confirm.call_args.kwargs["plan"] == ["trust"]
+    else:
+        confirm.assert_not_called()
+    mock_dispatch.assert_not_called()

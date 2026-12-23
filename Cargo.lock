@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "fapolicy-app"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "confy",
  "directories 6.0.0",
@@ -436,7 +436,9 @@ dependencies = [
  "fapolicy-daemon",
  "fapolicy-rules",
  "fapolicy-trust",
+ "libc",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

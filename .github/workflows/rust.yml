@@ -74,10 +74,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-semver-checks@0.52.0
-      - name: Compare public APIs with the PR base
+      - name: Compare public APIs with the PR base using each crate's version
         run: >-
           cargo semver-checks --workspace --manifest-path pr/Cargo.toml
-          --baseline-root base --default-features --release-type minor
+          --baseline-root base --default-features
 
   test:
     name: Test Suite

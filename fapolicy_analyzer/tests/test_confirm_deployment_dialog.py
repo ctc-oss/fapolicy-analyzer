@@ -44,7 +44,7 @@ def test_creates_widget():
 
 def test_adds_dialog_to_parent():
     parent = Gtk.Window()
-    widget = ConfirmDeploymentDialog([], None, None, parent=parent).get_ref()
+    widget = ConfirmDeploymentDialog([], None, None, parent=parent, plan=[]).get_ref()
     assert widget.get_transient_for() == parent
 
 
@@ -54,7 +54,7 @@ def test_dialog_actions_responses(mocker):
         return_value="10-01-2020",
     )
 
-    dialog = ConfirmDeploymentDialog([], None, None, parent=Gtk.Window()).get_ref()
+    dialog = ConfirmDeploymentDialog([], None, None, parent=Gtk.Window(), plan=[]).get_ref()
     for expected in [Gtk.ResponseType.YES, Gtk.ResponseType.NO]:
         button = dialog.get_widget_for_response(expected)
         delayed_gui_action(button.clicked, delay=1)
@@ -66,7 +66,7 @@ def test_load_path_action_list():
     changeset = TrustChangeset()
     changeset.add("/tmp/add.txt")
     changeset.delete("/tmp/del.txt")
-    widget = ConfirmDeploymentDialog([changeset], None, None, Gtk.Window())
+    widget = ConfirmDeploymentDialog([changeset], None, None, Gtk.Window(), plan=["trust"])
     view = widget.get_object("changesTreeView")
     rows = [x for x in view.get_model()]
     assert (CHANGESET_ACTION_ADD_TRUST, "/tmp/add.txt") in [(r[0], r[1]) for r in rows]
@@ -97,6 +97,7 @@ def test_load_rules(mocker):
         MagicMock(),
         MagicMock(),
         Gtk.Window(),
+        plan=["configuration", "rules", "filter"],
     )
     view = widget.get_object("changesTreeView")
     rows = [x for x in view.get_model()]
@@ -107,3 +108,24 @@ def test_load_rules(mocker):
         (r[0], r[1]) for r in rows
     ]
     assert (CHANGESET_ACTION_FILTER, "1 addition made") in [(r[0], r[1]) for r in rows]
+
+
+def test_preview_uses_planned_resources_only(mocker):
+    changeset = TrustChangeset()
+    changeset.add("/tmp/reverted.txt")
+    rules = mocker.patch("fapolicy_analyzer.ui.confirm_deployment_dialog.filter_rule_diff")
+    config = mocker.patch("fapolicy_analyzer.ui.confirm_deployment_dialog.filter_config_diff")
+    mocker.patch(
+        "fapolicy_analyzer.ui.confirm_deployment_dialog.filter_trust_filter_diff", return_value=[]
+    )
+    system = MagicMock()
+    system.deployment_plan.return_value = ["filter"]
+    widget = ConfirmDeploymentDialog([changeset], system, MagicMock())
+    system.deployment_plan.assert_called_once_with()
+    rows = widget.get_object("changesTreeView").get_model()
+    assert [row[0] for row in rows] == [CHANGESET_ACTION_FILTER]
+    assert widget.get_object("expandFilterButton").get_visible()
+    assert not widget.get_object("expandRuleButton").get_visible()
+    assert not widget.get_object("expandConfigButton").get_visible()
+    config.assert_not_called()
+    rules.assert_not_called()

@@ -227,8 +227,8 @@ def system_checkpoint_set(checkpoint: System) -> Action:
     return _create_action(SYSTEM_CHECKPOINT_SET, checkpoint)
 
 
-def restore_system_checkpoint() -> Action:
-    return _create_action(RESTORE_SYSTEM_CHECKPOINT)
+def restore_system_checkpoint(*pending: Changeset) -> Action:
+    return _create_action(RESTORE_SYSTEM_CHECKPOINT, pending or None)
 
 
 def request_events(log_type: LogType, file: str = None) -> Action:

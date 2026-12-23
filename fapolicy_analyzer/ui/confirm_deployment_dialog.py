@@ -12,9 +12,8 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-import json
 from locale import gettext as _
-from typing import Sequence, Tuple
+from typing import Optional, Sequence
 
 import gi
 from fapolicy_analyzer import System
@@ -54,6 +53,8 @@ class ConfirmDeploymentDialog(UIBuilderWidget):
         current_system: System,
         previous_system: System,
         parent: Gtk.Window = None,
+        *,
+        plan: Optional[Sequence[str]] = None,
     ):
         super().__init__()
 
@@ -64,8 +65,9 @@ class ConfirmDeploymentDialog(UIBuilderWidget):
         self.__config_changes_view(changes_view)
         self.__current_system = current_system
         self.__previous_system = previous_system
-        store = self.__load_store(changesets, current_system, previous_system)
-        changes_view.set_model(store)
+        if plan is None:
+            plan = current_system.deployment_plan() if current_system is not None else []
+        changes_view.set_model(self.__load_store(changesets, plan))
 
     def __config_changes_view(self, view: Gtk.TreeView):
         columnAction = Gtk.TreeViewColumn(
@@ -82,136 +84,40 @@ class ConfirmDeploymentDialog(UIBuilderWidget):
         columnFile.set_sort_column_id(1)
         view.append_column(columnFile)
 
-    def __to_path_action_pairs(
-        self,
-        changesets: Sequence[Changeset],
-        current_system: System,
-        previous_system: System,
-    ) -> Sequence[Tuple[str, str]]:
-        def rules_changes():
-            if not previous_system or not current_system:
-                return ([], "")
-            diffs = ""
-            diffs = filter_rule_diff(previous_system, current_system)
-            adds_list = []
-            dels_list = []
-            for d in diffs:
-                if d.startswith("+"):
-                    adds_list += [d]
-                elif d.startswith("-"):
-                    dels_list += [d]
-
-            adds = len(adds_list)
-            dels = len(dels_list)
-            if (adds + dels) == 0:
-                return ([], "")
-
-            add_text = f"{adds} addition{'s' if adds > 1 else ''}" if adds else None
-            del_text = f"{dels} removal{'s' if dels > 1 else ''}" if dels else None
-            message = " and ".join((m for m in [add_text, del_text] if m)) + " made"
-            return ([(_(message), "Rules")], diffs)
-
-        def config_changes():
-            if not previous_system or not current_system:
-                return ([], "")
-            diffs = ""
-            diffs = filter_config_diff(previous_system, current_system)
-            adds_list = []
-            dels_list = []
-            for d in diffs:
-                if d.startswith("+"):
-                    adds_list += [d]
-                elif d.startswith("-"):
-                    dels_list += [d]
-
-            adds = len(adds_list)
-            dels = len(dels_list)
-            if (adds + dels) == 0:
-                return ([], "")
-
-            add_text = f"{adds} addition{'s' if adds > 1 else ''}" if adds else None
-            del_text = f"{dels} removal{'s' if dels > 1 else ''}" if dels else None
-            message = " and ".join((m for m in [add_text, del_text] if m)) + " made"
-            return ([(_(message), "Config")], diffs)
-
-        def trust_filter_changes():
-            if not previous_system or not current_system:
-                return ([], "")
-            diffs = ""
-            diffs = filter_trust_filter_diff(previous_system, current_system)
-            adds_list = []
-            dels_list = []
-            for d in diffs:
-                if d.startswith("+"):
-                    adds_list += [d]
-                elif d.startswith("-"):
-                    dels_list += [d]
-
-            adds = len(adds_list)
-            dels = len(dels_list)
-            if (adds + dels) == 0:
-                return ([], "")
-
-            add_text = f"{adds} addition{'s' if adds > 1 else ''}" if adds else None
-            del_text = f"{dels} removal{'s' if dels > 1 else ''}" if dels else None
-            message = " and ".join((m for m in [add_text, del_text] if m)) + " made"
-            return ([(_(message), "Filter")], diffs)
-
-        def trust_changes():
-            return [
-                t
-                for e in changesets
-                if isinstance(e, TrustChangeset)
-                for t in json.loads(e.serialize()["data"]).items()
-            ]
-
-        rule_messages, rule_diff = rules_changes()
-        config_messages, config_diff = config_changes()
-        filter_messages, filter_diff = trust_filter_changes()
-
-        expand_rule_btn = self.get_object("expandRuleButton")
-        expand_rule_btn.set_visible(True) if [
-            *rule_messages
-        ] else expand_rule_btn.set_visible(False)
-
-        expand_config_btn = self.get_object("expandConfigButton")
-        expand_config_btn.set_visible(True) if [
-            *config_messages
-        ] else expand_config_btn.set_visible(False)
-
-        expand_filter_btn = self.get_object("expandFilterButton")
-        expand_filter_btn.set_visible(True) if [
-            *filter_messages
-        ] else expand_filter_btn.set_visible(False)
-
-        return (
-            [*trust_changes(), *rule_messages, *config_messages, *filter_messages],
-            rule_diff,
-            config_diff,
-            filter_diff,
-        )
-
     def __load_store(
-        self,
-        changesets: Sequence[Changeset],
-        current_system: System,
-        previous_system: System,
+        self, changesets: Sequence[Changeset], plan: Sequence[str]
     ) -> Gtk.ListStore:
-        action_txt = {
-            "Add": CHANGESET_ACTION_ADD_TRUST,
-            "Del": CHANGESET_ACTION_DEL_TRUST,
-            "Rules": CHANGESET_ACTION_RULES,
-            "Config": CHANGESET_ACTION_CONFIG,
-            "Filter": CHANGESET_ACTION_FILTER,
-        }
+        # Only the backend plan determines what will be written. The edit history
+        # can include reverted changes, and a filtered diff can hide changed lines.
         store = Gtk.ListStore(str, str)
-        pathActionPairs, _, _, _ = self.__to_path_action_pairs(
-            changesets, current_system, previous_system
+        if "trust" in plan:
+            actions = {"Add": CHANGESET_ACTION_ADD_TRUST, "Del": CHANGESET_ACTION_DEL_TRUST}
+            for change in changesets:
+                if isinstance(change, TrustChangeset):
+                    for path, action in sorted(change.action_map().items()):
+                        store.append((actions.get(action, _("Edit Trust")), path))
+            if not len(store):
+                store.append((_("Edit Trust"), _("File trust")))
+
+        editors = (
+            ("configuration", CHANGESET_ACTION_CONFIG, "expandConfigButton", filter_config_diff),
+            ("filter", CHANGESET_ACTION_FILTER, "expandFilterButton", filter_trust_filter_diff),
+            ("rules", CHANGESET_ACTION_RULES, "expandRuleButton", filter_rule_diff),
         )
-        for e in pathActionPairs:
-            # tuples are in (path,action) order, displayed as |action|path|
-            action = action_txt.get(e[-1], "")
-            store.append((action, e[0]))
+        for resource, action, button, difference in editors:
+            self.get_object(button).set_visible(resource in plan)
+            if resource not in plan:
+                continue
+            diffs = difference(self.__previous_system, self.__current_system)
+            adds = sum(line.startswith("+") for line in diffs)
+            dels = sum(line.startswith("-") for line in diffs)
+            parts = []
+            if adds:
+                parts.append(f"{adds} addition{'s' if adds > 1 else ''}")
+            if dels:
+                parts.append(f"{dels} removal{'s' if dels > 1 else ''}")
+            message = " and ".join(parts) + " made" if parts else _("Changed")
+            store.append((action, message))
         return store
 
     def get_save_state(self) -> bool:

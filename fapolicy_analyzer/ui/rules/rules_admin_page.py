@@ -249,7 +249,7 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
         self.__status_info.render_rule_status(changeset.rules())
         self._list_view.restore_row_collapse()
         # dispatch to force toolbar refresh
-        dispatch(modify_rules_text(self.__rules_validated))
+        dispatch(modify_rules_text(self.__modified_rules_text))
 
     def on_text_view_rules_changed(self, rules: str):
         self.__modified_rules_text = rules

@@ -26,11 +26,13 @@ use fapolicy_trust::{check, load};
 
 use crate::cfg::{data_dir, All};
 use crate::error::Error;
+use crate::sys::{History, Resource};
 
 /// Represents an immutable view of the application state.
 /// Carries along the configuration that provided the state.
 #[derive(Clone)]
 pub struct State {
+    pub(crate) history: History,
     pub config: All,
     pub trust_db: TrustDB,
     pub rules_db: RulesDB,
@@ -44,6 +46,7 @@ pub struct State {
 impl State {
     pub fn empty(cfg: &All) -> State {
         State {
+            history: History::default(),
             config: cfg.clone(),
             trust_db: TrustDB::default(),
             rules_db: RulesDB::default(),
@@ -56,13 +59,15 @@ impl State {
     }
 
     pub fn load(cfg: &All) -> Result<State, Error> {
+        let history = History::capture(&cfg.system);
         let trust_db = load::trust_db(
             &PathBuf::from(&cfg.system.trust_lmdb_path),
             &PathBuf::from(&cfg.system.trust_dir_path),
             Some(&PathBuf::from(&cfg.system.trust_file_path)),
         )?;
         let rules_db = load_rules_db(&cfg.system.rules_file_path)?;
-        Ok(State {
+        let state = State {
+            history,
             config: cfg.clone(),
             trust_db,
             rules_db,
@@ -73,7 +78,9 @@ impl State {
             trust_filter_config: fapolicy_trust::filter::read::file(
                 &cfg.system.trust_filter_conf_path,
             )?,
-        })
+        };
+        state.history.initialize(&state)?;
+        Ok(state)
     }
 
     pub fn load_checked(cfg: &All) -> Result<State, Error> {
@@ -84,61 +91,39 @@ impl State {
 
     /// Apply a trust changeset to this state, results in a new immutable state
     pub fn apply_trust_changes(&self, changes: TrustChanges) -> Self {
-        let modified = changes.apply(self.trust_db.clone());
-        Self {
-            config: self.config.clone(),
-            trust_db: modified,
-            rules_db: self.rules_db.clone(),
-            users: self.users.clone(),
-            groups: self.groups.clone(),
-            daemon_config: self.daemon_config.clone(),
-            daemon_version: self.daemon_version.clone(),
-            trust_filter_config: self.trust_filter_config.clone(),
-        }
+        self.try_apply_trust_changes(changes)
+            .expect("failed to apply trust changes")
     }
 
-    /// Apply a rule changeset to this state, results in a new immutable state
+    /// Fallible editor entry point for trust operations that read local files.
+    pub fn try_apply_trust_changes(&self, changes: TrustChanges) -> Result<Self, Error> {
+        let mut next = self.edit(Resource::Trust);
+        next.trust_db = changes.try_apply(next.trust_db)?;
+        Ok(next)
+    }
+
     pub fn apply_rule_changes(&self, changes: RuleChanges) -> Self {
-        let modified = changes.apply();
-        Self {
-            config: self.config.clone(),
-            trust_db: self.trust_db.clone(),
-            rules_db: modified.clone(),
-            users: self.users.clone(),
-            groups: self.groups.clone(),
-            daemon_config: self.daemon_config.clone(),
-            daemon_version: self.daemon_version.clone(),
-            trust_filter_config: self.trust_filter_config.clone(),
-        }
+        let mut next = self.edit(Resource::Rules);
+        next.rules_db = changes.apply().clone();
+        next
     }
 
-    /// Apply a config changeset to this state, results in a new immutable state
     pub fn apply_config_changes(&self, changes: ConfChanges) -> Self {
-        let modified = changes.apply();
-        Self {
-            config: self.config.clone(),
-            trust_db: self.trust_db.clone(),
-            rules_db: self.rules_db.clone(),
-            users: self.users.clone(),
-            groups: self.groups.clone(),
-            daemon_config: modified.clone(),
-            daemon_version: self.daemon_version.clone(),
-            trust_filter_config: self.trust_filter_config.clone(),
-        }
+        let mut next = self.edit(Resource::Configuration);
+        next.daemon_config = changes.apply().clone();
+        next
     }
 
     pub fn apply_trust_filter_changes(&self, changes: FilterChanges) -> Self {
-        let modified = changes.apply();
-        Self {
-            config: self.config.clone(),
-            trust_db: self.trust_db.clone(),
-            rules_db: self.rules_db.clone(),
-            users: self.users.clone(),
-            groups: self.groups.clone(),
-            daemon_config: self.daemon_config.clone(),
-            daemon_version: self.daemon_version.clone(),
-            trust_filter_config: modified.clone(),
-        }
+        let mut next = self.edit(Resource::Filter);
+        next.trust_filter_config = changes.apply().clone();
+        next
+    }
+
+    fn edit(&self, resource: Resource) -> Self {
+        let mut next = self.clone();
+        next.history.mark_edited(resource);
+        next
     }
 }
 

@@ -41,7 +41,13 @@ def handle_request_rules_text(state: RulesTextState, _: Action) -> RulesTextStat
 
 def handle_received_rules_text(state: RulesTextState, action: Action) -> RulesTextState:
     payload = cast(str, action.payload)
-    return _create_state(state, rules_text=payload, error=None, loading=False)
+    return _create_state(
+        state,
+        rules_text=payload,
+        modified_rules_text=payload,
+        error=None,
+        loading=False,
+    )
 
 
 def handle_modify_rules_text(state: RulesTextState, action: Action) -> RulesTextState:

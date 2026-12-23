@@ -14,7 +14,7 @@ use fapolicy_analyzer::events;
 use fapolicy_analyzer::events::db::DB as EventDB;
 use fapolicy_app::app::State;
 use fapolicy_app::cfg;
-use fapolicy_app::sys::deploy_app_state;
+use fapolicy_app::sys;
 use fapolicy_rules::db::Entry::Comment;
 use fapolicy_trust::stat::Status::*;
 use fapolicy_util::sha::sha256_digest;
@@ -94,9 +94,12 @@ impl PySystem {
     }
 
     /// Apply the changeset to the state of this System, produces a new System
-    fn apply_changeset(&self, change: trust::PyChangeset) -> PySystem {
+    fn apply_changeset(&self, change: trust::PyChangeset) -> PyResult<PySystem> {
         log::debug!("apply_changeset");
-        self.rs.apply_trust_changes(change.into()).into()
+        self.rs
+            .try_apply_trust_changes(change.into())
+            .map(Into::into)
+            .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
     }
 
     /// Apply the changeset to the state of this System, produces a new System
@@ -117,23 +120,28 @@ impl PySystem {
         self.rs.apply_trust_filter_changes(change.into()).into()
     }
 
-    /// Update the host system with this state of this System and signal fapolicyd to reload trust
+    /// Validate editor changes and list only resources that would be written.
+    fn deployment_plan(&self) -> PyResult<Vec<&'static str>> {
+        sys::deployment_plan(&self.rs)
+            .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// Publish changed resources and resume the daemon if it was active.
     pub fn deploy(&self) -> PyResult<()> {
         log::debug!("deploy");
-        daemon::deploy(self).map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))
+        daemon::deploy(self, false)
     }
 
     /// Update the host system with this state of this System
     pub fn deploy_only(&self) -> PyResult<()> {
         log::debug!("deploy_only");
-        deploy_app_state(&self.rs)
-            .map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))
+        sys::deploy_app_state(&self.rs)
+            .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
     }
 
-    /// Check the host system state against the state of this System
+    /// Check policy files against their last observed or published snapshots.
     fn is_stale(&self) -> bool {
-        // todo;; check current state againt rpm and file
-        false
+        sys::is_stale(&self.rs)
     }
 
     /// Load a list of system users

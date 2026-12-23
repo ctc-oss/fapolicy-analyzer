@@ -124,7 +124,7 @@ class TrustFilterAdminPage(UIConnectedWidget):
         changeset, _ = self.__build_and_validate_changeset(show_notifications=False)
         self.__status_info.render_filter_status(changeset.info())
         # dispatch to force toolbar refresh
-        dispatch(modify_trust_filter_text(self.__filter_validated))
+        dispatch(modify_trust_filter_text(self.__modified_filter_text))
 
     def __filter_dirty(self) -> bool:
         return (

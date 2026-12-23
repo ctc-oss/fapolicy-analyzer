@@ -9,4 +9,5 @@
 pub mod app;
 pub mod cfg;
 pub mod error;
+mod snapshot;
 pub mod sys;

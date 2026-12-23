@@ -43,7 +43,13 @@ def handle_received_filter_text(
     state: FilterTextState, action: Action
 ) -> FilterTextState:
     payload = cast(str, action.payload)
-    return _create_state(state, filter_text=payload, error=None, loading=False)
+    return _create_state(
+        state,
+        filter_text=payload,
+        modified_filter_text=payload,
+        error=None,
+        loading=False,
+    )
 
 
 def handle_modify_filter_text(
