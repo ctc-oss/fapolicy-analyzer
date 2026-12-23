@@ -11,65 +11,36 @@ use std::path::PathBuf;
 use nom::branch::alt;
 use nom::character::complete::multispace0;
 use nom::combinator::{eof, map, recognize};
-use nom::error::{ErrorKind, ParseError};
 use nom::sequence::tuple;
 
 use crate::db::{Entry, DB};
 use crate::error::Error;
 use crate::linter::lint::lint_db;
+use crate::load;
 use crate::load::RuleFrom::{Disk, Mem};
 use crate::load::RuleSource;
 use crate::parser::parse::{StrTrace, TraceResult};
 use crate::parser::{comment, rule, set};
-use crate::read::Line::*;
-use crate::{load, Rule, Set};
 
-#[derive(Debug)]
-enum Line {
-    Blank,
-    Comment(String),
-    SetDef(Set),
-    RuleDef(Rule),
-    Malformed(String, String),
-    MalformedSet(String, String),
-}
+fn parse_line(i: &str) -> Option<Entry> {
+    let result = alt((
+        map(blank_line, |_| None),
+        map(comment::parse, |v| Some(Entry::Comment(v))),
+        map(set::parse, |v| Some(Entry::ValidSet(v))),
+        map(rule::parse, |v| Some(Entry::ValidRule(v))),
+    ))(StrTrace::new(i));
 
-enum LineError<I> {
-    CannotParseSet(I, String),
-    CannotParse(I, String),
-    Nom(I, ()),
-}
-
-impl<I> ParseError<I> for LineError<I> {
-    fn from_error_kind(input: I, _kind: ErrorKind) -> Self {
-        LineError::Nom(input, ())
-    }
-
-    fn append(_: I, _: ErrorKind, other: Self) -> Self {
-        other
-    }
-}
-
-fn parser(i: &str) -> nom::IResult<StrTrace<'_>, Line, LineError<&str>> {
-    alt((
-        map(blank_line, |_| Blank),
-        map(comment::parse, Comment),
-        map(set::parse, SetDef),
-        map(rule::parse, RuleDef),
-    ))(StrTrace::new(i))
-    .map_err(|e| {
-        let details = match e {
-            nom::Err::Error(e) => e.to_string(),
-            e => format!("{e:?}"),
-        };
-        // todo;; guess set or rule here based on the line start char?
-        let f = if i.starts_with('%') {
-            LineError::CannotParseSet
-        } else {
-            LineError::CannotParse
-        };
-
-        nom::Err::Error(f(i, details))
+    let error = match result {
+        Ok((rest, entry)) if rest.current.is_empty() => return entry,
+        Ok((rest, _)) => format!("Unexpected trailing input: {}", rest.current),
+        Err(nom::Err::Error(e)) => e.to_string(),
+        Err(e) => format!("{e:?}"),
+    };
+    let text = i.to_string();
+    Some(if i.starts_with('%') {
+        Entry::InvalidSet { text, error }
+    } else {
+        Entry::Invalid { text, error }
     })
 }
 
@@ -89,26 +60,7 @@ fn read_rules_db(xs: Vec<RuleSource>) -> Result<DB, Error> {
     let lookup: Vec<(String, Entry)> = xs
         .iter()
         .map(relativized_path)
-        .map(|(source, l)| (source, parser(l)))
-        .flat_map(|(source, r)| match r {
-            Ok((t, rule)) if t.current.is_empty() => Some((source, rule)),
-            Ok((_, _)) => None,
-            Err(nom::Err::Error(LineError::CannotParse(i, why))) => {
-                Some((source, Malformed(i.to_string(), why)))
-            }
-            Err(nom::Err::Error(LineError::CannotParseSet(i, why))) => {
-                Some((source, MalformedSet(i.to_string(), why)))
-            }
-            Err(_) => None,
-        })
-        .filter_map(|(source, line)| match line {
-            RuleDef(r) => Some((source, Entry::ValidRule(r))),
-            SetDef(s) => Some((source, Entry::ValidSet(s))),
-            Malformed(text, error) => Some((source, Entry::Invalid { text, error })),
-            MalformedSet(text, error) => Some((source, Entry::InvalidSet { text, error })),
-            Comment(text) => Some((source, Entry::Comment(text))),
-            _ => None,
-        })
+        .filter_map(|(source, line)| parse_line(line).map(|entry| (source, entry)))
         .collect();
 
     Ok(lint_db(DB::from_sources(lookup)))
@@ -129,8 +81,24 @@ fn relativized_path(i: &(PathBuf, String)) -> (String, &String) {
 
 #[cfg(test)]
 mod tests {
-    use crate::read::relativized_path;
+    use crate::read::{deserialize_rules_db, relativized_path};
     use std::path::PathBuf;
+
+    #[test]
+    fn partial_sets_and_malformed_rules_are_retained() {
+        let db = deserialize_rules_db(
+            "[custom.rules]\n%users=alice,\nallow perm=any all : all invalid\ndeny perm=any all : all",
+        )
+        .unwrap();
+        let set = db.sets()[0];
+        assert!(!set.valid);
+        assert_eq!(set.text, "%users=alice,");
+        assert_eq!(set.origin, "custom.rules");
+        let rule = db.rule(1).unwrap();
+        assert!(!rule.valid);
+        assert_eq!(rule.text, "allow perm=any all : all invalid");
+        assert!(db.rule(2).unwrap().valid);
+    }
 
     #[test]
     fn test_relativize_path() {

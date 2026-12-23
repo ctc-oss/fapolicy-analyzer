@@ -43,7 +43,13 @@ def handle_received_config_text(
     state: ConfigTextState, action: Action
 ) -> ConfigTextState:
     payload = cast(str, action.payload)
-    return _create_state(state, config_text=payload, error=None, loading=False)
+    return _create_state(
+        state,
+        config_text=payload,
+        modified_config_text=payload,
+        error=None,
+        loading=False,
+    )
 
 
 def handle_modify_config_text(

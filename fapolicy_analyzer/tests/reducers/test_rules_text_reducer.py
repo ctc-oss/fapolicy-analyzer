@@ -43,7 +43,7 @@ def test_handle_request_rules_text(initial_state):
 def test_handle_received_rules_text(initial_state):
     result = handle_received_rules_text(initial_state, MagicMock(payload="foo"))
     assert result == RulesTextState(
-        error=None, rules_text="foo", loading=False, modified_rules_text=""
+        error=None, rules_text="foo", loading=False, modified_rules_text="foo"
     )
 
 

@@ -17,8 +17,10 @@ fn lines_in_file(path: PathBuf) -> Result<Vec<String>, Error> {
     let reader = File::open(path)
         .map(BufReader::new)
         .map_err(|_| Error::General)?;
-    let lines: Vec<_> = reader.lines().collect();
-    Ok(lines.into_iter().flatten().collect())
+    reader
+        .lines()
+        .collect::<Result<_, _>>()
+        .map_err(|_| Error::General)
 }
 
 pub fn file(path: PathBuf) -> Result<DB, Error> {
@@ -61,4 +63,14 @@ fn lines(src: Vec<String>) -> Result<DB, Error> {
         }
     }
     Ok(lines.into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn read_error_after_valid_entry_rejects_config() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"permissive = 0\n\xff\n").unwrap();
+        assert!(super::file(file.path().to_path_buf()).is_err());
+    }
 }

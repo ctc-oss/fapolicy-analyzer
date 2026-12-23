@@ -48,6 +48,7 @@ from fapolicy_analyzer.ui.actions import (
     request_rules_text,
     request_system_trust,
     request_users,
+    restore_system_checkpoint,
     system_trust_load_started,
 )
 from fapolicy_analyzer.ui.changeset_wrapper import TrustChangeset
@@ -153,6 +154,20 @@ def test_apply_changset_epic(mocker):
     dispatch(apply_changesets(changeset))
     mock_apply.assert_called_with(mock_system)
     mock_add_action.assert_called_with((changeset,))
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, OSError])
+def test_failed_trust_read_discards_the_whole_draft_and_allows_retry(failure):
+    original = MagicMock()
+    first = MagicMock()
+    failed = MagicMock()
+    failed.apply_to_system.side_effect = failure("trust input disappeared")
+    retry = MagicMock()
+    init_store(original)
+    dispatch(apply_changesets(first, failed))
+    failed.apply_to_system.assert_called_once_with(first.apply_to_system.return_value)
+    dispatch(apply_changesets(retry))
+    retry.apply_to_system.assert_called_once_with(original)
 
 
 def test_apply_changset_epic_error(mocker):
@@ -306,15 +321,36 @@ def snapshot(mocker):
     return mocker.patch("fapolicy_analyzer.ui.features.system_feature.fapd_dbase_snapshot", return_value=True)
 
 
+def test_empty_deployment_plan_skips_predeploy_archive_and_deploy(snapshot):
+    system = MagicMock()
+    system.deployment_plan.return_value = []
+    init_store(system)
+    dispatch(deploy_system())
+    snapshot.assert_not_called()
+    system.deploy.assert_not_called()
+
+
+def test_invalid_deployment_plan_skips_predeploy_archive_and_deploy(mocker, snapshot):
+    error = mocker.patch("fapolicy_analyzer.ui.features.system_feature.error_deploying_system")
+    system = MagicMock()
+    system.deployment_plan.side_effect = RuntimeError("Invalid configuration")
+    init_store(system)
+    dispatch(deploy_system())
+    error.assert_called_once_with("Invalid configuration")
+    snapshot.assert_not_called()
+    system.deploy.assert_not_called()
+
+
 def test_deploy_system_epic(mocker, snapshot):
     mock_system = MagicMock()
+    mock_system.deployment_plan.return_value = ["configuration"]
     mock_received_action = mocker.patch(
         "fapolicy_analyzer.ui.features.system_feature.system_deployed"
     )
     init_store(mock_system)
     dispatch(deploy_system())
     snapshot.assert_called_once_with()
-    mock_system.deploy.assert_called()
+    mock_system.deploy.assert_called_once_with()
     mock_received_action.assert_called_with()
 
 
@@ -322,6 +358,7 @@ def test_deploy_system_epic_error(mocker, snapshot):
     mock_system = MagicMock(
         deploy=MagicMock(side_effect=Exception("deploy system error"))
     )
+    mock_system.deployment_plan.return_value = ["configuration"]
     mock_error_action = mocker.patch(
         "fapolicy_analyzer.ui.features.system_feature.error_deploying_system"
     )
@@ -331,11 +368,70 @@ def test_deploy_system_epic_error(mocker, snapshot):
     mock_error_action.assert_called_with("deploy system error")
 
 
+def test_failed_rollback_keeps_current_system_and_allows_retry(mocker):
+    checkpoint = MagicMock()
+    staged = MagicMock()
+    changeset = MagicMock()
+    changeset.apply_to_system.return_value = staged
+    rollback = mocker.patch(
+        "fapolicy_analyzer.ui.features.system_feature.rollback_fapolicyd",
+        side_effect=[RuntimeError("conflict at /path"), None],
+    )
+    init_store(checkpoint)
+    dispatch(apply_changesets(changeset))
+    states = []
+    subscription = store.get_system_feature().subscribe(lambda value: states.append(value["system"]))
+    try:
+        dispatch(restore_system_checkpoint())
+        assert states[-1].system is staged
+        assert states[-1].error == "conflict at /path"
+        # The backing system used by subsequent changes must also remain staged.
+        changeset.apply_to_system.reset_mock()
+        dispatch(apply_changesets(changeset))
+        changeset.apply_to_system.assert_called_once_with(staged)
+        dispatch(restore_system_checkpoint())
+        assert states[-1].system is checkpoint
+        assert states[-1].error is None
+        assert rollback.call_args_list == [call(checkpoint), call(checkpoint)]
+    finally:
+        subscription.dispose()
+
+
+@pytest.mark.parametrize("replay_fails", [False, True])
+def test_rollback_preserves_pending_edits_during_replay(mocker, replay_fails):
+    checkpoint, staged, replayed = MagicMock(), MagicMock(), MagicMock()
+    change = MagicMock()
+    change.apply_to_system.side_effect = [staged, RuntimeError("trust file gone") if replay_fails else replayed]
+    rollback = mocker.patch("fapolicy_analyzer.ui.features.system_feature.rollback_fapolicyd")
+    init_store(checkpoint)
+    dispatch(apply_changesets(change))
+    states = []
+    subscription = store.get_system_feature().subscribe(states.append)
+    try:
+        dispatch(restore_system_checkpoint(change))
+        rollback.assert_called_once_with(checkpoint)
+        assert change.apply_to_system.call_args_list == [call(checkpoint), call(checkpoint)]
+        assert all(state["changesets"].changesets == [change] for state in states)
+        system = states[-1]["system"]
+        if replay_fails:
+            assert system.system is staged
+            assert "files were restored" in system.error
+            assert "trust file gone" in system.error
+        else:
+            assert system.system is replayed
+            assert system.error is None
+    finally:
+        subscription.dispose()
+
+
 def test_deploy_system_epic_snapshot_error(mocker, snapshot):
     snapshot.return_value = False
     mock_logger = mocker.patch("fapolicy_analyzer.ui.features.system_feature.logging")
-    init_store(MagicMock())
+    mock_system = MagicMock()
+    mock_system.deployment_plan.return_value = ["configuration"]
+    init_store(mock_system)
     dispatch(deploy_system())
+    mock_system.deploy.assert_called_once_with()
     mock_logger.warning.assert_called_with(
         "Fapolicyd pre-deploy backup failed, continuing with deployment."
     )

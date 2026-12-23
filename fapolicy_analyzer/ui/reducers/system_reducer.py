@@ -20,8 +20,10 @@ from fapolicy_analyzer.redux import Action, Reducer, combine_reducers, handle_ac
 from fapolicy_analyzer.ui.actions import (
     ADD_CHANGESETS,
     CLEAR_CHANGESETS,
+    DEPLOY_SYSTEM,
     ERROR_DEPLOYING_SYSTEM,
     ERROR_SYSTEM_INITIALIZATION,
+    RESTORE_SYSTEM_CHECKPOINT,
     SYSTEM_CHECKPOINT_SET,
     SYSTEM_DEPLOYED,
     SYSTEM_RECEIVED,
@@ -98,6 +100,9 @@ system_reducer: Reducer = combine_reducers(
                 SYSTEM_DEPLOYED: handle_system_deployed,
                 ERROR_DEPLOYING_SYSTEM: handle_error_deploying_system,
                 ADD_CHANGESETS: handle_add_changesets,
+                # Reset the prior outcome before emitting state for a retry.
+                DEPLOY_SYSTEM: handle_add_changesets,
+                RESTORE_SYSTEM_CHECKPOINT: handle_add_changesets,
                 CLEAR_CHANGESETS: handle_clear_changesets,
             },
             SystemState(error=None, system=None, checkpoint=None, deployed=False),

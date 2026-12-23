@@ -86,7 +86,7 @@ from fapolicy_analyzer.ui.actions import (
     received_trust_filter_text,
 )
 from fapolicy_analyzer.ui.reducers import system_reducer
-from fapolicy_analyzer.ui.strings import SYSTEM_INITIALIZATION_ERROR
+from fapolicy_analyzer.ui.strings import REAPPLY_CHANGESETS_ERROR_MSG, SYSTEM_INITIALIZATION_ERROR
 from fapolicy_analyzer.ui.types import LogType
 from fapolicy_analyzer.util.fapd_dbase import fapd_dbase_snapshot
 
@@ -165,16 +165,20 @@ def create_system_feature(
 
         _system = system
 
+    def _draft(base: System, changesets) -> System:
+        for change in changesets:
+            base = change.apply_to_system(base)
+        return base
+
     def _apply_changesets(action: Action) -> Action:
-        global _system
-        changesets = action.payload
+        try:
+            candidate = _draft(_system, action.payload)
+        except Exception as error:
+            return error_apply_changesets(str(error))
 
-        for c in changesets:
-            _system = c.apply_to_system(_system)
-            _set_system(_system)
-
-        dispatch(system_received(_system))
-        return add_changesets(changesets)
+        _set_system(candidate)
+        dispatch(system_received(candidate))
+        return add_changesets(action.payload)
 
     def _check_disk_trust_update(
         updates: Sequence[Trust],
@@ -261,7 +265,17 @@ def create_system_feature(
         total_to_check = check_system_trust(_system, update, done)
         return system_trust_load_started(total_to_check, timestamp)
 
+    def _deployment_result(operation: Callable[[Action], Action], action: Action) -> Action:
+        # Catch each request separately so an error does not close the action stream.
+        try:
+            return operation(action)
+        except Exception as error:
+            logging.getLogger(__name__).exception("Request %s failed", action.type)
+            return error_deploying_system(str(error))
+
     def _deploy_system(_: Action) -> Action:
+        if not _system.deployment_plan():
+            return system_deployed()
         if not fapd_dbase_snapshot():
             logging.warning(
                 "Fapolicyd pre-deploy backup failed, continuing with deployment."
@@ -274,9 +288,15 @@ def create_system_feature(
         _checkpoint = _system
         return system_checkpoint_set(_checkpoint)
 
-    def _restore_checkpoint(_: Action) -> Action:
-        _set_system(_checkpoint)
-        rollback_fapolicyd(_system)
+    def _restore_checkpoint(action: Action) -> Action:
+        rollback_fapolicyd(_checkpoint)
+        # A pending trust edit can fail to read a file after rollback. Keep the
+        # old draft and its edit queue intact until all changes replay.
+        try:
+            candidate = _draft(_checkpoint, action.payload or ())
+        except Exception as error:
+            return error_deploying_system(REAPPLY_CHANGESETS_ERROR_MSG.format(error=error))
+        _set_system(candidate)
         return system_received(_system)
 
     def _get_events(action: Action) -> Action:
@@ -326,7 +346,6 @@ def create_system_feature(
         return actions.pipe(
             of_type(APPLY_CHANGESETS),
             map(_apply_changesets),
-            catch(lambda ex, source: of(error_apply_changesets(str(ex)))),
         )
 
     def request_ancillary_trust_epic(actions):
@@ -348,8 +367,7 @@ def create_system_feature(
     def request_deploy_system_epic(actions):
         return actions.pipe(
             of_type(DEPLOY_SYSTEM),
-            map(_deploy_system),
-            catch(lambda ex, source: of(error_deploying_system(str(ex)))),
+            map(partial(_deployment_result, _deploy_system)),
         )
 
     def request_set_system_checkpoint_epic(actions):
@@ -360,8 +378,7 @@ def create_system_feature(
     def request_restore_system_checkpoint_epic(actions):
         return actions.pipe(
             of_type(RESTORE_SYSTEM_CHECKPOINT),
-            map(_restore_checkpoint),
-            catch(lambda ex, source: of(error_deploying_system(str(ex)))),
+            map(partial(_deployment_result, _restore_checkpoint)),
         )
 
     def request_events_epic(actions):

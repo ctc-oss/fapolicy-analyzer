@@ -38,22 +38,20 @@ pub(crate) fn rules_from(src: RuleFrom) -> Result<Vec<RuleSource>, Error> {
 
 fn rules_file(path: PathBuf) -> Result<Vec<RuleSource>, io::Error> {
     let reader = File::open(&path).map(BufReader::new)?;
-    let lines = reader
+    reader
         .lines()
-        .map_while(Result::ok)
-        .map(|s| (path.clone(), s))
-        .collect();
-    Ok(lines)
+        .map(|line| line.map(|s| (path.clone(), s)))
+        .collect()
 }
 
 pub fn read_sorted_d_files(from: &Path) -> Result<Vec<PathBuf>, io::Error> {
-    let d_files: Result<Vec<PathBuf>, io::Error> =
-        fs::read_dir(from)?.map(|e| e.map(|e| e.path())).collect();
-
-    let mut d_files: Vec<PathBuf> = d_files?
-        .into_iter()
-        .filter(|p| p.is_file() && p.display().to_string().ends_with(".rules"))
-        .collect();
+    let mut d_files = Vec::new();
+    for entry in fs::read_dir(from)? {
+        let path = entry?.path();
+        if path.display().to_string().ends_with(".rules") && path.metadata()?.is_file() {
+            d_files.push(path);
+        }
+    }
 
     d_files.sort_by_key(|p| p.display().to_string());
 
@@ -61,40 +59,11 @@ pub fn read_sorted_d_files(from: &Path) -> Result<Vec<PathBuf>, io::Error> {
 }
 
 fn rules_dir(rules_source_path: &Path) -> Result<Vec<RuleSource>, io::Error> {
-    let d_files = read_sorted_d_files(rules_source_path)?;
-
-    let d_files: Result<Vec<(PathBuf, File)>, io::Error> = d_files
-        .into_iter()
-        .map(|p| (p.clone(), File::open(&p)))
-        .map(|(p, r)| r.map(|f| (p, f)))
-        .collect();
-
-    let d_files = d_files?.into_iter().map(|(p, f)| (p, BufReader::new(f)));
-
-    // todo;; externalize result flattening via expect here
-    let d_files = d_files.into_iter().map(|(path, rdr)| {
-        (
-            path.clone(),
-            rdr.lines()
-                .collect::<Result<Vec<String>, io::Error>>()
-                .unwrap_or_else(|_| {
-                    panic!("failed to read lines from rules file, {}", path.display())
-                }),
-        )
-    });
-
-    let d_files: Vec<RuleSource> = d_files
-        .into_iter()
-        .flat_map(|(src, lines)| {
-            lines
-                .iter()
-                .map(|l| (src.clone(), l.clone()))
-                .collect::<Vec<RuleSource>>()
-        })
-        .collect();
-
-    // todo;; revisit result flattening
-    Ok(d_files)
+    let mut lines = Vec::new();
+    for path in read_sorted_d_files(rules_source_path)? {
+        lines.extend(rules_file(path)?);
+    }
+    Ok(lines)
 }
 
 fn rules_text(rules_text: String) -> Result<Vec<RuleSource>, Error> {
@@ -102,13 +71,13 @@ fn rules_text(rules_text: String) -> Result<Vec<RuleSource>, Error> {
     let mut lines = vec![];
     for (num, line) in rules_text.split('\n').map(|s| s.trim()).enumerate() {
         match marker::parse(StrTrace::new(line)) {
-            Ok((_, v)) => origin = Some(v),
-            Err(_) if line.starts_with('[') || line.ends_with(']') => {
+            Ok((rest, v)) if rest.current.is_empty() => origin = Some(v),
+            _ if line.starts_with('[') || line.ends_with(']') => {
                 // todo;; could improve the introspection of the parse error here to improve
                 //        the trace that is reported; the marker parser could also be reviewed
                 return Err(MalformedFileMarker(num + 1, line.trim().to_string()));
             }
-            Err(_) => {
+            _ => {
                 let r = origin
                     .as_ref()
                     .map(|p| (p.clone(), line.to_string()))
@@ -125,7 +94,7 @@ fn rules_text(rules_text: String) -> Result<Vec<RuleSource>, Error> {
 #[cfg(test)]
 mod test {
     use crate::error;
-    use crate::load::rules_text;
+    use crate::load::{rules_from_disk, rules_text};
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -138,6 +107,38 @@ mod test {
             mapped.get_mut(&p).unwrap().push(r.clone());
         }
         Ok(mapped)
+    }
+
+    #[test]
+    fn read_errors_reject_file_and_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.rules");
+        std::fs::write(&path, b"allow perm=any all : all\n\xff\n").unwrap();
+        for source in [path.as_path(), dir.path()] {
+            assert!(matches!(
+                rules_from_disk(source.to_str().unwrap()),
+                Err(error::Error::FileIoError(_))
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_fragment_metadata_rejects_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("missing", dir.path().join("broken.rules")).unwrap();
+        assert!(matches!(
+            rules_from_disk(dir.path().to_str().unwrap()),
+            Err(error::Error::FileIoError(_))
+        ));
+    }
+
+    #[test]
+    fn partial_file_marker_is_rejected() {
+        assert!(matches!(
+            rules_text("[foo.rules] allow perm=any all : all".to_string()),
+            Err(error::Error::MalformedFileMarker(1, _))
+        ));
     }
 
     #[test]

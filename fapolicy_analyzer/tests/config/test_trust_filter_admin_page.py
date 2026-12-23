@@ -135,6 +135,9 @@ def test_save_click_valid(widget, mock_dispatch):
 def test_validate_clicked_valid(widget, mock_dispatch):
     widget._text_view.filter_changed("+ /")
     widget.on_validate_clicked()
+    mock_dispatch.assert_called_with(
+        InstanceOf(Action) & Attrs(type=MODIFY_TRUST_FILTER_TEXT, payload="+ /")
+    )
     mock_dispatch.assert_not_any_call(InstanceOf(Action) & Attrs(type=ADD_NOTIFICATION))
 
 

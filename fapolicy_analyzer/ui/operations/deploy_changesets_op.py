@@ -23,7 +23,6 @@ from fapolicy_analyzer import System
 from fapolicy_analyzer.ui.actions import (
     NotificationType,
     add_notification,
-    apply_changesets,
     clear_changesets,
     deploy_system,
     restore_system_checkpoint,
@@ -40,10 +39,11 @@ from fapolicy_analyzer.ui.strings import (
     DEPLOY_SYSTEM_ERROR_MSG,
     DEPLOY_SYSTEM_SUCCESSFUL_MSG,
     FA_ARCHIVE_FILES_FILTER_LABEL,
+    REVERT_SYSTEM_ERROR_MSG,
     REVERT_SYSTEM_SUCCESSFUL_MSG,
     SAVE_AS_FILE_LABEL,
-    UNSAVED_CONFIG_DIALOG_DEPLOY_TEXT,
-    UNSAVED_RULES_DIALOG_DEPLOY_TEXT,
+    RULES_LABEL,
+    UNSAVED_DIALOG_DEPLOY_TEXT,
     UNSAVED_DIALOG_TITLE,
 )
 from fapolicy_analyzer.util.fapd_dbase import fapd_dbase_snapshot
@@ -80,7 +80,8 @@ class DeployChangesetsOp(UIOperation):
     def __init__(self, parentWindow: Gtk.Window = None) -> None:
         self.__window = parentWindow
         self.__deploying = False
-        self.__reverting = False
+        self.__reverting_from = None
+        self.__unsaved_editors = []
         self.__subscription = get_system_feature().subscribe(on_next=self.__on_next)
 
     def __get_fapd_archive_file_name(self) -> Optional[str]:
@@ -97,53 +98,46 @@ class DeployChangesetsOp(UIOperation):
         fcd.destroy()
         return strFilename
 
-    def __display_deploy_revert_dialog(self, changesets: Sequence[Changeset]):
+    def __display_deploy_revert_dialog(self, deployed: System, pending: Sequence[Changeset]):
         deployConfirmDialog = DeployRevertDialog(self.__window).get_ref()
         revert_resp = deployConfirmDialog.run()
         deployConfirmDialog.hide()
         if revert_resp == Gtk.ResponseType.YES:
             dispatch(set_system_checkpoint())
             dispatch(clear_changesets())
+            dispatch(add_notification(DEPLOY_SYSTEM_SUCCESSFUL_MSG, NotificationType.SUCCESS))
         else:
-            self.__reverting = True
-            dispatch(restore_system_checkpoint())
-            dispatch(clear_changesets())
-            dispatch(apply_changesets(*changesets))
+            self.__reverting_from = deployed
+            dispatch(restore_system_checkpoint(*pending))
 
     def __on_next(self, system: Any):
         systemState = system.get("system")
-        rules_text_state = system.get("rules_text")
-        config_text_state = system.get("config_text")
         changesetState = system.get("changesets")
-        self.__rules_text = rules_text_state.rules_text if rules_text_state else ""
-        self.__modified_rules_text = (
-            rules_text_state.modified_rules_text if rules_text_state else ""
-        )
-        self.__config_text = config_text_state.config_text if config_text_state else ""
-        self.__modified_config_text = (
-            config_text_state.modified_config_text if config_text_state else ""
-        )
-        if systemState.error and self.__deploying:
+        rules = system.get("rules_text")
+        config = system.get("config_text")
+        trust_filter = system.get("trust_filter_text")
+        self.__unsaved_editors = []
+        if rules and rules.modified_rules_text != rules.rules_text:
+            self.__unsaved_editors.append(RULES_LABEL)
+        if config and config.modified_config_text != config.config_text:
+            self.__unsaved_editors.append(_("Configuration"))
+        if trust_filter and trust_filter.modified_filter_text != trust_filter.filter_text:
+            self.__unsaved_editors.append(_("Trust filter"))
+
+        reverting = self.__reverting_from is not None
+        if systemState.error is not None and (self.__deploying or reverting):
+            template = REVERT_SYSTEM_ERROR_MSG if reverting else DEPLOY_SYSTEM_ERROR_MSG
+            message = template.format(error=systemState.error)
             self.__deploying = False
-            logging.error("%s: %s", DEPLOY_SYSTEM_ERROR_MSG, systemState.error)
-            dispatch(add_notification(DEPLOY_SYSTEM_ERROR_MSG, NotificationType.ERROR))
+            self.__reverting_from = None
+            logging.error("%s", message)
+            dispatch(add_notification(message, NotificationType.ERROR))
         elif self.__deploying and systemState.deployed:
             self.__deploying = False
-            dispatch(
-                add_notification(
-                    DEPLOY_SYSTEM_SUCCESSFUL_MSG,
-                    NotificationType.SUCCESS,
-                )
-            )
-            self.__display_deploy_revert_dialog(changesetState.changesets)
-        elif self.__reverting and systemState.system == systemState.checkpoint:
-            self.__reverting = False
-            dispatch(
-                add_notification(
-                    REVERT_SYSTEM_SUCCESSFUL_MSG,
-                    NotificationType.SUCCESS,
-                )
-            )
+            self.__display_deploy_revert_dialog(systemState.system, changesetState.changesets)
+        elif reverting and systemState.system is not self.__reverting_from:
+            self.__reverting_from = None
+            dispatch(add_notification(REVERT_SYSTEM_SUCCESSFUL_MSG, NotificationType.SUCCESS))
 
     def get_text(self) -> str:
         return _("Deploy Changes")
@@ -165,37 +159,38 @@ class DeployChangesetsOp(UIOperation):
         None
         """
 
-        rules = (
-            bool(self.__modified_rules_text)
-            and self.__modified_rules_text != self.__rules_text
-        )
-
-        config = (
-            bool(self.__modified_config_text)
-            and self.__modified_config_text != self.__config_text
-        )
-
-        if rules or config:
-            txt = (
-                UNSAVED_RULES_DIALOG_DEPLOY_TEXT
-                if rules
-                else UNSAVED_CONFIG_DIALOG_DEPLOY_TEXT
+        try:
+            plan = system.deployment_plan()
+        except RuntimeError as error:
+            dispatch(
+                add_notification(
+                    DEPLOY_SYSTEM_ERROR_MSG.format(error=error),
+                    NotificationType.ERROR,
+                )
             )
-            unsaved_rule_dialog = Gtk.MessageDialog(
+            return
+
+        if not plan:
+            dispatch(add_notification(_("There are no changes to deploy.")))
+            return
+
+        if self.__unsaved_editors:
+            dialog = Gtk.MessageDialog(
                 transient_for=self.__window,
                 message_type=Gtk.MessageType.INFO,
                 buttons=Gtk.ButtonsType.OK_CANCEL,
                 title=UNSAVED_DIALOG_TITLE,
-                text=txt,
+                text=UNSAVED_DIALOG_DEPLOY_TEXT.format(
+                    editors="\n".join(self.__unsaved_editors)
+                ),
             )
-
-            unsaved_resp = unsaved_rule_dialog.run()
-            unsaved_rule_dialog.destroy()
-            if unsaved_resp == Gtk.ResponseType.CANCEL:
+            unsaved_resp = dialog.run()
+            dialog.destroy()
+            if unsaved_resp != Gtk.ResponseType.OK:
                 return
 
         dlgDeployList = ConfirmDeploymentDialog(
-            changesets, system, checkpoint, parent=self.__window
+            changesets, system, checkpoint, parent=self.__window, plan=plan
         )
         confirm_resp = dlgDeployList.get_ref().run()
         dlgDeployList.get_ref().hide()

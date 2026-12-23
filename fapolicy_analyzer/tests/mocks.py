@@ -88,6 +88,9 @@ class mock_System:
     def system_trust(self):
         return [mock_trust()]
 
+    def deployment_plan(self):
+        return ["trust"]
+
     def deploy(self):
         pass
 

@@ -123,7 +123,7 @@ class ConfigAdminPage(UIConnectedWidget):
         changeset, _ = self.__build_and_validate_changeset(show_notifications=False)
         self.__status_info.render_config_status(changeset.info())
         # dispatch to force toolbar refresh
-        dispatch(modify_config_text(self.__config_validated))
+        dispatch(modify_config_text(self.__modified_config_text))
 
     def __config_dirty(self) -> bool:
         return (
