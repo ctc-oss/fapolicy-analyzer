@@ -114,7 +114,6 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
         self.__changesets: Sequence[Changeset] = []
         self.__saving: bool = False
         self._unsaved_changes = False
-        self._first_pass = True
         self.__system: System = None
         self.__validation_notifications: Sequence[Notification] = []
         self.__profiling_active = False
@@ -254,9 +253,7 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
     def on_text_view_rules_changed(self, rules: str):
         self.__modified_rules_text = rules
         self.__rules_validated = False
-        self._unsaved_changes = True if not self._first_pass else False
-        if self._first_pass:
-            self._first_pass = False
+        self._unsaved_changes = rules != self.__rules_text
         text = "Rules Editor *" if self.__rules_dirty() else "Rules Editor"
         self.get_object("editorView").set_text(text)
         dispatch(modify_rules_text(rules))
