@@ -14,7 +14,6 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os.path
-from functools import reduce
 from types import SimpleNamespace
 
 import gi
@@ -32,7 +31,7 @@ from gi.repository import Gtk  # isort: skip
 class AncillaryTrustFileList(TrustFileList):
     def __init__(self, trust_func):
         self.__changes_column: Gtk.TreeViewColumn = None
-        self.__changeset_map = self._changesets_to_map([])
+        self.__changeset_map = {}
         addBtn = AddFileButton()
         addBtn.files_added += self.on_addBtn_files_added
 
@@ -48,24 +47,6 @@ class AncillaryTrustFileList(TrustFileList):
             else ("T / D", Colors.ORANGE)
         )
 
-    def _changesets_to_map(self, changesets):
-        def reducer(map, path):
-            map.get(changesetMap[path], []).append(path)
-            return map
-
-        # map change path to action, the action for the last change in the queue wins
-        changesetMap = {
-            p: a
-            for e in changesets or []
-            if isinstance(e, TrustChangeset)
-            for (p, a) in e.serialize().items()
-        }
-        return reduce(
-            reducer,
-            changesetMap,
-            {"Add": [], "Del": []},
-        )
-
     def _columns(self):
         self.__changes_column = Gtk.TreeViewColumn(
             strings.FILE_LIST_CHANGES_HEADER,
@@ -79,25 +60,29 @@ class AncillaryTrustFileList(TrustFileList):
         base_data = super()._row_data(data)
         changes = (
             strings.CHANGESET_ACTION_ADD
-            if data.path in self.__changeset_map["Add"]
+            if self.__changeset_map.get(data.path) == "Add"
             else ""
         )
         return [*base_data, changes]
 
     def set_changesets(self, changesets):
-        self.__changeset_map = self._changesets_to_map(changesets)
+        # The last queued trust action for each path wins.
+        actions = {}
+        for change in changesets or []:
+            if isinstance(change, TrustChangeset):
+                actions.update(change.action_map())
+        self.__changeset_map = actions
 
     def init_list(self, count_of_trust_entries):
         store = Gtk.ListStore(str, str, str, object, str, str, str)
         self.load_store(count_of_trust_entries, store)
 
     def load_store(self, count_of_trust_entries, store):
-        # Hide changes column if there are no changes
-        self.__changes_column.set_visible(
-            self.__changeset_map["Add"] or self.__changeset_map["Del"]
-        )
+        self.__changes_column.set_visible(bool(self.__changeset_map))
 
-        for pth in self.__changeset_map["Del"]:
+        for pth, action in self.__changeset_map.items():
+            if action != "Del":
+                continue
             file_exists = os.path.isfile(pth)
             status = "d" if file_exists else "u"
             data = SimpleNamespace(path=pth, status=status)
@@ -115,7 +100,8 @@ class AncillaryTrustFileList(TrustFileList):
                 ]
             )
 
-        super().load_store(count_of_trust_entries, store)
+        # The loader counts all rows, including deletions absent from the draft.
+        super().load_store(count_of_trust_entries + len(store), store)
 
     def on_addBtn_files_added(self, files):
         if files:

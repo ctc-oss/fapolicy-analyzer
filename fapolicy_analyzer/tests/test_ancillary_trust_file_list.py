@@ -21,7 +21,11 @@ import pytest
 
 from fapolicy_analyzer.tests.helpers import refresh_gui
 from fapolicy_analyzer.ui.ancillary_trust_file_list import AncillaryTrustFileList
-from fapolicy_analyzer.ui.changeset_wrapper import TrustChangeset
+from fapolicy_analyzer.ui.changeset_wrapper import (
+    Changeset,
+    ConfigChangeset,
+    TrustChangeset,
+)
 from fapolicy_analyzer.ui.configs import Colors
 from fapolicy_analyzer.ui.strings import (
     CHANGESET_ACTION_ADD,
@@ -93,42 +97,66 @@ def test_fires_files_added(widget, mocker):
 
 def test_hides_changes_column(widget):
     changesColumn = _get_column(widget, FILE_LIST_CHANGES_HEADER)
+    widget.set_changesets([ConfigChangeset()])
     widget.init_list(len(_trust))
     widget.append_trust(_trust)
     assert not changesColumn.get_visible()
 
 
-def test_shows_changes_column(widget):
-    mockChangeset = MagicMock(
-        spec=TrustChangeset, serialize=MagicMock(return_value=({"/tmp/foo": "Add"}))
-    )
-    widget.set_changesets([mockChangeset])
-    widget.init_list(len(_trust))
-    widget.append_trust(_trust)
-    changesColumn = _get_column(widget, FILE_LIST_CHANGES_HEADER)
-    assert changesColumn.get_visible()
-
-
 def test_trust_add_actions_in_view(widget):
-    mockChangeset = MagicMock(
-        spec=TrustChangeset, serialize=MagicMock(return_value=({"/tmp/1": "Add"}))
-    )
-    widget.set_changesets([mockChangeset])
+    changes = TrustChangeset()
+    changes.add("/tmp/1")
+    widget.set_changesets([changes])
     widget.init_list(len(_trust))
     widget.append_trust(_trust)
     refresh_gui(delay=0.5)
+    assert _get_column(widget, FILE_LIST_CHANGES_HEADER).get_visible()
     model = widget.get_object("treeView").get_model()
-    row = next(iter([x for x in model if x[2] == "/tmp/1"]))
-    assert CHANGESET_ACTION_ADD == row[6]
+    assert [(row[2], row[6]) for row in model] == [
+        ("/tmp/1", CHANGESET_ACTION_ADD),
+        ("/tmp/2", ""),
+        ("/tmp/3", ""),
+    ]
 
 
 def test_trust_delete_actions_in_view(widget):
-    mockChangeset = MagicMock(
-        spec=TrustChangeset, serialize=MagicMock(return_value=({"/tmp/foz": "Del"}))
-    )
-    widget.set_changesets([mockChangeset])
-    widget.init_list(len(_trust))
-    widget.append_trust(_trust)
+    changes = TrustChangeset()
+    changes.delete("/tmp/foz")
+    widget.set_changesets([changes])
+    widget.init_list(1)
+    assert _get_column(widget, FILE_LIST_CHANGES_HEADER).get_visible()
+
+    # A pending deletion should not finish loading before draft entries arrive.
+    refresh_gui(delay=0.5)
+    widget.append_trust(_trust[:1])
+    refresh_gui(delay=0.5)
     model = widget.get_object("treeView").get_model()
-    row = next(iter([x for x in model if x[2] == "/tmp/foz"]))
-    assert CHANGESET_ACTION_DEL == row[6]
+    assert sorted((row[2], row[6]) for row in model) == [
+        ("/tmp/1", ""),
+        ("/tmp/foz", CHANGESET_ACTION_DEL),
+    ]
+
+
+def test_last_trust_action_per_path_after_session_reload_and_clear(widget):
+    first = TrustChangeset()
+    first.add("/tmp/foz")
+    first.delete("/tmp/1")
+    last = TrustChangeset()
+    last.delete("/tmp/foz")
+    last.add("/tmp/1")
+    widget.set_changesets([Changeset.load(c.serialize()) for c in (first, last)])
+    widget.init_list(1)
+    widget.append_trust(_trust[:1])
+    refresh_gui(delay=0.5)
+    view = widget.get_object("treeView")
+    assert sorted((row[2], row[6]) for row in view.get_model()) == [
+        ("/tmp/1", CHANGESET_ACTION_ADD),
+        ("/tmp/foz", CHANGESET_ACTION_DEL),
+    ]
+
+    widget.set_changesets([])
+    widget.init_list(1)
+    widget.append_trust(_trust[:1])
+    refresh_gui(delay=0.5)
+    assert not _get_column(widget, FILE_LIST_CHANGES_HEADER).get_visible()
+    assert [(row[2], row[6]) for row in view.get_model()] == [("/tmp/1", "")]
