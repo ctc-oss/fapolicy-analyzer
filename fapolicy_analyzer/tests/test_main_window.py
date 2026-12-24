@@ -649,6 +649,60 @@ def test_toggles_deploy_changes_toolbar_btn(mock_init_store, mocker):
     assert not deploy_btn.get_sensitive()
 
 
+def test_reverted_edits_keep_history_without_prompting_on_exit(mainWindow, mocker):
+    dialog = mocker.patch("fapolicy_analyzer.ui.main_window.UnappliedChangesDialog")
+    mocker.patch("fapolicy_analyzer.ui.main_window.Gtk.main_quit")
+    draft = MagicMock()
+    draft.deployment_plan.return_value = []
+    history = [test_changeset, test_changeset]
+    state = {
+        "changesets": mock_changesets_state(history),
+        "system": MagicMock(system=draft),
+    }
+    mainWindow.on_next_system(state)
+    mainWindow.on_next_system(state)
+    deploy = mainWindow.get_object("appArea").get_children()[1].get_nth_item(0)
+    assert not deploy.get_sensitive()
+    assert not mainWindow.get_ref().get_title().startswith("*")
+    assert not mainWindow.on_delete_event(None)
+    mainWindow.get_object("quitMenu").activate()
+    dialog.assert_not_called()
+    draft.deployment_plan.assert_called_once_with()
+    assert mainWindow._MainWindow__changesets is history
+
+
+@pytest.mark.parametrize("plan", [["filter"], RuntimeError("stale draft")])
+def test_pending_edits_survive_draft_replacement(mainWindow, mocker, plan):
+    dialog = mocker.patch("fapolicy_analyzer.ui.main_window.UnappliedChangesDialog")
+    dialog.return_value.get_ref.return_value.run.return_value = Gtk.ResponseType.CANCEL
+    history = mock_changesets_state([test_changeset])
+    original = MagicMock()
+    original.deployment_plan.return_value = []
+    mainWindow.on_next_system({"changesets": history, "system": MagicMock(system=original)})
+    draft = MagicMock()
+    draft.deployment_plan.side_effect = [plan]
+    state = MagicMock(system=draft)
+    mainWindow.on_next_system({"changesets": history, "system": state})
+    deploy = mainWindow.get_object("appArea").get_children()[1].get_nth_item(0)
+    assert deploy.get_sensitive()
+    assert mainWindow.get_ref().get_title().startswith("*")
+    assert mainWindow.on_delete_event(None)
+    dialog.assert_called_once()
+
+    mainWindow.on_next_system({"changesets": mock_changesets_state([]), "system": state})
+    assert not deploy.get_sensitive()
+    assert not mainWindow.get_ref().get_title().startswith("*")
+    draft.deployment_plan.assert_called_once_with()
+
+
+def test_unsaved_editor_still_prompts_when_deployment_plan_is_empty(mainWindow, mocker):
+    dialog = mocker.patch("fapolicy_analyzer.ui.main_window.UnappliedChangesDialog")
+    dialog.return_value.get_ref.return_value.run.return_value = Gtk.ResponseType.CANCEL
+    mainWindow._MainWindow__page = MagicMock(_unsaved_changes=True)
+    assert mainWindow.on_delete_event(None)
+    dialog.assert_called_once()
+
+
 def test_toggles_dirty_title(mock_init_store, mocker):
     system_features_mock = Subject()
     mocker.patch(

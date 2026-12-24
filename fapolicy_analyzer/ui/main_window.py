@@ -21,7 +21,7 @@ from locale import gettext as _
 from os import getenv, geteuid, path
 from threading import Thread
 from time import sleep
-from typing import Sequence
+from typing import Optional, Sequence
 
 import gi
 
@@ -117,7 +117,8 @@ class MainWindow(UIConnectedWidget):
         self._fapd_monitoring = False
         self._fapd_mgr = FapdManager(self._fapdControlPermitted)
         self.__changesets: Sequence[Changeset] = []
-        self.__system: System
+        self.__system: Optional[System] = None
+        self.__pending = False
         self.__checkpoint: System
         self.__application = None
         self.__page = None
@@ -166,7 +167,7 @@ class MainWindow(UIConnectedWidget):
                     tooltip="Deploy Changesets",
                     icon="system-software-update",
                     signals={"clicked": self.on_deployChanges_clicked},
-                    sensitivity_func=self.__dirty_changesets,
+                    sensitivity_func=lambda: self.__pending,
                 )
             ],
         }
@@ -176,8 +177,7 @@ class MainWindow(UIConnectedWidget):
         app_area.reorder_child(self.__toolbar, 1)
 
     def __unapplied_changes(self):
-        # Check backend for unapplied changes
-        if not self.__changesets:
+        if not self.__pending and not self.__has_unsaved_edits():
             return False
 
         # Warn user pending changes will be lost.
@@ -187,8 +187,11 @@ class MainWindow(UIConnectedWidget):
         unappliedChangesDlg.destroy()
         return response != Gtk.ResponseType.OK
 
+    def __has_unsaved_edits(self):
+        return getattr(self.__page, "_unsaved_changes", False)
+
     def __pack_main_content(self, page: UIPage):
-        if hasattr(self.__page, "_unsaved_changes") and self.__page._unsaved_changes:
+        if self.__has_unsaved_edits():
             txt = (
                 UNSAVED_RULES_DIALOG_NAVIGATE_TEXT
                 if isinstance(self.__page, RulesAdminPage)
@@ -241,8 +244,16 @@ class MainWindow(UIConnectedWidget):
         dlgSessionRestorePrompt.destroy()
         return response
 
-    def __dirty_changesets(self):
-        return len(self.__changesets) > 0
+    def __has_pending_changes(self):
+        if not self.__changesets:
+            return False
+        if self.__system is None:
+            return True
+        try:
+            return bool(self.__system.deployment_plan())
+        except RuntimeError:
+            # Keep the draft protected and let Deploy report the planning error.
+            return True
 
     def on_start(self, *args):
         logging.info("MainWindow::on_start()")
@@ -292,11 +303,16 @@ class MainWindow(UIConnectedWidget):
         return self.__unapplied_changes()
 
     def on_next_system(self, system):
-        self.__changesets = system["changesets"].changesets
-        self.__system = system["system"].system
+        draft = system["system"].system
+        history = system["changesets"].changesets
+        # Keep the full history for session saves and rollback. Planning checks
+        # files on disk, so skip it on unrelated progress and toolbar updates.
+        if draft is not self.__system or history is not self.__changesets:
+            self.__system = draft
+            self.__changesets = history
+            self.__pending = self.__has_pending_changes()
         self.__checkpoint = system["system"].checkpoint
-        dirty = self.__dirty_changesets()
-        title = f"*{self.strTopLevelTitle}" if dirty else self.strTopLevelTitle
+        title = f"*{self.strTopLevelTitle}" if self.__pending else self.strTopLevelTitle
         self.windowTopLevel.set_title(title)
         self.__toolbar.refresh_buttons_sensitivity()
 

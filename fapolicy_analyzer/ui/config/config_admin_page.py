@@ -83,7 +83,6 @@ class ConfigAdminPage(UIConnectedWidget):
         self.__error_config: Optional[str] = None
         self.__saving: bool = False
         self._unsaved_changes = False
-        self._first_pass = True
 
     def __init_child_widgets(self):
         self._text_view: ConfigTextView = ConfigTextView()
@@ -204,8 +203,5 @@ class ConfigAdminPage(UIConnectedWidget):
     def on_text_view_config_changed(self, config: str):
         self.__modified_config_text = config
         self.__config_validated = False
-        # print(self._unsaved_changes, self._first_pass)
-        self._unsaved_changes = True if not self._first_pass else False
-        if self._first_pass:
-            self._first_pass = False
+        self._unsaved_changes = config != self.__config_text
         dispatch(modify_config_text(config))

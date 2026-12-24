@@ -84,7 +84,6 @@ class TrustFilterAdminPage(UIConnectedWidget):
         self.__error_config: Optional[str] = None
         self.__saving: bool = False
         self._unsaved_changes = False
-        self._first_pass = True
 
     def __init_child_widgets(self):
         self._text_view: TrustFilterTextView = TrustFilterTextView()
@@ -209,8 +208,5 @@ class TrustFilterAdminPage(UIConnectedWidget):
     def on_text_view_filter_changed(self, config: str):
         self.__modified_filter_text = config
         self.__filter_validated = False
-        # print(self._unsaved_changes, self._first_pass)
-        self._unsaved_changes = True if not self._first_pass else False
-        if self._first_pass:
-            self._first_pass = False
+        self._unsaved_changes = config != self.__filter_text
         dispatch(modify_trust_filter_text(config))

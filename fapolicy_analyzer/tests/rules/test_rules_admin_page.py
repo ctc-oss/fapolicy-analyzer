@@ -172,6 +172,18 @@ def test_handles_rules_exception(mock_dispatch, mock_system_feature):
     )
 
 
+def test_unsaved_changes_follow_editor_contents(widget, mock_system_feature):
+    loaded = MagicMock(error=None, loading=False, rules_text="original")
+    mock_system_feature.on_next({**initial_system, "rules_text": loaded})
+    assert not widget._unsaved_changes
+    widget._text_view._buffer.set_text("")
+    assert widget._unsaved_changes
+    widget._text_view._buffer.set_text("original")
+    assert not widget._unsaved_changes
+    widget._text_view.render_text("original")
+    assert not widget._unsaved_changes
+
+
 @pytest.mark.usefixtures("widget")
 def test_populates_text_editor(mock_system_feature, mocker):
     mock_text_renderer = MagicMock()
