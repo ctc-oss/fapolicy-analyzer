@@ -13,8 +13,10 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import sys
 import logging
+import os
+import stat
+import sys
 
 from fapolicy_analyzer import init_native_logging
 from fapolicy_analyzer.util.xdg_utils import (
@@ -22,7 +24,45 @@ from fapolicy_analyzer.util.xdg_utils import (
     app_state_dir_prefix,
 )
 
-gf_handler = logging.FileHandler(app_data_dir_prefix("fapolicy-analyzer.log"), mode="w")
+_RPM_LOG_DIR = "/var/log/fapolicy-analyzer"
+
+
+class _LogFileHandler(logging.FileHandler):
+    def __init__(self):
+        super().__init__(app_data_dir_prefix("fapolicy-analyzer.log"), mode="w")
+
+    def _open(self):
+        # Create privately and set permissions on the descriptor. Changing
+        # the process umask would also affect other threads.
+        directory, name = os.path.split(self.baseFilename)
+        parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        flags = os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            fd = os.open(name, flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+            created = True
+        except FileExistsError:
+            fd = os.open(name, flags, dir_fd=parent)
+            created = False
+        finally:
+            os.close(parent)
+
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+                raise OSError(f"Unsafe analyzer log file: {self.baseFilename}")
+            if directory == _RPM_LOG_DIR:
+                # Tighten legacy logs without widening a stricter local mode.
+                mode = 0o640 if created else info.st_mode & 0o640
+                if mode != stat.S_IMODE(info.st_mode):
+                    os.fchmod(fd, mode)
+            os.ftruncate(fd, 0)
+            return os.fdopen(fd, self.mode, encoding=self.encoding)
+        except BaseException:
+            os.close(fd)
+            raise
+
+
+gf_handler = _LogFileHandler()
 gs_handler = logging.StreamHandler()
 logging.basicConfig(level=logging.DEBUG, handlers=[gf_handler, gs_handler])
 gs_handler.setLevel(logging.WARNING)
