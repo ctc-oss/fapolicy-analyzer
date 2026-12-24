@@ -15,7 +15,9 @@
 
 import logging
 import os
+import stat
 import sys
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pytest
@@ -26,8 +28,69 @@ from fapolicy_analyzer.util.xdg_utils import app_state_dir_prefix
 import context  # noqa: F401
 
 # Importing the entry point opens the application log in write mode.
-with patch("fapolicy_analyzer.util.xdg_utils.app_data_dir_prefix", return_value=os.devnull):
-    from fapolicy_analyzer.ui.__main__ import main
+with TemporaryDirectory() as logdir, patch(
+    "fapolicy_analyzer.util.xdg_utils.app_log_dir", return_value=logdir,
+):
+    from fapolicy_analyzer.ui.__main__ import _LogFileHandler, main
+
+
+@pytest.fixture
+def package_log(tmp_path, monkeypatch):
+    directory = tmp_path / "fapolicy-analyzer"
+    monkeypatch.setattr("fapolicy_analyzer.ui.__main__._RPM_LOG_DIR", str(directory))
+    monkeypatch.setattr("fapolicy_analyzer.util.xdg_utils.app_log_dir", lambda: str(directory))
+    return directory / "fapolicy-analyzer.log"
+
+
+@pytest.mark.parametrize("mask", [0o022, 0o027, 0o077])
+def test_new_package_log_mode(package_log, mask):
+    previous = os.umask(mask)
+    try:
+        handler = _LogFileHandler()
+        handler.handle(logging.makeLogRecord({"msg": "first launch"}))
+        handler.close()
+    finally:
+        current = os.umask(previous)
+    assert current == mask
+    assert stat.S_IMODE(package_log.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(package_log.stat().st_mode) == 0o640
+    assert package_log.read_text() == "first launch\n"
+
+
+@pytest.mark.parametrize("old_mode, expected", [(0o600, 0o600), (0o640, 0o640), (0o644, 0o640)])
+def test_existing_package_log_mode(package_log, old_mode, expected):
+    package_log.parent.mkdir(mode=0o700)
+    package_log.write_text("old log")
+    package_log.chmod(old_mode)
+    _LogFileHandler().close()
+    assert stat.S_IMODE(package_log.stat().st_mode) == expected
+    assert package_log.read_text() == ""
+
+
+@pytest.mark.parametrize("link", [os.symlink, os.link])
+def test_refuse_linked_log(tmp_path, package_log, link):
+    target = tmp_path / "unrelated"
+    target.write_text("unchanged")
+    target.chmod(0o644)
+    package_log.parent.mkdir(mode=0o700)
+    link(target, package_log)
+    with pytest.raises(OSError):
+        _LogFileHandler()
+    assert target.read_text() == "unchanged"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+def test_refuse_linked_log_directory(tmp_path, package_log):
+    package_log.parent.symlink_to(tmp_path)
+    with pytest.raises(OSError):
+        _LogFileHandler()
+    assert not package_log.exists()
+
+
+def test_new_xdg_log_is_private(tmp_path, feature_xdg):
+    _LogFileHandler().close()
+    path = tmp_path / ".local/state/fapolicy-analyzer/fapolicy-analyzer.log"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 @pytest.fixture
