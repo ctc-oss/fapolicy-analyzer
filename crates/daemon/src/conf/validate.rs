@@ -6,6 +6,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
+use super::config::{ConfigToken, DatabaseSize};
 use super::{Line, DB};
 use crate::fapolicyd::Version;
 use std::collections::HashSet;
@@ -27,6 +28,32 @@ impl Default for ValidationTarget<'_> {
             rpm: None,
             filesystem_mark: None,
         }
+    }
+}
+
+impl ValidationTarget<'_> {
+    /// An unknown target can inspect a new setting, but its support must be
+    /// established before deployment.
+    fn requires(
+        &self,
+        setting: &str,
+        minimum: (u8, u8, u8),
+        emit: &mut impl FnMut(Severity, String),
+    ) {
+        let severity = match *self.version {
+            Version::Unknown => Severity::DraftOnly,
+            Version::Release {
+                major,
+                minor,
+                patch,
+            } if (major, minor, patch) >= minimum => return,
+            Version::Release { .. } => Severity::Error,
+        };
+        let (major, minor, patch) = minimum;
+        emit(
+            severity,
+            format!("{setting} requires fapolicyd {major}.{minor}.{patch} or later"),
+        );
     }
 }
 
@@ -164,7 +191,13 @@ impl DB {
             match line {
                 Line::Malformed(s) => emit(Error, format!("Malformed: {s}")),
                 Line::Duplicate(s) => emit(Error, format!("Duplicated: {s}")),
+                Line::Invalid { k, .. } if k == "db_max_size" => {
+                    emit(Error, super::error::Error::ExpectedDatabaseSize.to_string())
+                }
                 Line::Invalid { k, v } => emit(Error, format!("Invalid: {k}={v}")),
+                Line::Valid(ConfigToken::DbMaxSize(DatabaseSize::Auto)) => {
+                    target.requires("db_max_size = auto", (1, 4, 2), &mut emit);
+                }
                 Line::Valid(_) => {
                     if let Ok(n) = value.parse::<u32>() {
                         match key {
