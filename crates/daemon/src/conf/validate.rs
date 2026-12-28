@@ -7,6 +7,7 @@
  */
 
 use super::config::{ConfigToken, DatabaseSize, IntegritySource, TrustBackend};
+use super::parse::{syslog_fields, MAX_SYSLOG_FIELDS};
 use super::{Line, DB};
 use crate::fapolicyd::Version;
 use std::collections::HashSet;
@@ -63,6 +64,42 @@ impl ValidationTarget<'_> {
             severity,
             format!("{setting} requires fapolicyd {major}.{minor}.{patch} or later"),
         );
+    }
+
+    fn syslog_format(
+        &self,
+        value: &str,
+        emit: &mut impl FnMut(Severity, String),
+    ) -> Result<(), String> {
+        for (index, field) in syslog_fields(value)?.enumerate() {
+            if index == MAX_SYSLOG_FIELDS {
+                emit(
+                    Severity::Warning,
+                    format!("The daemon ignores syslog_format fields after the first {MAX_SYSLOG_FIELDS}"),
+                );
+                break;
+            }
+            match field {
+                "filehash" => self.requires("syslog_format field 'filehash'", (1, 4, 2), emit),
+                "mode" => {
+                    let severity = match self.version {
+                        Version::Unknown => Severity::DraftOnly,
+                        Version::Release {
+                            major: 1,
+                            minor: 0..=4,
+                            ..
+                        } => continue,
+                        Version::Release { .. } => Severity::Error,
+                    };
+                    emit(
+                        severity,
+                        "The syslog_format field 'mode' was removed in fapolicyd 1.5".into(),
+                    );
+                }
+                _ => (),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -202,6 +239,12 @@ impl DB {
                 // On unsupported builds the daemon skips even numeric parsing.
                 if supported == Some(false) {
                     emit(Warning, format!("{key} is ignored by this build"));
+                    continue;
+                }
+            }
+            if key == "syslog_format" {
+                if let Err(message) = target.syslog_format(value, &mut emit) {
+                    emit(Error, message);
                     continue;
                 }
             }

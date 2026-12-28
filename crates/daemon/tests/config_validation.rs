@@ -530,3 +530,94 @@ fn unavailable_features_block_publication_but_preserve_the_draft() {
         assert!(parse("trust = file\n").publication_error(target).is_none());
     }
 }
+
+#[test]
+fn syslog_format_preserves_accepted_layouts_and_checks_each_side() {
+    for fields in [
+        "rule,dec,perm,auid,pid,exe,:,path,ftype,trust",
+        "auid,uid,sessionid,pid,ppid,trust,gid,comm,exe,:,trust,dir,device,sha256hash",
+        "perm,dec,:,rule,path",
+        "uid,,,:,path,",
+        "uid,:,:,path",
+        ":",
+    ] {
+        let text = format!("syslog_format = {fields}\n");
+        let db = parse(&text);
+        assert_eq!(db.text(), text);
+        assert!(db.diagnostics(Default::default()).is_empty(), "{fields}");
+        assert_eq!(
+            *Config::from(&db).syslog_format.get().unwrap(),
+            fields
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        );
+    }
+    for (fields, reason) in [
+        ("rule,dec,uid", "':'"),
+        ("uid:path", "subject"),
+        ("path,:,path", "subject"),
+        ("pattern,:,path", "subject"),
+        ("all,:,path", "subject"),
+        ("dir,:,dir", "subject"),
+        ("ftype,:,ftype", "subject"),
+        ("uid,:,exe", "object"),
+        ("uid,:,all", "object"),
+        ("uid,:,nonsense", "nonsense"),
+    ] {
+        let text = format!("# log\nsyslog_format = {fields}\n");
+        let db = parse(&text);
+        let error = db.publication_error(Default::default()).unwrap();
+        assert_eq!(error.line, 2);
+        assert_eq!(error.severity, Severity::Error);
+        assert!(error.message.contains(reason), "{}", error.message);
+        assert!(Config::from(&db).syslog_format.get().is_none());
+        assert_eq!(db.text(), text);
+    }
+}
+
+#[test]
+fn syslog_format_uses_the_target_object_fields() {
+    use fapolicy_daemon::version::parse_version;
+    let current = parse("syslog_format = uid,:,filehash\n");
+    let mode = parse("syslog_format = uid,:,mode\n");
+    let alias = parse("syslog_format = uid,:,sha256hash\n");
+    for db in [&current, &mode] {
+        assert!(db.is_valid());
+        assert_eq!(
+            db.publication_error(Default::default()).unwrap().severity,
+            Severity::DraftOnly
+        );
+    }
+    for (release, filehash_ok, mode_ok) in [
+        ("1.4.1", false, true),
+        ("1.4.2", true, true),
+        ("1.4.5", true, true),
+        ("1.5", true, false),
+        ("2.0.3", true, false),
+    ] {
+        let target = ValidationTarget {
+            version: &parse_version(release).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(current.first_error(target).is_none(), filehash_ok);
+        assert_eq!(mode.first_error(target).is_none(), mode_ok);
+        assert!(alias.publication_error(target).is_none());
+    }
+}
+
+#[test]
+fn syslog_format_warns_about_ignored_fields_without_validating_them() {
+    let prefix = format!("syslog_format = {}:,", "uid,".repeat(19));
+    assert!(!parse(&format!("{prefix}bad\n")).is_valid());
+    let exact = parse(&format!("{prefix}path\n"));
+    assert!(exact.diagnostics(Default::default()).is_empty());
+    let text = format!("{prefix}path,bad,mode,filehash\n");
+    let db = parse(&text);
+    assert!(db.publication_error(Default::default()).is_none());
+    let diagnostics = db.diagnostics(Default::default());
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].severity, Severity::Warning);
+    assert!(diagnostics[0].message.contains("21"));
+    assert_eq!(db.text(), text);
+}

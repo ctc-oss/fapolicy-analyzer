@@ -132,3 +132,21 @@ def test_offline_configuration_names_and_group_order():
         assert not changes.is_valid()
         assert changes.text() == bad
         assert expected in conf_text_error_check(bad, capabilities=target)
+
+
+def test_syslog_format_uses_the_selected_policy_parser():
+    changes = ConfigChangeset()
+    text = "# log\nsyslog_format = uid,:,mode\n"
+    changes.parse(text)
+    changes.set_capabilities(fapolicyd_capabilities(offline=True, version="1.4"))
+    assert changes.is_valid()
+    target = fapolicyd_capabilities(offline=True, version="2.0.3")
+    changes.set_capabilities(target)
+    assert not changes.is_valid()
+    assert changes.text() == text
+    (error,) = changes.config_info()
+    assert error.category == "e" and "Line 2" in error.message
+    assert "mode" in error.message
+    assert conf_text_error_check(text, capabilities=target) == error.message
+    changes.parse("syslog_format = rule,uid,:,filehash\n")
+    assert changes.is_valid()
