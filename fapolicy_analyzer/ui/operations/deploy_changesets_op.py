@@ -162,9 +162,11 @@ class DeployChangesetsOp(UIOperation):
         try:
             plan = system.deployment_plan()
         except RuntimeError as error:
+            # The translated notification already identifies the failed operation.
+            detail = str(error).removeprefix("Deployment failed: ")
             dispatch(
                 add_notification(
-                    DEPLOY_SYSTEM_ERROR_MSG.format(error=error),
+                    DEPLOY_SYSTEM_ERROR_MSG.format(error=detail),
                     NotificationType.ERROR,
                 )
             )

@@ -126,12 +126,21 @@ impl Resource {
         use fapolicy_trust::filter::Line as Filter;
         let valid = match self {
             Self::Configuration => {
-                state.daemon_config.is_valid()
-                    && has_assignment_spacing(state.daemon_config.text())
-                    && state
-                        .daemon_config
-                        .iter()
-                        .any(|line| matches!(line, Conf::Valid(_)))
+                let target = fapolicy_daemon::conf::ValidationTarget {
+                    version: &state.daemon_version,
+                    ..Default::default()
+                };
+                if let Some(error) = state.daemon_config.publication_error(target) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("Invalid configuration. {error}"),
+                    )
+                    .into());
+                }
+                state
+                    .daemon_config
+                    .iter()
+                    .any(|line| matches!(line, Conf::Valid(_)))
             }
             Self::Filter => {
                 state.trust_filter_config.is_valid()
@@ -211,23 +220,6 @@ impl Resource {
             .map_err(Error::WriteAncillaryFail),
         }
     }
-}
-
-// The editor accepts compact assignments, but the daemon splits on literal spaces.
-// The lossless writer no longer inserts those separators for us.
-fn has_assignment_spacing(text: &str) -> bool {
-    text.split_terminator('\n').all(|raw| {
-        let line = raw.trim_start_matches(' ');
-        if line.is_empty() || line.starts_with('#') {
-            return true;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            return false;
-        };
-        line.split(' ')
-            .filter(|s| !s.is_empty())
-            .eq([key.trim(), "=", value.trim()])
-    })
 }
 
 fn valid_record(record: &fapolicy_trust::Trust) -> bool {

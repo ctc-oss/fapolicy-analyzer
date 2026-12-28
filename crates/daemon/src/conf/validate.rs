@@ -1,0 +1,198 @@
+/*
+ * Copyright Concurrent Technologies Corporation 2026
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+use super::{Line, DB};
+use crate::fapolicyd::Version;
+use std::collections::HashSet;
+use std::fmt;
+
+/// Build options are independent of the release. Leave them unknown unless
+/// the selected target supplies evidence of support.
+#[derive(Clone, Copy)]
+pub struct ValidationTarget<'a> {
+    pub version: &'a Version,
+    pub rpm: Option<bool>,
+    pub filesystem_mark: Option<bool>,
+}
+
+impl Default for ValidationTarget<'_> {
+    fn default() -> Self {
+        Self {
+            version: &Version::Unknown,
+            rpm: None,
+            filesystem_mark: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+    /// Editable syntax which must be corrected before publication.
+    DraftOnly,
+}
+
+#[derive(Debug)]
+pub struct Diagnostic {
+    pub line: usize,
+    pub severity: Severity,
+    pub message: String,
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Line {}: {}", self.line, self.message)
+    }
+}
+
+impl DB {
+    pub fn first_error(&self, target: ValidationTarget<'_>) -> Option<Diagnostic> {
+        self.diagnostics(target)
+            .into_iter()
+            .find(|item| item.severity == Severity::Error)
+    }
+
+    pub fn publication_error(&self, target: ValidationTarget<'_>) -> Option<Diagnostic> {
+        self.diagnostics(target)
+            .into_iter()
+            .find(|item| item.severity != Severity::Warning)
+    }
+
+    pub fn diagnostics(&self, target: ValidationTarget<'_>) -> Vec<Diagnostic> {
+        use Severity::*;
+        // get_line uses fgets with space reserved for both newline and NUL.
+        let legacy = matches!(
+            target.version,
+            Version::Release {
+                major: 1,
+                minor: 0..=4,
+                ..
+            }
+        );
+        let max = if legacy { 158 } else { 8190 };
+        let mut seen = HashSet::new();
+        let mut result = Vec::new();
+        let mut raw_lines = self.text().split_inclusive('\n');
+        for (index, line) in self.iter().enumerate() {
+            let mut emit = |severity, message: String| {
+                result.push(Diagnostic {
+                    line: index + 1,
+                    severity,
+                    message,
+                });
+            };
+            let raw = raw_lines.next().unwrap_or_default();
+            let text = raw.strip_suffix('\n').unwrap_or(raw);
+            if text.contains('\0') {
+                emit(
+                    Error,
+                    "Embedded NUL truncates the configuration line".into(),
+                );
+            } else if text.len() > max {
+                emit(Error, format!("Daemon skips lines longer than {max} bytes"));
+            } else if text.len() > 158 && matches!(target.version, Version::Unknown) {
+                emit(
+                    DraftOnly,
+                    "Lines longer than 158 bytes require fapolicyd 1.5 or later".into(),
+                );
+            } else if !raw.ends_with('\n')
+                && matches!(
+                    target.version,
+                    Version::Release {
+                        major: 1,
+                        minor: 0..=3,
+                        ..
+                    }
+                )
+            {
+                emit(
+                    Error,
+                    "Daemon skips the final line without a newline".into(),
+                );
+            }
+            if matches!(line, Line::BlankLine | Line::Comment(_)) {
+                if text
+                    .trim_start_matches(' ')
+                    .starts_with(char::is_whitespace)
+                {
+                    emit(
+                        Error,
+                        "Only spaces may precede a comment or blank line".into(),
+                    );
+                }
+                continue;
+            }
+            let (key, value) = text
+                .split_once('=')
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .unwrap_or_default();
+            if !key.is_empty() && !seen.insert(key) {
+                emit(Error, format!("Duplicated: {key}"));
+            }
+            let supported = match key {
+                "rpm_sha256_only" => target.rpm,
+                "allow_filesystem_mark" => target.filesystem_mark,
+                _ => Some(true),
+            };
+            if matches!(line, Line::Valid(_)) || supported == Some(false) {
+                if !raw.ends_with('\n') && matches!(target.version, Version::Unknown) {
+                    emit(
+                        DraftOnly,
+                        "Add a final newline for compatibility with fapolicyd before 1.4".into(),
+                    );
+                }
+                // nv_split uses literal spaces, not arbitrary whitespace.
+                let words = text.split(' ').filter(|s| !s.is_empty());
+                if !words.eq([key, "=", value]) {
+                    emit(
+                        DraftOnly,
+                        "Use spaces around '=' and a single value before deployment".into(),
+                    );
+                }
+                // On unsupported builds the daemon skips even numeric parsing.
+                if supported == Some(false) {
+                    emit(Warning, format!("{key} is ignored by this build"));
+                    continue;
+                }
+            }
+            match line {
+                Line::Malformed(s) => emit(Error, format!("Malformed: {s}")),
+                Line::Duplicate(s) => emit(Error, format!("Duplicated: {s}")),
+                Line::Invalid { k, v } => emit(Error, format!("Invalid: {k}={v}")),
+                Line::Valid(_) => {
+                    if let Ok(n) = value.parse::<u32>() {
+                        match key {
+                            "q_size" if n > 10480 => emit(Warning, "q_size exceeds 10480".into()),
+                            "subj_cache_size" if n > 16384 => {
+                                emit(Warning, "subj_cache_size exceeds 16384".into())
+                            }
+                            "obj_cache_size" if n > 32768 => {
+                                emit(Warning, "obj_cache_size exceeds 32768".into())
+                            }
+                            "permissive" if n > 1 => {
+                                emit(Warning, format!("{key}={n} is reset to 1"))
+                            }
+                            "rpm_sha256_only" | "allow_filesystem_mark" if n > 1 => {
+                                let condition = if supported.is_none() {
+                                    " when supported"
+                                } else {
+                                    ""
+                                };
+                                emit(Warning, format!("{key}={n} is reset to 0{condition}"));
+                            }
+                            _ => (),
+                        }
+                    }
+                }
+                _ => (),
+            }
+        }
+        result
+    }
+}

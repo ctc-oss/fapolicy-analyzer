@@ -277,14 +277,19 @@ def test_on_neg_revert_deployment(mock_dispatch, mocker):
 
 
 @pytest.mark.parametrize(
-    "error,notification",
+    "error,notification,detail",
     [
-        (None, NotificationType.INFO),
-        (RuntimeError("Invalid configuration"), NotificationType.ERROR),
+        (None, NotificationType.INFO, None),
+        (RuntimeError("Invalid configuration"), NotificationType.ERROR, "Invalid configuration"),
+        (
+            RuntimeError("Deployment failed: Invalid configuration. Line 2: Duplicated: permissive"),
+            NotificationType.ERROR,
+            "Invalid configuration. Line 2: Duplicated: permissive",
+        ),
     ],
 )
 def test_empty_or_invalid_plan_stops_before_confirmation(
-    operation, mock_dispatch, mocker, error, notification
+    operation, mock_dispatch, mocker, error, notification, detail
 ):
     system = MagicMock()
     system.deployment_plan.side_effect = error
@@ -298,7 +303,9 @@ def test_empty_or_invalid_plan_stops_before_confirmation(
         InstanceOf(Action) & Attrs(type=ADD_NOTIFICATION, payload=Attrs(type=notification))
     )
     if error:
-        assert str(error) in mock_dispatch.call_args.args[0].payload.text
+        assert mock_dispatch.call_args.args[0].payload.text == DEPLOY_SYSTEM_ERROR_MSG.format(
+            error=detail
+        )
     dialog.assert_not_called()
     snapshot.assert_not_called()
     system.deploy.assert_not_called()

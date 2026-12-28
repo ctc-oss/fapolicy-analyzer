@@ -202,7 +202,7 @@ impl PySystem {
 
     fn config_info(&self) -> Vec<PyConfigInfo> {
         log::debug!("config_info");
-        daemon::conf_info(&self.rs.daemon_config)
+        daemon::conf_info(&self.rs.daemon_config, &self.rs.daemon_version)
     }
 
     fn trust_filter_info(&self) -> Vec<PyFilterInfo> {
