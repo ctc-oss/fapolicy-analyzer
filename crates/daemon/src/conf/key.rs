@@ -9,6 +9,7 @@
 use std::fmt::{Display, Formatter};
 
 #[derive(Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Key {
     Permissive,
     NiceVal,
@@ -26,6 +27,7 @@ pub enum Key {
     SyslogFormat,
     RpmSha256Only,
     AllowFsMark,
+    ReportInterval,
 }
 
 impl Display for Key {
@@ -48,6 +50,7 @@ impl Display for Key {
             SyslogFormat => f.write_str("syslog_format"),
             RpmSha256Only => f.write_str("rpm_sha256_only"),
             AllowFsMark => f.write_str("allow_filesystem_mark"),
+            ReportInterval => f.write_str("report_interval"),
         }
     }
 }

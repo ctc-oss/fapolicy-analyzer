@@ -10,6 +10,7 @@ use nom::error::{ErrorKind, ParseError};
 use thiserror::Error;
 
 #[derive(Error, Clone, Debug)]
+#[non_exhaustive]
 pub enum Error {
     #[error("General config error")]
     General,
@@ -29,7 +30,7 @@ pub enum Error {
     #[error("Expected 0 or 1")]
     ExpectedBool,
 
-    #[error("Expected positive number")]
+    #[error("Expected unsigned decimal number")]
     ExpectedNumber,
 
     #[error("Expected db_max_size to be auto or an unsigned size in MiB")]

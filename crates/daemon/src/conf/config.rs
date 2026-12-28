@@ -67,14 +67,16 @@ impl Display for DatabaseSize {
 }
 
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct Config {
     pub permissive: Entry<bool>,
     pub nice_val: Entry<usize>,
     pub q_size: Entry<usize>,
     pub uid: Entry<String>,
     pub gid: Entry<String>,
-    pub do_stat_report: Entry<bool>,
-    pub detailed_report: Entry<bool>,
+    /// Configured shutdown report value, before the daemon resets values above 2.
+    pub do_stat_report: Entry<usize>,
+    pub detailed_report: Entry<usize>,
     pub db_max_size: Entry<DatabaseSize>,
     pub subj_cache_size: Entry<usize>,
     pub obj_cache_size: Entry<usize>,
@@ -84,6 +86,8 @@ pub struct Config {
     pub syslog_format: Entry<Vec<String>>,
     pub rpm_sha256_only: Entry<bool>,
     pub allow_filesystem_mark: Entry<bool>,
+    /// Seconds between periodic reports. Zero disables the timer.
+    pub report_interval: Entry<usize>,
 }
 
 impl From<&DB> for Config {
@@ -129,6 +133,11 @@ impl Config {
                 Auto
             }),
             subj_cache_size: Valid(if release < (1, 3, 6) { 1549 } else { 4099 }),
+            report_interval: if release >= (1, 3, 3) {
+                Valid(0)
+            } else {
+                Entry::Missing
+            },
             ..Self::default()
         })
     }
@@ -152,6 +161,7 @@ impl Config {
             syslog_format: Missing,
             rpm_sha256_only: Missing,
             allow_filesystem_mark: Missing,
+            report_interval: Missing,
         }
     }
 
@@ -175,6 +185,7 @@ impl Config {
             SyslogFormat(v) => self.syslog_format = Valid(v),
             RpmSha256Only(v) => self.rpm_sha256_only = Valid(v),
             AllowFsMark(v) => self.allow_filesystem_mark = Valid(v),
+            ReportInterval(v) => self.report_interval = Valid(v),
         }
     }
 
@@ -197,6 +208,7 @@ impl Config {
             "syslog_format" => self.syslog_format = Invalid(v.to_string()),
             "rpm_sha256_only" => self.rpm_sha256_only = Invalid(v.to_string()),
             "allow_filesystem_mark" => self.allow_filesystem_mark = Invalid(v.to_string()),
+            "report_interval" => self.report_interval = Invalid(v.to_string()),
             _unsupported => {}
         }
     }
@@ -220,14 +232,15 @@ impl<T> Entry<T> {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum ConfigToken {
     Permissive(bool),
     NiceVal(usize),
     QSize(usize),
     UID(String),
     GID(String),
-    DoStatReport(bool),
-    DetailedReport(bool),
+    DoStatReport(usize),
+    DetailedReport(usize),
     DbMaxSize(DatabaseSize),
     SubjCacheSize(usize),
     ObjCacheSize(usize),
@@ -237,6 +250,7 @@ pub enum ConfigToken {
     SyslogFormat(Vec<String>),
     RpmSha256Only(bool),
     AllowFsMark(bool),
+    ReportInterval(usize),
 }
 
 impl Default for Config {
@@ -248,8 +262,8 @@ impl Default for Config {
             q_size: Valid(800),
             uid: Valid("fapolicyd".to_string()),
             gid: Valid("fapolicyd".to_string()),
-            do_stat_report: Valid(true),
-            detailed_report: Valid(true),
+            do_stat_report: Valid(1),
+            detailed_report: Valid(1),
             db_max_size: Valid(DatabaseSize::FixedMiB(50)),
             subj_cache_size: Valid(1549),
             obj_cache_size: Valid(8191),
@@ -269,6 +283,7 @@ impl Default for Config {
             ),
             rpm_sha256_only: Valid(false),
             allow_filesystem_mark: Valid(false),
+            report_interval: Entry::Missing,
         }
     }
 }
@@ -290,8 +305,8 @@ impl Display for ConfigToken {
             QSize(v) => f.write_fmt(format_args!("{} = {}", Key::QSize, v)),
             UID(v) => f.write_fmt(format_args!("{} = {}", Key::UID, v)),
             GID(v) => f.write_fmt(format_args!("{} = {}", Key::GID, v)),
-            DoStatReport(v) => f.write_fmt(format_args!("{} = {}", Key::DoStatReport, bstr(v))),
-            DetailedReport(v) => f.write_fmt(format_args!("{} = {}", Key::DetailedReport, bstr(v))),
+            DoStatReport(v) => f.write_fmt(format_args!("{} = {}", Key::DoStatReport, v)),
+            DetailedReport(v) => f.write_fmt(format_args!("{} = {}", Key::DetailedReport, v)),
             DbMaxSize(v) => f.write_fmt(format_args!("{} = {}", Key::DbMaxSize, v)),
             SubjCacheSize(v) => f.write_fmt(format_args!("{} = {}", Key::SubjCacheSize, v)),
             ObjCacheSize(v) => f.write_fmt(format_args!("{} = {}", Key::ObjCacheSize, v)),
@@ -308,6 +323,7 @@ impl Display for ConfigToken {
             SyslogFormat(v) => f.write_fmt(format_args!("{} = {}", Key::SyslogFormat, v.join(","))),
             RpmSha256Only(v) => f.write_fmt(format_args!("{} = {}", Key::RpmSha256Only, bstr(v))),
             AllowFsMark(v) => f.write_fmt(format_args!("{} = {}", Key::AllowFsMark, bstr(v))),
+            ReportInterval(v) => f.write_fmt(format_args!("{} = {}", Key::ReportInterval, v)),
         }
     }
 }
@@ -344,15 +360,18 @@ mod tests {
     }
 
     #[test]
-    fn do_stat_report_format() {
-        assert_eq!(DoStatReport(false).to_string(), "do_stat_report = 0");
-        assert_eq!(DoStatReport(true).to_string(), "do_stat_report = 1");
-    }
-
-    #[test]
-    fn detailed_report_format() {
-        assert_eq!(DetailedReport(false).to_string(), "detailed_report = 0");
-        assert_eq!(DetailedReport(true).to_string(), "detailed_report = 1");
+    fn report_settings_format() {
+        for n in [0, 1, 2, 60] {
+            assert_eq!(DoStatReport(n).to_string(), format!("do_stat_report = {n}"));
+            assert_eq!(
+                DetailedReport(n).to_string(),
+                format!("detailed_report = {n}")
+            );
+            assert_eq!(
+                ReportInterval(n).to_string(),
+                format!("report_interval = {n}")
+            );
+        }
     }
 
     #[test]
