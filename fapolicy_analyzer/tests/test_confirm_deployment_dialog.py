@@ -23,6 +23,7 @@ from fapolicy_analyzer.ui.changeset_wrapper import (
     TrustFilterChangeset,
 )
 from fapolicy_analyzer.ui.confirm_deployment_dialog import ConfirmDeploymentDialog
+from fapolicy_analyzer.ui.config.config_difference_dialog import ConfigDifferenceDialog
 from fapolicy_analyzer.ui.strings import (
     CHANGESET_ACTION_ADD_TRUST,
     CHANGESET_ACTION_DEL_TRUST,
@@ -129,3 +130,20 @@ def test_preview_uses_planned_resources_only(mocker):
     assert not widget.get_object("expandConfigButton").get_visible()
     config.assert_not_called()
     rules.assert_not_called()
+
+
+def test_config_diff_shows_repeated_lines_and_missing_newline(mocker):
+    previous = MagicMock()
+    current = MagicMock()
+    previous.config_text.return_value = "# a-b\n\n\nuid = root\n"
+    current.config_text.return_value = "# a-b\n# a-b\n\nuid = root"
+    mocker.patch(
+        "fapolicy_analyzer.ui.config.config_difference_dialog.config_difference",
+        return_value=" # a-b\n+# a-b\n \n-\n-uid = root\n+uid = root\n\\ No newline at end of file\n",
+    )
+    dialog = ConfigDifferenceDialog(current, previous)
+    assert sorted(row[0] for row in dialog.prev_list.treeView.get_model()) == ["-", "-uid = root"]
+    assert sorted(row[0] for row in dialog.new_list.treeView.get_model()) == [
+        "+# a-b",
+        "+uid = root\n\\ No newline at end of file",
+    ]

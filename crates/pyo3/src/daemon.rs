@@ -142,10 +142,7 @@ fn is_fapolicyd_active() -> PyResult<bool> {
 }
 
 pub(crate) fn conf_to_text(db: &conf::DB) -> String {
-    db.iter()
-        .fold(String::new(), |acc, line| format!("{acc}\n{line}"))
-        .trim_start()
-        .to_owned()
+    db.text().to_owned()
 }
 
 #[pyclass(module = "daemon", name = "ConfigInfo", skip_from_py_object)]
@@ -214,7 +211,7 @@ impl PyChangeset {
     }
 
     fn parse(&mut self, text: &str) -> PyResult<()> {
-        match self.rs.set(text.trim()) {
+        match self.rs.set(text) {
             Ok(_) => Ok(()),
             Err(e) => Err(exceptions::PyRuntimeError::new_err(format!("{e:?}"))),
         }

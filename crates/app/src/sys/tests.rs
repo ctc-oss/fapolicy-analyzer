@@ -25,7 +25,7 @@ fn fixture() -> (TempDir, State) {
     fs::create_dir(file("trust.d")).unwrap();
     fs::create_dir(file("lmdb")).unwrap();
     fs::write(file("lmdb/data.mdb"), "untouched").unwrap();
-    fs::write(file("config"), "permissive=0\n").unwrap();
+    fs::write(file("config"), "permissive = 0\n").unwrap();
     fs::write(file("filter"), "+ /\n").unwrap();
     fs::write(file("rules.d/base.rules"), "allow perm=any all : all\n").unwrap();
     let mut config = All::default();
@@ -59,7 +59,7 @@ fn config(state: &State, text: &str) -> State {
 
 fn edit(state: &State, key: Resource) -> State {
     match key {
-        Resource::Configuration => config(state, "permissive=1"),
+        Resource::Configuration => config(state, "permissive = 1\n"),
         Resource::Filter => {
             let mut edit = FilterChanges::default();
             edit.set("- /opt").unwrap();
@@ -155,7 +155,7 @@ fn single_edits_only_dispatch_the_selected_writer_and_restore_clean_checkpoints(
         }
         assert_eq!(
             fs::read_to_string(&cfg.config_file_path).unwrap(),
-            "permissive=0\n"
+            "permissive = 0\n"
         );
         assert_eq!(
             fs::read_to_string(&cfg.trust_filter_conf_path).unwrap(),
@@ -185,22 +185,53 @@ fn no_op_and_reverted_edits_skip_service_and_unrelated_resources() {
     let (dir, base) = fixture();
     no_writes(&base).unwrap();
     let changed = edit(&base, Resource::Configuration);
-    let reverted = config(&changed, "permissive=0\n");
+    let reverted = config(&changed, "permissive = 0\n");
     no_writes(&reverted).unwrap();
     let both = edit(&changed, Resource::Filter);
-    let only_filter = config(&both, "permissive=0");
+    let only_filter = config(&both, "permissive = 0\n");
     assert_eq!(deployment_plan(&only_filter).unwrap(), ["filter"]);
     assert!(!dir.path().join("private").exists());
     deploy_app_state(&only_filter).unwrap();
     assert_eq!(
         fs::read_to_string(dir.path().join("config")).unwrap(),
-        "permissive=0\n"
+        "permissive = 0\n"
     );
     rollback(&base).unwrap();
     assert_eq!(
         fs::read_to_string(dir.path().join("filter")).unwrap(),
         "+ /\n"
     );
+}
+
+#[test]
+fn deployment_requires_spaces_between_assignment_tokens() {
+    let (_dir, state) = fixture();
+    for text in [
+        "permissive=1",
+        "permissive =1",
+        "permissive= 1",
+        "permissive\t=\t1",
+    ] {
+        let draft = config(&state, text);
+        assert_eq!(draft.daemon_config.text(), text);
+        assert!(no_writes(&draft).is_err());
+    }
+    let draft = config(&state, "  permissive   =  1  \n");
+    assert_eq!(deployment_plan(&draft).unwrap(), ["configuration"]);
+}
+
+#[test]
+fn configuration_plan_preserves_exact_formatting_and_line_endings() {
+    let (dir, base) = fixture();
+    let path = dir.path().join("config");
+    for text in ["permissive = 0", "\n# comment  \npermissive   = 0\n\n"] {
+        let draft = config(&base, text);
+        assert_eq!(deployment_plan(&draft).unwrap(), ["configuration"]);
+        deploy_app_state(&draft).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        rollback(&base).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "permissive = 0\n");
+    }
 }
 
 #[test]
@@ -223,7 +254,7 @@ fn changed_content_links_and_added_packages_conflict_before_service() {
     let cfg = dir.path().join("config");
     let candidate = edit(&state, Resource::Configuration);
     deployment_plan(&candidate).unwrap();
-    fs::write(&cfg, "permissive=1\n").unwrap();
+    fs::write(&cfg, "permissive = 1\n").unwrap();
     assert!(is_stale(&candidate));
     assert!(no_writes(&candidate).is_err());
     fs::remove_file(&cfg).unwrap();
@@ -253,7 +284,7 @@ fn backup_failure_prevents_writes_and_stop() {
     .is_err());
     assert_eq!(
         fs::read_to_string(dir.path().join("config")).unwrap(),
-        "permissive=0\n"
+        "permissive = 0\n"
     );
 }
 
@@ -285,7 +316,7 @@ fn conflict_after_stop_retains_private_recovery_evidence_and_resumes_service() {
     assert_eq!(recovery.metadata().unwrap().mode() & 0o777, 0o700);
     assert_eq!(
         fs::read_to_string(recovery.join("0")).unwrap(),
-        "permissive=0\n"
+        "permissive = 0\n"
     );
     assert_eq!(recovery.join("0").metadata().unwrap().mode() & 0o777, 0o600);
     let manifest = fs::read_to_string(recovery.join("manifest")).unwrap();
@@ -328,7 +359,7 @@ fn sibling_drafts_cannot_revert_a_published_edit() {
     let accepted = edit(&base, Resource::Configuration);
     deploy_app_state(&accepted).unwrap();
     let pending = edit(&accepted, Resource::Filter);
-    let newer = config(&accepted, "permissive=0");
+    let newer = config(&accepted, "permissive = 0\n");
     deploy_app_state(&newer).unwrap();
     assert!(is_stale(&pending));
     assert!(no_writes(&pending).is_err());
@@ -349,7 +380,7 @@ fn only_the_previous_checkpoint_can_undo_the_latest_deployment() {
     let (dir, initial) = fixture();
     let first = edit(&initial, Resource::Configuration);
     deploy_app_state(&first).unwrap();
-    let sibling = config(&first, "permissive=0");
+    let sibling = config(&first, "permissive = 0\n");
     let second = edit(&first, Resource::Filter);
     deploy_app_state(&second).unwrap();
     // Both an older revision and an unrelated draft agree on the filter.
@@ -458,11 +489,11 @@ fn partial_publications_leave_the_manifest_and_original_bytes_available() {
     let Err(Error::Recovery(_, recovery)) = result else {
         panic!("expected recovery location")
     };
-    assert_ne!(fs::read_to_string(cfg).unwrap(), "permissive=0\n");
+    assert_ne!(fs::read_to_string(cfg).unwrap(), "permissive = 0\n");
     assert!(is_stale(&base));
     assert_eq!(
         fs::read_to_string(recovery.join("0")).unwrap(),
-        "permissive=0\n"
+        "permissive = 0\n"
     );
     assert_eq!(fs::read_to_string(recovery.join("1")).unwrap(), "+ /\n");
     assert!(recovery.join("manifest").is_file());
