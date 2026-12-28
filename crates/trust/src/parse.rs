@@ -7,10 +7,8 @@
  */
 
 use crate::error::Error;
-use crate::error::Error::{MalformattedTrustEntry, UnsupportedTrustType};
+use crate::error::Error::MalformattedTrustEntry;
 use crate::load::keep_entry;
-use crate::source::TrustSource;
-use crate::source::TrustSource::{Ancillary, System};
 use crate::Trust;
 use nom::bytes::complete::tag;
 use nom::character::complete::{alphanumeric1, digit1, line_ending, space1};
@@ -38,22 +36,6 @@ pub fn trust_record(s: &str) -> Result<Trust, Error> {
         }
     } else {
         Err(MalformattedTrustEntry(format!("hash parse [{s}]")))
-    }
-}
-
-/// Parse a trust record with type metadata data
-/// Formatted as four space separated values
-/// TYPE PATH SIZE HASH
-/// The TYPE can be system or ancillary
-/// 0 - unknown
-/// 1 - RPM
-/// 2 - File
-/// 3 - Debian
-pub(crate) fn strtyped_trust_record(s: &str, t: &str) -> Result<(Trust, TrustSource), Error> {
-    match t {
-        "1" => trust_record(s).map(|t| (t, System)),
-        "2" => trust_record(s).map(|t| (t, Ancillary)),
-        v => Err(UnsupportedTrustType(v.to_string())),
     }
 }
 

@@ -16,10 +16,9 @@ use serde::Serialize;
 pub(crate) type TrustSourceEntry = (PathBuf, String);
 
 /// Identifies the origin of the trust entry
-/// System = RPM
+/// System = active LMDB record. See Rec::source_id for its backend.
 /// Ancillary = fapolicyd.trust
 /// DFile = trust.d
-/// todo;; deb
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrustSource {
     System,

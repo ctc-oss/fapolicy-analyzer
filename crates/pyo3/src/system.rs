@@ -16,7 +16,6 @@ use fapolicy_app::app::State;
 use fapolicy_app::cfg;
 use fapolicy_app::sys;
 use fapolicy_rules::db::Entry::Comment;
-use fapolicy_trust::stat::Status::*;
 use fapolicy_util::sha::sha256_digest;
 // use fapolicy_util::sha::sha256_digest;
 
@@ -64,32 +63,25 @@ impl PySystem {
         })
     }
 
-    /// Obtain a list of trusted files sourced from the system trust database.
-    /// The system trust is generated from the contents of the RPM database.
-    /// This represents state in the current fapolicyd database, not necessarily
-    /// matching what is currently in the RPM database.
+    /// All published records from the active LMDB generation, including
+    /// file-backed records and diagnostics. Edits do not change this view.
     fn system_trust(&self) -> Vec<PyTrust> {
-        log::debug!("system_trust");
         self.rs
             .trust_db
-            .values()
+            .active()
             .iter()
-            .filter(|r| r.is_system())
-            .map(|r| PyTrust::from_status_opt(r.status.clone(), r.trusted.clone()))
+            .cloned()
+            .map(Into::into)
             .collect()
     }
 
-    /// Obtain a list of trusted files sourced from the ancillary trust database.
-    /// This represents state in the current fapolicyd database, not necessarily
-    /// matching what is currently in the ancillary trust file.
+    /// Editable file sources, including any pending changes.
     fn ancillary_trust(&self) -> Vec<PyTrust> {
-        log::debug!("ancillary_trust");
         self.rs
             .trust_db
-            .values()
-            .iter()
-            .filter(|r| r.is_ancillary())
-            .map(|r| PyTrust::from_status_opt(r.status.clone(), r.trusted.clone()))
+            .editable()
+            .filter(|(_, r)| r.is_ancillary())
+            .map(|(_, r)| r.clone().into())
             .collect()
     }
 
@@ -214,14 +206,7 @@ impl PySystem {
     fn merge(&mut self, trust: Vec<PyTrust>) {
         log::trace!("merging {} entries", trust.len());
         for t in trust {
-            if let Some(e) = self.rs.trust_db.get_mut(&t.rs_trust.path) {
-                match (t.status.as_str(), t.rs_actual) {
-                    ("T", Some(a)) => e.status = Some(Trusted(t.rs_trust, a)),
-                    ("D", Some(a)) => e.status = Some(Discrepancy(t.rs_trust, a)),
-                    ("U", None) => e.status = Some(Missing(t.rs_trust)),
-                    _ => {}
-                }
-            }
+            self.rs.trust_db.merge_status(t.record);
         }
     }
 }

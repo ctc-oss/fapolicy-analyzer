@@ -9,15 +9,14 @@
 use crate::db::{Rec, DB};
 use crate::error::Error;
 use crate::read;
-use std::collections::HashMap;
 use std::path::Path;
 
 use lmdb::{Cursor, Database, Environment, EnvironmentFlags, RoTransaction, Transaction};
 
-use crate::check::TrustPair;
 use crate::error::Error::{LmdbFailure, LmdbNotFound, LmdbPermissionDenied};
 
 mod publication;
+mod record;
 pub use publication::Publication;
 #[cfg(test)]
 mod tests;
@@ -29,16 +28,10 @@ const LEGACY_DB: &str = "trust.db";
 /// System entries are sourced from lmdb
 /// File entries are sourced from trust.d and fapolicyd.trust
 pub fn trust_db(lmdb: &Path, trust_d: &Path, trust_file: Option<&Path>) -> Result<DB, Error> {
-    let mut db = system_from_lmdb(lmdb)?;
+    let mut db = from_lmdb(lmdb)?;
     for (s, t) in read::file_trust(trust_d, trust_file)? {
         db.put(Rec::from_source(t, s));
     }
-    Ok(db)
-}
-
-pub(crate) fn system_from_lmdb(lmdb: &Path) -> Result<DB, Error> {
-    let mut db = from_lmdb(lmdb)?;
-    db.filter(|e| e.is_system());
     Ok(db)
 }
 
@@ -91,9 +84,38 @@ fn active_db(tx: &RoTransaction<'_>) -> Result<(Database, Option<Publication>), 
 pub fn from_lmdb(path: &Path) -> Result<DB, Error> {
     with_active_db(path, |tx, db, _| {
         let mut cursor = tx.open_ro_cursor(db)?;
-        let lookup: HashMap<String, Rec> =
-            cursor.iter().map(|kv| TrustPair::new(kv).into()).collect();
-        Ok(DB::from(lookup))
+        Ok(DB::from_active(
+            cursor.iter().map(|(k, v)| record::decode(k, v)).collect(),
+        ))
+    })
+}
+
+/// Look up every backend value for one active key, under one read transaction.
+/// An overlong path is indexed by its NUL-terminated hexadecimal SHA-512.
+pub fn lookup(path: &Path, key: &[u8]) -> Result<Vec<Rec>, Error> {
+    with_active_db(path, |tx, db, _| {
+        let mut cursor = tx.open_ro_cursor(db)?;
+        let mut find = |key: &[u8]| match cursor.iter_dup_of(&key) {
+            Ok(rows) => Ok(rows.map(|(k, v)| record::decode(k, v)).collect()),
+            Err(lmdb::Error::NotFound) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        };
+        // LMDB implementations can return NotFound or BadValSize for
+        // overlong lookups. Try the exact key before its hashed form.
+        match find(key) {
+            Ok(rows) if rows.is_empty() => {}
+            Err(lmdb::Error::BadValSize) if key.starts_with(b"/") => {}
+            result => return Ok(result?),
+        }
+        let mut digest = if key.starts_with(b"/") {
+            fapolicy_util::sha::sha512_digest(key)?.into_bytes()
+        } else if key.len() == 128 && key.iter().all(u8::is_ascii_hexdigit) {
+            key.to_vec()
+        } else {
+            return Ok(Vec::new());
+        };
+        digest.push(0);
+        Ok(find(&digest)?)
     })
 }
 
