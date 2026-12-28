@@ -108,3 +108,27 @@ def test_worker_validation_uses_the_selected_target():
     assert any("Per worker" in message for message in notes)
     assert any("unknown" in message for message in notes)
     assert conf_text_error_check(text, capabilities=modern) is None
+
+
+def test_offline_configuration_names_and_group_order():
+    target = fapolicyd_capabilities(offline=True, version="2.0.3")
+    changes = ConfigChangeset()
+    changes.set_capabilities(target)
+    text = (
+        "gid = offline_group\nuid = service-user\n"
+        "watch_fs = ext4,iso9660,trace-fs,fuse.sshfs\n"
+        "trust = debdb,file\nintegrity = ImA\n"
+    )
+    changes.parse(text)
+    assert changes.is_valid()
+    assert changes.text() == text
+    assert conf_text_error_check(text, capabilities=target) is None
+    messages = [note.message for note in changes.config_info()]
+    assert any("Line 2" in msg and "gid" in msg for msg in messages)
+    assert any("debdb" in msg for msg in messages)
+    assert any("IMA" in msg for msg in messages)
+    for bad, expected in [("integrity = hash\n", "sha256"), ("trust = deb,file\n", "debdb")]:
+        changes.parse(bad)
+        assert not changes.is_valid()
+        assert changes.text() == bad
+        assert expected in conf_text_error_check(bad, capabilities=target)

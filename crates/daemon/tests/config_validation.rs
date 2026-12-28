@@ -399,3 +399,134 @@ fn constructed_tokens_cannot_bypass_numeric_bounds() {
         assert!(db.first_error(ValidationTarget::default()).is_some());
     }
 }
+
+#[test]
+fn constructed_names_must_pass_the_same_checks_as_text() {
+    use fapolicy_daemon::conf::{config::ConfigToken::*, Line};
+    for token in [
+        UID("4294967296".into()),
+        GID("22bad".into()),
+        WatchFs(vec!["/invalid".into()]),
+        WatchFs(vec![]),
+        Trust(vec![]),
+    ] {
+        let db = DB::from(vec![Line::Valid(token)]);
+        assert!(!db.is_valid());
+        assert!(db.publication_error(ValidationTarget::default()).is_some());
+    }
+}
+
+#[test]
+fn credentials_apply_in_file_order_without_host_lookups() {
+    let target = ValidationTarget::default();
+    for (text, group, overwritten) in [
+        ("uid = 9\ngid = 7\n", Some("7"), false),
+        ("gid = 7\nuid = 9\n", Some("9"), true),
+        ("gid = 7\nuid = offline-user\n", None, true),
+        (
+            "uid = offline-user\ngid = group_name\n",
+            Some("group_name"),
+            false,
+        ),
+        ("uid = 4294967295\n", Some("4294967295"), false),
+    ] {
+        let db = parse(text);
+        assert_eq!(db.text(), text);
+        assert!(db.publication_error(target).is_none());
+        let config = Config::from(&db);
+        assert_eq!(config.gid.get().map(String::as_str), group);
+        assert_eq!(
+            db.diagnostics(target).iter().any(|d| d.line == 2
+                && d.severity == Severity::Warning
+                && d.message.contains("overrides")),
+            overwritten
+        );
+    }
+    for name in ["uid", "gid"] {
+        for bad in ["", "4294967296", "+1", "-1", "22bad", "two words", "=9"] {
+            let text = format!("{name} = {bad}\n");
+            assert!(!parse(&text).is_valid(), "{text}");
+        }
+        assert!(parse(&format!("{name} = 4294967295\n")).is_valid());
+    }
+}
+
+#[test]
+fn filesystem_names_and_trust_backends_round_trip() {
+    use fapolicy_daemon::conf::config::TrustBackend;
+    let text = "watch_fs = ext4,iso9660,trace-fs,fuse.sshfs,fs_name\ntrust = debdb,file,rpmdb\n";
+    let db = parse(text);
+    assert!(db.is_valid());
+    assert_eq!(db.text(), text);
+    let config = Config::from(&db);
+    assert_eq!(
+        config.watch_fs.get().unwrap(),
+        &["ext4", "iso9660", "trace-fs", "fuse.sshfs", "fs_name"]
+    );
+    assert_eq!(
+        config.trust.get().unwrap(),
+        &[TrustBackend::Deb, TrustBackend::File, TrustBackend::Rpm]
+    );
+    assert_eq!(
+        db.iter().last().unwrap().to_string(),
+        "trust = debdb,file,rpmdb"
+    );
+    for bad in [
+        "watch_fs = ,",
+        "watch_fs = ext4, xfs",
+        "trust = deb,file",
+        "trust = rpm",
+        "trust = unknown",
+        "trust = ,",
+    ] {
+        assert!(!parse(bad).is_valid(), "{bad}");
+    }
+    assert!(parse("trust = file\nwatch_fs = ,ext4,,tmpfs,\n").is_valid());
+}
+
+#[test]
+fn integrity_modes_are_case_insensitive_but_source_text_survives() {
+    use fapolicy_daemon::conf::config::IntegritySource;
+    for (value, mode) in [
+        ("none", IntegritySource::None),
+        ("Size", IntegritySource::Size),
+        ("iMa", IntegritySource::Ima),
+        ("SHA256", IntegritySource::Sha256),
+    ] {
+        let text = format!("integrity = {value}\n");
+        let db = parse(&text);
+        assert_eq!(db.text(), text);
+        assert_eq!(Config::from(&db).integrity.get(), Some(&mode));
+        assert_eq!(mode.to_string(), value.to_ascii_lowercase());
+    }
+    for bad in ["hash", "sha512", ""] {
+        let text = format!("integrity = {bad}\n");
+        assert!(with_error_message(&text).unwrap_err().contains("sha256"));
+        assert_eq!(parse(&text).text(), text);
+    }
+}
+
+#[test]
+fn unavailable_features_block_publication_but_preserve_the_draft() {
+    for enabled in [None, Some(true), Some(false)] {
+        let target = ValidationTarget {
+            rpm: enabled,
+            deb: enabled,
+            ima: enabled,
+            ..Default::default()
+        };
+        for value in [
+            "trust = debdb,file\n",
+            "trust = rpmdb,file\n",
+            "integrity = ima\n",
+        ] {
+            let db = parse(value);
+            assert!(db.first_error(target).is_none());
+            assert_eq!(
+                db.publication_error(target).is_some(),
+                enabled == Some(false)
+            );
+        }
+        assert!(parse("trust = file\n").publication_error(target).is_none());
+    }
+}

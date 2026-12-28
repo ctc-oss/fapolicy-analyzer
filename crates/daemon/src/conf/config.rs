@@ -23,7 +23,7 @@ impl Display for TrustBackend {
         match self {
             TrustBackend::Rpm => f.write_str("rpmdb"),
             TrustBackend::File => f.write_str("file"),
-            TrustBackend::Deb => f.write_str("deb"),
+            TrustBackend::Deb => f.write_str("debdb"),
         }
     }
 }
@@ -35,10 +35,12 @@ impl TrustBackend {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum IntegritySource {
     None,
     Size,
-    Hash,
+    Ima,
+    Sha256,
 }
 
 impl Display for IntegritySource {
@@ -46,7 +48,8 @@ impl Display for IntegritySource {
         match self {
             IntegritySource::None => f.write_str("none"),
             IntegritySource::Size => f.write_str("size"),
-            IntegritySource::Hash => f.write_str("hash"),
+            IntegritySource::Ima => f.write_str("ima"),
+            IntegritySource::Sha256 => f.write_str("sha256"),
         }
     }
 }
@@ -108,6 +111,8 @@ pub struct Config {
     pub q_size: Entry<usize>,
     pub decision_threads: Entry<usize>,
     pub uid: Entry<String>,
+    /// Effective group after applying assignments in file order. A named
+    /// user's primary group is unresolved until the target looks it up.
     pub gid: Entry<String>,
     /// Configured shutdown report value, before the daemon resets values above 2.
     pub do_stat_report: Entry<usize>,
@@ -230,7 +235,15 @@ impl Config {
             NiceVal(v) => self.nice_val = Valid(v),
             QSize(v) => self.q_size = Valid(v),
             DecisionThreads(v) => self.decision_threads = Valid(v),
-            UID(v) => self.uid = Valid(v),
+            UID(v) => {
+                // uid_parser assigns both IDs. Never resolve a target account
+                // against the editor's own password database.
+                self.gid = match v.parse::<u32>() {
+                    Ok(id) => Valid(id.to_string()),
+                    Err(_) => Entry::Missing,
+                };
+                self.uid = Valid(v);
+            }
             GID(v) => self.gid = Valid(v),
             DoStatReport(v) => self.do_stat_report = Valid(v),
             DetailedReport(v) => self.detailed_report = Valid(v),
@@ -492,8 +505,8 @@ mod tests {
     #[test]
     fn integrity_format() {
         assert_eq!(
-            Integrity(IntegritySource::Hash).to_string(),
-            "integrity = hash"
+            Integrity(IntegritySource::Sha256).to_string(),
+            "integrity = sha256"
         );
     }
 
