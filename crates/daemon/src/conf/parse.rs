@@ -12,7 +12,7 @@ use nom::character::complete::alphanumeric1;
 use nom::multi::separated_list0;
 use nom::IResult;
 
-use crate::conf::config::{ConfigToken, IntegritySource, TrustBackend};
+use crate::conf::config::{ConfigToken, DatabaseSize, IntegritySource, TrustBackend};
 use crate::conf::error::Error;
 use crate::conf::error::Error::{
     ExpectedBool, ExpectedIntegritySource, ExpectedNumber, ExpectedString, ExpectedStringList,
@@ -143,9 +143,10 @@ pub(crate) fn token(i: &str) -> Result<ConfigToken, (&str, &str, Error)> {
                 "q_size" => parse_number(rhs)
                     .map(QSize)
                     .map_err(|_| (lhs, rhs, ExpectedNumber)),
+                "db_max_size" if rhs == "auto" => Ok(DbMaxSize(DatabaseSize::Auto)),
                 "db_max_size" => parse_number(rhs)
-                    .map(DbMaxSize)
-                    .map_err(|_| (lhs, rhs, ExpectedNumber)),
+                    .map(|mib| DbMaxSize(DatabaseSize::FixedMiB(mib)))
+                    .map_err(|_| (lhs, rhs, Error::ExpectedDatabaseSize)),
                 "subj_cache_size" => parse_number(rhs)
                     .map(SubjCacheSize)
                     .map_err(|_| (lhs, rhs, ExpectedNumber)),

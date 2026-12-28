@@ -32,6 +32,9 @@ pub enum Error {
     #[error("Expected positive number")]
     ExpectedNumber,
 
+    #[error("Expected db_max_size to be auto or an unsigned size in MiB")]
+    ExpectedDatabaseSize,
+
     #[error("Expected string")]
     ExpectedString,
 

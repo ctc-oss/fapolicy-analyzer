@@ -8,6 +8,7 @@
 
 use crate::conf::key::Key;
 use crate::conf::{Line, DB};
+use crate::fapolicyd::Version;
 use std::fmt::{Display, Formatter};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -50,6 +51,21 @@ impl Display for IntegritySource {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatabaseSize {
+    Auto,
+    FixedMiB(usize),
+}
+
+impl Display for DatabaseSize {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::FixedMiB(mib) => write!(f, "{mib}"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub permissive: Entry<bool>,
@@ -59,7 +75,7 @@ pub struct Config {
     pub gid: Entry<String>,
     pub do_stat_report: Entry<bool>,
     pub detailed_report: Entry<bool>,
-    pub db_max_size: Entry<usize>,
+    pub db_max_size: Entry<DatabaseSize>,
     pub subj_cache_size: Entry<usize>,
     pub obj_cache_size: Entry<usize>,
     pub watch_fs: Entry<Vec<String>>,
@@ -86,6 +102,37 @@ impl From<&DB> for Config {
 }
 
 impl Config {
+    /// Shipped template settings for a new configuration. Reading an existing
+    /// file starts with `empty()` so missing settings and overrides survive.
+    pub fn template_for(version: &Version) -> Option<Self> {
+        use DatabaseSize::{Auto, FixedMiB};
+        use Entry::Valid;
+        let Version::Release {
+            major,
+            minor,
+            patch,
+        } = *version
+        else {
+            return None;
+        };
+        let release = (major, minor, patch);
+        if release < (1, 3, 0) {
+            return None;
+        }
+        Some(Self {
+            q_size: Valid(if release < (1, 3, 2) { 640 } else { 800 }),
+            db_max_size: Valid(if release < (1, 3, 5) {
+                FixedMiB(50)
+            } else if release < (1, 6, 0) {
+                FixedMiB(100)
+            } else {
+                Auto
+            }),
+            subj_cache_size: Valid(if release < (1, 3, 6) { 1549 } else { 4099 }),
+            ..Self::default()
+        })
+    }
+
     pub fn empty() -> Self {
         use Entry::Missing;
         Self {
@@ -181,7 +228,7 @@ pub enum ConfigToken {
     GID(String),
     DoStatReport(bool),
     DetailedReport(bool),
-    DbMaxSize(usize),
+    DbMaxSize(DatabaseSize),
     SubjCacheSize(usize),
     ObjCacheSize(usize),
     WatchFs(Vec<String>),
@@ -203,7 +250,7 @@ impl Default for Config {
             gid: Valid("fapolicyd".to_string()),
             do_stat_report: Valid(true),
             detailed_report: Valid(true),
-            db_max_size: Valid(50),
+            db_max_size: Valid(DatabaseSize::FixedMiB(50)),
             subj_cache_size: Valid(1549),
             obj_cache_size: Valid(8191),
             watch_fs: Valid(
@@ -268,7 +315,7 @@ impl Display for ConfigToken {
 #[cfg(test)]
 mod tests {
     use crate::conf::config::ConfigToken::*;
-    use crate::conf::config::{IntegritySource, TrustBackend};
+    use crate::conf::config::{DatabaseSize, IntegritySource, TrustBackend};
 
     #[test]
     fn permissive_format() {
@@ -310,7 +357,14 @@ mod tests {
 
     #[test]
     fn db_max_size_format() {
-        assert_eq!(DbMaxSize(123).to_string(), "db_max_size = 123");
+        assert_eq!(
+            DbMaxSize(DatabaseSize::FixedMiB(123)).to_string(),
+            "db_max_size = 123"
+        );
+        assert_eq!(
+            DbMaxSize(DatabaseSize::Auto).to_string(),
+            "db_max_size = auto"
+        );
     }
 
     #[test]
