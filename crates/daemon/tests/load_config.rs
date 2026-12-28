@@ -118,9 +118,10 @@ fn editing_one_value_keeps_the_rest_of_the_input() {
 
 #[test]
 fn retain_unrecognized_and_repeated_lines_for_inspection() {
-    use fapolicy_daemon::conf::with_error_message;
+    use fapolicy_daemon::conf::ops::Changeset;
     let raw = "\r\n# heading\nuid = root\nuid = nobody\nunknown = raw!  \nnot an assignment";
-    let db = with_error_message(raw).unwrap();
+    let mut changes = Changeset::default();
+    let db = changes.set(raw).unwrap();
     assert_eq!(db.text(), raw);
     assert_eq!(db.iter().count(), raw.lines().count());
     assert!(!db.is_valid());

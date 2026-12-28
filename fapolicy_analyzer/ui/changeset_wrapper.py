@@ -64,8 +64,10 @@ class Changeset(ABC, Generic[T]):
 
 
 class ConfigChangeset(Changeset[str]):
-    def __init__(self):
+    def __init__(self, system=None):
         self.__wrapped = fapolicy_analyzer.ConfigChangeset()
+        if system is not None:
+            self.__wrapped.set_target(system)
 
     def parse(self, change: str):
         self.__wrapped.parse(change)

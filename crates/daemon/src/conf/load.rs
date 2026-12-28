@@ -19,7 +19,15 @@ pub fn mem(txt: &str) -> Result<DB, Error> {
 }
 
 pub fn with_error_message(txt: &str) -> Result<DB, String> {
-    mem(txt).map_err(|e| e.to_string())
+    with_target(txt, Default::default())
+}
+
+pub fn with_target(txt: &str, target: super::ValidationTarget<'_>) -> Result<DB, String> {
+    let db = mem(txt).map_err(|e| e.to_string())?;
+    if let Some(error) = db.first_error(target) {
+        return Err(error.to_string());
+    }
+    Ok(db)
 }
 
 #[cfg(test)]

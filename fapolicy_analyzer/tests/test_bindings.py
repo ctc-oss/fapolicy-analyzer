@@ -16,6 +16,8 @@
 import pytest
 
 from fapolicy_analyzer import (
+    ConfigChangeset,
+    conf_text_error_check,
     config_file_path,
     fapolicyd_capabilities,
     fapolicyd_version,
@@ -53,3 +55,20 @@ def test_existing_version_and_build_features():
     assert version is None or isinstance(version, str)
     assert isinstance(is_stats_available(), bool)
     assert isinstance(is_audit_available(), bool)
+
+
+def test_config_diagnostics_agree_for_offline_target():
+    changes = ConfigChangeset()
+    text = "permissive = 2\n#" + "x" * 158 + "\n"
+    changes.parse(text)
+    legacy = fapolicyd_capabilities(offline=True, version="1.4")
+    changes.set_capabilities(legacy)
+    warning, error = changes.config_info()
+    assert warning.category == "w" and "Line 1" in warning.message
+    assert error.category == "e" and "Line 2" in error.message
+    assert not changes.is_valid()
+    assert conf_text_error_check(text, capabilities=legacy) == error.message
+    changes.set_capabilities(fapolicyd_capabilities(offline=True, version="1.5"))
+    assert changes.is_valid()
+    assert changes.text() == text
+    assert conf_text_error_check("nice_val = 21") is not None

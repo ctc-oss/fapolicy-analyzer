@@ -5,9 +5,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
+use crate::features::PyDaemonCapabilities;
 use crate::system::PySystem;
 use fapolicy_daemon::conf::ops::Changeset;
-use fapolicy_daemon::conf::{with_error_message, Line};
+use fapolicy_daemon::conf::{Severity, ValidationTarget};
 use fapolicy_daemon::fapolicyd::Version;
 use fapolicy_daemon::stats::{Rec, RecTs};
 use fapolicy_daemon::svc::State::{Active, Inactive};
@@ -165,23 +166,22 @@ impl PyConfigInfo {
     }
 }
 
-pub(crate) fn conf_info(db: &conf::DB) -> Vec<PyConfigInfo> {
-    let e = "e";
-    db.iter().fold(vec![], |mut acc, line| {
-        let message = match line {
-            Line::Invalid { k, v } => Some(format!("Invalid: {k}={v}")),
-            Line::Malformed(s) => Some(format!("Malformed: {s}")),
-            Line::Duplicate(s) => Some(format!("Duplicated: {s}")),
-            _ => None,
-        };
-        if let Some(message) = message {
-            acc.push(PyConfigInfo {
-                category: e.to_owned(),
-                message,
-            });
-        };
-        acc
+pub(crate) fn conf_info(db: &conf::DB, version: &Version) -> Vec<PyConfigInfo> {
+    db.diagnostics(ValidationTarget {
+        version,
+        ..Default::default()
     })
+    .into_iter()
+    .map(|item| PyConfigInfo {
+        category: if item.severity == Severity::Error {
+            "e"
+        } else {
+            "w"
+        }
+        .to_owned(),
+        message: item.to_string(),
+    })
+    .collect()
 }
 
 /// A mutable collection of config changes
@@ -189,11 +189,12 @@ pub(crate) fn conf_info(db: &conf::DB) -> Vec<PyConfigInfo> {
 #[derive(Default, Clone)]
 pub struct PyChangeset {
     rs: Changeset,
+    version: Option<Version>,
 }
 
 impl From<Changeset> for PyChangeset {
     fn from(rs: Changeset) -> Self {
-        Self { rs }
+        Self { rs, version: None }
     }
 }
 
@@ -210,6 +211,16 @@ impl PyChangeset {
         PyChangeset::default()
     }
 
+    /// Reuse the selected system's version without probing on editor updates.
+    fn set_target(&mut self, system: &PySystem) {
+        self.version = Some(system.rs.daemon_version.clone());
+    }
+
+    /// Validate a draft against an explicit target without probing the host.
+    fn set_capabilities(&mut self, capabilities: &PyDaemonCapabilities) {
+        self.version = Some(capabilities.rs.version.clone());
+    }
+
     fn parse(&mut self, text: &str) -> PyResult<()> {
         match self.rs.set(text) {
             Ok(_) => Ok(()),
@@ -222,17 +233,33 @@ impl PyChangeset {
     }
 
     fn config_info(&self) -> Vec<PyConfigInfo> {
-        conf_info(self.rs.get())
+        conf_info(
+            self.rs.get(),
+            self.version.as_ref().unwrap_or(&Version::Unknown),
+        )
     }
 
     fn is_valid(&self) -> bool {
-        self.rs.get().is_valid()
+        self.rs
+            .get()
+            .first_error(ValidationTarget {
+                version: self.version.as_ref().unwrap_or(&Version::Unknown),
+                ..Default::default()
+            })
+            .is_none()
     }
 }
 
 #[pyfunction]
-fn conf_text_error_check(txt: &str) -> Option<String> {
-    with_error_message(txt).err()
+#[pyo3(signature = (txt, *, capabilities=None))]
+fn conf_text_error_check(txt: &str, capabilities: Option<&PyDaemonCapabilities>) -> Option<String> {
+    let target = ValidationTarget {
+        version: capabilities
+            .map(|c| &c.rs.version)
+            .unwrap_or(&Version::Unknown),
+        ..Default::default()
+    };
+    conf::with_target(txt, target).err()
 }
 
 #[pyclass(module = "stats", name = "StatStream")]
@@ -435,6 +462,7 @@ mod tests {
     use fapolicy_daemon::conf::config::ConfigToken::{DoStatReport, Permissive};
     use fapolicy_daemon::conf::Line::*;
     use fapolicy_daemon::conf::DB;
+    use fapolicy_daemon::fapolicyd::Version;
 
     #[test]
     fn test_conf_to_text_blank_lines() {
@@ -470,12 +498,17 @@ mod tests {
     }
 
     #[test]
-    fn test_conf_to_error_text_empty() {
+    fn test_final_assignment_with_unknown_version() {
         let b = BlankLine;
         let c = Comment("Foo".to_owned());
         let v = Valid(DoStatReport(false));
         let f: DB = vec![b, c, v].into();
-        assert_eq!(conf_info(&f), vec![])
+        let info = conf_info(&f, &Version::Unknown);
+        assert_eq!(info.len(), 1);
+        assert_eq!(info[0].category, "w");
+        assert!(info[0].message.contains("Line 3: Add a final newline"));
+        let terminated: DB = vec![Valid(DoStatReport(false)), BlankLine].into();
+        assert!(conf_info(&terminated, &Version::Unknown).is_empty());
     }
 
     #[test]
@@ -486,10 +519,10 @@ mod tests {
         };
         let f: DB = vec![a].into();
         assert_eq!(
-            conf_info(&f),
+            conf_info(&f, &Version::Unknown),
             vec![PyConfigInfo {
                 category: "e".to_owned(),
-                message: "Invalid: x=y".to_owned(),
+                message: "Line 1: Invalid: x=y".to_owned(),
             }]
         )
     }
@@ -499,10 +532,10 @@ mod tests {
         let a = Malformed("googlygak".to_owned());
         let f: DB = vec![a].into();
         assert_eq!(
-            conf_info(&f),
+            conf_info(&f, &Version::Unknown),
             vec![PyConfigInfo {
                 category: "e".to_owned(),
-                message: "Malformed: googlygak".to_owned(),
+                message: "Line 1: Malformed: googlygak".to_owned(),
             }]
         )
     }
@@ -512,10 +545,10 @@ mod tests {
         let a = Duplicate(Permissive(true));
         let f: DB = vec![a].into();
         assert_eq!(
-            conf_info(&f),
+            conf_info(&f, &Version::Unknown),
             vec![PyConfigInfo {
                 category: "e".to_string(),
-                message: "Duplicated: permissive = 1".to_string(),
+                message: "Line 1: Duplicated: permissive = 1".to_string(),
             }]
         )
     }
@@ -529,15 +562,15 @@ mod tests {
         let b = Malformed("googlygak".to_owned());
         let f: DB = vec![a, b].into();
         assert_eq!(
-            conf_info(&f),
+            conf_info(&f, &Version::Unknown),
             vec![
                 PyConfigInfo {
                     category: "e".to_string(),
-                    message: "Invalid: x=y".to_string(),
+                    message: "Line 1: Invalid: x=y".to_string(),
                 },
                 PyConfigInfo {
                     category: "e".to_string(),
-                    message: "Malformed: googlygak".to_string(),
+                    message: "Line 2: Malformed: googlygak".to_string(),
                 }
             ]
         )

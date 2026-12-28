@@ -222,7 +222,13 @@ fn deployment_requires_spaces_between_assignment_tokens() {
 
 #[test]
 fn configuration_plan_preserves_exact_formatting_and_line_endings() {
-    let (dir, base) = fixture();
+    let (dir, mut base) = fixture();
+    assert!(no_writes(&config(&base, "permissive = 1")).is_err());
+    base.daemon_version = Version::Release {
+        major: 1,
+        minor: 4,
+        patch: 0,
+    };
     let path = dir.path().join("config");
     for text in ["permissive = 0", "\n# comment  \npermissive   = 0\n\n"] {
         let draft = config(&base, text);
@@ -237,7 +243,17 @@ fn configuration_plan_preserves_exact_formatting_and_line_endings() {
 #[test]
 fn invalid_changed_data_is_rejected_before_service_or_backup() {
     let (dir, state) = fixture();
-    assert!(no_writes(&config(&state, "permissive=bad")).is_err());
+    for draft in [
+        "permissive=bad",
+        "permissive=1",
+        "nice_val = 21",
+        "q_size = 1\nq_size = 2",
+    ] {
+        let changed = config(&state, draft);
+        let error = no_writes(&changed).unwrap_err().to_string();
+        assert!(error.contains("Invalid configuration. Line"), "{error}");
+        assert!(deployment_plan(&changed).is_err());
+    }
     assert!(no_writes(&state.apply_trust_filter_changes(FilterChanges::default())).is_err());
     assert!(no_writes(&state.apply_rule_changes(RuleChanges::default())).is_err());
     fs::write(dir.path().join("local.trust"), "/bad row\n").unwrap();

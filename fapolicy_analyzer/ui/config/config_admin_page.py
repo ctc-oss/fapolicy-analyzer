@@ -49,6 +49,7 @@ from gi.repository import Gtk  # isort: skip
 
 class ConfigAdminPage(UIConnectedWidget):
     def __init__(self):
+        self.__system = None
         features = [
             {get_system_feature(): {"on_next": self.on_next_system}},
         ]
@@ -136,7 +137,7 @@ class ConfigAdminPage(UIConnectedWidget):
     def __build_and_validate_changeset(
         self, show_notifications=True
     ) -> Tuple[ConfigChangeset, bool]:
-        changeset = ConfigChangeset()
+        changeset = ConfigChangeset(self.__system)
         valid = False
 
         try:
@@ -169,6 +170,7 @@ class ConfigAdminPage(UIConnectedWidget):
         changesetState = system.get("changesets")
         text_state = system.get("config_text")
         system_state = system.get("system")
+        self.__system = system_state.system
 
         if self.__saving and changesetState.error:
             self.__saving = False

@@ -46,10 +46,7 @@ impl DB {
     }
 
     pub fn is_valid(&self) -> bool {
-        !self
-            .lines
-            .iter()
-            .any(|l| matches!(l, Invalid { .. } | Malformed(_) | Duplicate(_)))
+        self.first_error(Default::default()).is_none()
     }
 }
 

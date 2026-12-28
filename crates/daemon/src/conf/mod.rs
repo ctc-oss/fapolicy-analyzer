@@ -14,8 +14,10 @@ mod load;
 pub mod ops;
 mod parse;
 mod read;
+mod validate;
 pub mod write;
 
 pub use db::*;
 pub use load::file as from_file;
-pub use load::with_error_message;
+pub use load::{with_error_message, with_target};
+pub use validate::{Diagnostic, Severity, ValidationTarget};
