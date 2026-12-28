@@ -45,10 +45,10 @@ pub enum Error {
     #[error("Expected string list")]
     ExpectedStringList,
 
-    #[error("Expected trust backend list (rpm, file, deb)")]
+    #[error("Choose trust backends from rpmdb, file and debdb")]
     ExpectedTrustBackendList,
 
-    #[error("Expected integrity source (none, size, hash)")]
+    #[error("Choose an integrity mode (none, size, ima or sha256)")]
     ExpectedIntegritySource,
 
     #[error("Expected reset_strategy to be never, auto or manual")]

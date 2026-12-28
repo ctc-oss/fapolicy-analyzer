@@ -6,7 +6,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use super::config::{ConfigToken, DatabaseSize};
+use super::config::{ConfigToken, DatabaseSize, IntegritySource, TrustBackend};
 use super::{Line, DB};
 use crate::fapolicyd::Version;
 use std::collections::HashSet;
@@ -18,6 +18,10 @@ use std::fmt;
 pub struct ValidationTarget<'a> {
     pub version: &'a Version,
     pub rpm: Option<bool>,
+    /// Availability of the Debian backend on the selected target.
+    pub deb: Option<bool>,
+    /// Whether the target can read the IMA attributes required at startup.
+    pub ima: Option<bool>,
     pub filesystem_mark: Option<bool>,
     /// Only a live target supplies host limits. Offline files have none.
     pub workers: Option<super::WorkerLimits>,
@@ -28,6 +32,8 @@ impl Default for ValidationTarget<'_> {
         Self {
             version: &Version::Unknown,
             rpm: None,
+            deb: None,
+            ima: None,
             filesystem_mark: None,
             workers: None,
         }
@@ -202,6 +208,54 @@ impl DB {
             match line {
                 Line::Malformed(s) => emit(Error, format!("Malformed: {s}")),
                 Line::Duplicate(s) => emit(Error, format!("Duplicated: {s}")),
+                Line::Invalid { k, .. } if k == "integrity" => {
+                    emit(Error, super::error::Error::ExpectedIntegritySource.to_string())
+                }
+                Line::Invalid { k, .. } if k == "trust" => {
+                    emit(Error, super::error::Error::ExpectedTrustBackendList.to_string())
+                }
+                Line::Invalid { k, .. } if k == "uid" || k == "gid" => emit(
+                    Error,
+                    format!("{k} requires an account name or an unsigned 32-bit decimal ID"),
+                ),
+                // Public callers can also construct a DB directly from tokens.
+                Line::Valid(ConfigToken::UID(id) | ConfigToken::GID(id))
+                    if !super::parse::valid_id(id) => emit(
+                        Error,
+                        format!("{key} requires an account name or an unsigned 32-bit decimal ID"),
+                    ),
+                Line::Valid(ConfigToken::WatchFs(names)) if !super::parse::valid_names(names) => {
+                    emit(Error, "watch_fs requires a list of filesystem names".into())
+                }
+                Line::Valid(ConfigToken::UID(_)) if seen.contains("gid") => emit(
+                    Warning,
+                    "uid overrides the earlier gid. Place gid after uid to select a different group.".into(),
+                ),
+                Line::Valid(ConfigToken::Integrity(IntegritySource::Ima)) => match target.ima {
+                    Some(true) => (),
+                    Some(false) => emit(DraftOnly, "The target cannot read IMA extended attributes".into()),
+                    None => emit(Info, "The target must provide readable IMA extended attributes".into()),
+                },
+                Line::Valid(ConfigToken::Trust(backends)) => {
+                    if backends.is_empty() {
+                        emit(Error, super::error::Error::ExpectedTrustBackendList.to_string());
+                    }
+                    for backend in backends {
+                        let available = match backend {
+                            TrustBackend::Rpm => target.rpm,
+                            TrustBackend::Deb => target.deb,
+                            TrustBackend::File => Some(true),
+                        };
+                        match available {
+                            Some(false) => emit(DraftOnly, format!("{backend} is unavailable on the target")),
+                            None if *backend == TrustBackend::Deb => emit(
+                                Info,
+                                "Confirm that the target daemon was built with debdb support".into(),
+                            ),
+                            _ => (),
+                        }
+                    }
+                }
                 Line::Invalid { k, .. } if k == "db_max_size" => {
                     emit(Error, super::error::Error::ExpectedDatabaseSize.to_string())
                 }

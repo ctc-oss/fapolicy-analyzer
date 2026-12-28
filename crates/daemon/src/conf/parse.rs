@@ -32,47 +32,45 @@ fn parse_number(i: &str) -> Result<usize, Error> {
         .map_err(|_| ExpectedNumber)
 }
 
-fn parse_id(i: &str) -> Result<String, Error> {
-    if i.starts_with(|c: char| c.is_ascii_digit()) {
-        parse_number(i)?;
+pub(super) fn valid_id(value: &str) -> bool {
+    if value.starts_with(|c: char| c.is_ascii_digit()) {
+        return parse_number(value).is_ok();
     }
-    parse_string(i)
+    !value.is_empty()
+        && !value.starts_with(['+', '-'])
+        && !value.contains([':', '/', '=', ','])
+        && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn parse_id(value: &str) -> Result<String, Error> {
+    valid_id(value)
+        .then(|| value.to_owned())
+        .ok_or(ExpectedString)
 }
 
 fn nom_str(i: &str) -> IResult<&str, &str> {
     alphanumeric1(i)
 }
 
-fn parse_string(i: &str) -> Result<String, Error> {
-    match nom_str(i) {
-        Ok(("", v)) => v.parse().map_err(|_| ExpectedString),
-        Ok((_, _)) => Err(Unexpected(i.to_string())),
-        Err(_) => Err(General),
-    }
-}
-
 fn parse_trust_backend(i: &str) -> Result<Vec<TrustBackend>, Error> {
-    use TrustBackend::*;
-
-    let mut res = vec![];
-    for s in parse_string_list(i)? {
-        match s.as_str() {
-            "rpmdb" => res.push(Rpm),
-            "file" => res.push(File),
-            "deb" => res.push(Deb),
-            unk => return Err(UnknownTrustBackend(unk.to_string())),
-        }
-    }
-    Ok(res)
+    parse_string_list(i)?
+        .into_iter()
+        .map(|s| match s.as_str() {
+            "rpmdb" => Ok(TrustBackend::Rpm),
+            "file" => Ok(TrustBackend::File),
+            "debdb" => Ok(TrustBackend::Deb),
+            _ => Err(UnknownTrustBackend(s)),
+        })
+        .collect()
 }
 
 fn parse_integrity(i: &str) -> Result<IntegritySource, Error> {
-    match parse_string(i.trim()).as_deref() {
-        Ok("none") => Ok(IntegritySource::None),
-        Ok("hash") => Ok(IntegritySource::Hash),
-        Ok("size") => Ok(IntegritySource::Size),
-        Ok(_) => Err(ExpectedIntegritySource),
-        Err(e) => Err(e.clone()),
+    match i.to_ascii_lowercase().as_str() {
+        "none" => Ok(IntegritySource::None),
+        "size" => Ok(IntegritySource::Size),
+        "ima" => Ok(IntegritySource::Ima),
+        "sha256" => Ok(IntegritySource::Sha256),
+        _ => Err(ExpectedIntegritySource),
     }
 }
 
@@ -124,16 +122,27 @@ fn parse_syslog_format(i: &str) -> Result<Vec<String>, Error> {
     }
 }
 
-fn parse_string_list(i: &str) -> Result<Vec<String>, Error> {
-    match nom_str_list(i) {
-        Ok(("", l)) => Ok(l.into_iter().map(|s| s.to_string()).collect()),
-        Ok((_, _)) => Err(Unexpected(i.to_string())),
-        Err(_) => Err(General),
-    }
+pub(super) fn valid_names(values: &[String]) -> bool {
+    !values.is_empty()
+        && values.iter().all(|name| {
+            !name.is_empty()
+                && !name.contains(['=', '/', ','])
+                && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
 }
 
-fn nom_str_list(i: &str) -> IResult<&str, Vec<&str>> {
-    separated_list0(tag(","), nom_str)(i)
+// The daemon uses strtok_r for both trust and watch_fs. Preserve the
+// original separators in DB::text, but only keep nonempty names here.
+fn parse_string_list(i: &str) -> Result<Vec<String>, Error> {
+    let values: Vec<_> = i
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if !valid_names(&values) {
+        return Err(ExpectedStringList);
+    }
+    Ok(values)
 }
 
 fn nom_syslog_list(i: &str) -> IResult<&str, Vec<&str>> {
@@ -272,7 +281,7 @@ mod tests {
 
     #[test]
     fn test_p2_watch_fs() {
-        // assert_matches!(p2("watch_fs="), Ok(WatchFs(v)) if v.is_empty());
+        assert!(token("watch_fs=").is_err());
         assert_matches!(token("watch_fs=ext2"), Ok(WatchFs(v)) if v.len() == 1);
         assert_matches!(
             token("watch_fs=ext2,ext3"),
@@ -282,7 +291,7 @@ mod tests {
 
     #[test]
     fn test_p2_trust_sources() {
-        // assert_matches!(p2("trust="), Ok(Trust(v)) if v.is_empty());
+        assert!(token("trust=").is_err());
         assert_matches!(token("trust=rpmdb"), Ok(Trust(v)) if v.len() == 1);
         assert_matches!(token("trust=rpmdb,file"), Ok(Trust(v)) if v.len() == 2);
     }
