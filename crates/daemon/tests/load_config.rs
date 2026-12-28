@@ -80,3 +80,48 @@ fn parse_bad_config() {
 fn splits(s: &str) -> Vec<String> {
     s.split(',').map(String::from).collect::<Vec<_>>()
 }
+
+#[test]
+fn round_trip_exact_configuration_text() {
+    use fapolicy_daemon::conf::write;
+    let file = tempfile::NamedTempFile::new().unwrap();
+    for original in [
+        "\n\n  # header  \r\n\t\npermissive    = 0  \r\nuid = nobody",
+        "permissive = 0\n\n\n",
+        "",
+    ] {
+        std::fs::write(file.path(), original).unwrap();
+        let db = from_file(file.path().to_str().unwrap()).unwrap();
+        assert_eq!(db.text(), original);
+        assert_eq!(db.iter().count(), original.lines().count());
+        write::db(&db, file.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), original);
+    }
+}
+
+#[test]
+fn editing_one_value_keeps_the_rest_of_the_input() {
+    use fapolicy_daemon::conf::{ops::Changeset, write};
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let source = "\n# retain spacing  \nuid = nobody\n\npermissive   = 0\n";
+    std::fs::write(file.path(), source).unwrap();
+    let db = from_file(file.path().to_str().unwrap()).unwrap();
+    let edited = db.text().replace("= 0", "= 1");
+    let mut changes = Changeset::default();
+    changes.set(&edited).unwrap();
+    write::db(changes.apply(), file.path()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(file.path()).unwrap(),
+        source.replace("= 0", "= 1")
+    );
+}
+
+#[test]
+fn retain_unrecognized_and_repeated_lines_for_inspection() {
+    use fapolicy_daemon::conf::with_error_message;
+    let raw = "\r\n# heading\nuid = root\nuid = nobody\nunknown = raw!  \nnot an assignment";
+    let db = with_error_message(raw).unwrap();
+    assert_eq!(db.text(), raw);
+    assert_eq!(db.iter().count(), raw.lines().count());
+    assert!(!db.is_valid());
+}

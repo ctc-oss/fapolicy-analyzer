@@ -40,8 +40,12 @@ def test_deserialize_TrustChangeset(action):
     assert actual.serialize() == expected
 
 
-def test_deserialize_ConfigChangeset():
-    expected = {"type": "config", "data": "config"}
+@pytest.mark.parametrize(
+    "text",
+    ["config", "\n  # header  \r\n\r\nuid = root\nuid = nobody\nunknown=raw  ", "uid = root\n\n"],
+)
+def test_deserialize_ConfigChangeset(text):
+    expected = {"type": "config", "data": text}
     actual = Changeset.load(expected)
     assert type(actual) is ConfigChangeset
     assert actual.serialize() == expected

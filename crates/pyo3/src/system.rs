@@ -226,25 +226,31 @@ impl PySystem {
     }
 }
 
-// todo;; this will become more advanced and based on the config object rather than text
 #[pyfunction]
 fn config_difference(lhs: &PySystem, rhs: &PySystem) -> String {
     log::debug!("config_difference");
 
-    let ltxt = lhs.config_text();
-    let rtxt = rhs.config_text();
-    let diff = TextDiff::from_lines(&ltxt, &rtxt);
+    config_diff(&lhs.config_text(), &rhs.config_text())
+}
 
-    let mut diff_lines = vec![];
+fn config_diff(previous: &str, current: &str) -> String {
+    let diff = TextDiff::from_lines(previous, current);
+    let mut output = String::new();
     for line in diff.iter_all_changes() {
-        let sign = match line.tag() {
-            ChangeTag::Delete => "-",
-            ChangeTag::Insert => "+",
-            ChangeTag::Equal => " ",
-        };
-        diff_lines.push(format!("{sign}{line}"));
+        output.push(match line.tag() {
+            ChangeTag::Delete => '-',
+            ChangeTag::Insert => '+',
+            ChangeTag::Equal => ' ',
+        });
+        output.push_str(line.value());
+        if line.missing_newline() {
+            output.push('\n');
+            if line.tag() != ChangeTag::Equal {
+                output.push_str("\\ No newline at end of file\n");
+            }
+        }
     }
-    diff_lines.join("")
+    output
 }
 
 // todo;; this will become more advanced and based on the filter object rather than text
@@ -326,4 +332,15 @@ pub fn init_module(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(checked_system, m)?)?;
     m.add_function(wrap_pyfunction!(rule_identity, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn configuration_diff_preserves_formatting_and_marks_a_missing_line_ending() {
+        assert_eq!(
+            super::config_diff("\n# header  \nuid = root\n", "\n# header  \nuid = root"),
+            " \n # header  \n-uid = root\n+uid = root\n\\ No newline at end of file\n"
+        );
+    }
 }

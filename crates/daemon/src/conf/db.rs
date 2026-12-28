@@ -24,9 +24,19 @@ pub enum Line {
 #[derive(Clone, Debug, Default)]
 pub struct DB {
     lines: Vec<Line>,
+    text: String,
 }
 
 impl DB {
+    pub(super) fn from_text(text: String, lines: Vec<Line>) -> Self {
+        Self { lines, text }
+    }
+
+    /// Original configuration, including whitespace and line endings.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
@@ -45,7 +55,13 @@ impl DB {
 
 impl From<Vec<Line>> for DB {
     fn from(lines: Vec<Line>) -> Self {
-        Self { lines }
+        // Programmatically constructed entries have no original delimiters.
+        let text = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        Self { lines, text }
     }
 }
 

@@ -23,16 +23,13 @@ from gi.repository import Gtk  # isort: skip
 
 
 def filter_config_diff(previous_system, current_system):
-    diffs = config_difference(previous_system, current_system).split("\n")
-    for d in diffs:
-        if (
-            d.startswith("+")
-            and d.split("+")[-1] + "\n" in previous_system.config_text()
-        ) or (
-            d.startswith("-")
-            and d.split("-")[-1].split("\n")[0] in current_system.config_text()
-        ):
-            diffs.remove(d)
+    # Trust the diff tags. A repeated line can be present in both versions.
+    diffs = []
+    for line in config_difference(previous_system, current_system).split("\n"):
+        if line.startswith(("+", "-")):
+            diffs.append(line)
+        elif line.startswith("\\ ") and diffs:
+            diffs[-1] += "\n" + line
     return diffs
 
 
@@ -54,16 +51,9 @@ class ConfigDifferenceDialog(UIBuilderWidget):
         new_store = Gtk.ListStore(str)
         prev_store = Gtk.ListStore(str)
 
-        diffs = filter_config_diff(previous_system, current_system)
-        for d in diffs:
-            if d.startswith("+") and d.split("+")[-1] in current_system.config_text():
-                new_store.append([d])
-            elif d.startswith("-") and d.split("-")[-1] in current_system.config_text():
-                new_store.append([d])
-            elif (
-                d.startswith("-") and d.split("-")[-1] in previous_system.config_text()
-            ):
-                prev_store.append([d])
+        for line in filter_config_diff(previous_system, current_system):
+            store = new_store if line.startswith("+") else prev_store
+            store.append([line])
 
         self.new_list.load_store(new_store)
         self.prev_list.load_store(prev_store)

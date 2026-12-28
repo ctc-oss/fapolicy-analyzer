@@ -95,7 +95,7 @@ impl Resource {
             lines
         }
         match self {
-            Self::Configuration => lines(state.daemon_config.iter()),
+            Self::Configuration => vec![(String::new(), state.daemon_config.text().to_owned())],
             Self::Filter => lines(state.trust_filter_config.iter()),
             Self::Rules => state
                 .rules_db
@@ -127,6 +127,7 @@ impl Resource {
         let valid = match self {
             Self::Configuration => {
                 state.daemon_config.is_valid()
+                    && has_assignment_spacing(state.daemon_config.text())
                     && state
                         .daemon_config
                         .iter()
@@ -210,6 +211,23 @@ impl Resource {
             .map_err(Error::WriteAncillaryFail),
         }
     }
+}
+
+// The editor accepts compact assignments, but the daemon splits on literal spaces.
+// The lossless writer no longer inserts those separators for us.
+fn has_assignment_spacing(text: &str) -> bool {
+    text.split_terminator('\n').all(|raw| {
+        let line = raw.trim_start_matches(' ');
+        if line.is_empty() || line.starts_with('#') {
+            return true;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        line.split(' ')
+            .filter(|s| !s.is_empty())
+            .eq([key.trim(), "=", value.trim()])
+    })
 }
 
 fn valid_record(record: &fapolicy_trust::Trust) -> bool {
