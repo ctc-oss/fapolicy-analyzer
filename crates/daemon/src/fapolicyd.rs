@@ -30,7 +30,7 @@ pub const RPM_DB_PATH: &str = "/var/lib/rpm";
 pub const FIFO_PIPE: &str = "/run/fapolicyd/fapolicyd.fifo";
 pub const START_POLLING_EVENTS_MESSAGE: &str = "Starting to listen for events";
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Version {
     Unknown,
     Release { major: u8, minor: u8, patch: u8 },
