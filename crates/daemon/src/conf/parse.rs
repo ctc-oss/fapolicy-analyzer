@@ -6,19 +6,13 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use nom::branch::alt;
-use nom::bytes::complete::tag;
-use nom::character::complete::alphanumeric1;
-use nom::multi::separated_list0;
-use nom::IResult;
-
 use crate::conf::config::{
     ConfigToken, DatabaseSize, IntegritySource, ResetStrategy, TimingCollection, TrustBackend,
 };
 use crate::conf::error::Error;
 use crate::conf::error::Error::{
-    ExpectedIntegritySource, ExpectedNumber, ExpectedString, ExpectedStringList, General,
-    Unexpected, UnknownTrustBackend,
+    ExpectedIntegritySource, ExpectedNumber, ExpectedString, ExpectedStringList,
+    UnknownTrustBackend,
 };
 
 fn parse_number(i: &str) -> Result<usize, Error> {
@@ -46,10 +40,6 @@ fn parse_id(value: &str) -> Result<String, Error> {
     valid_id(value)
         .then(|| value.to_owned())
         .ok_or(ExpectedString)
-}
-
-fn nom_str(i: &str) -> IResult<&str, &str> {
-    alphanumeric1(i)
 }
 
 fn parse_trust_backend(i: &str) -> Result<Vec<TrustBackend>, Error> {
@@ -114,12 +104,29 @@ fn parse_timing_collection(value: &str) -> Result<TimingCollection, Error> {
     }
 }
 
-fn parse_syslog_format(i: &str) -> Result<Vec<String>, Error> {
-    match nom_syslog_list(i) {
-        Ok(("", l)) => Ok(l.into_iter().map(|s| s.to_string()).collect()),
-        Ok((_, _)) => Err(Unexpected(i.to_string())),
-        Err(_) => Err(General),
+pub(super) const MAX_SYSLOG_FIELDS: usize = 21;
+
+/// policy.c checks for a colon before splitting with strtok_r. Empty tokens
+/// are skipped. Each colon token counts toward the limit.
+pub(super) fn syslog_fields(value: &str) -> Result<impl Iterator<Item = &str>, String> {
+    if !value.contains(':') {
+        return Err("syslog_format requires a ':' between subject and object fields".into());
     }
+    let fields = value.split(',').filter(|s| !s.is_empty());
+    let mut object = false;
+    for field in fields.clone().take(MAX_SYSLOG_FIELDS) {
+        match (object, field) {
+            (_, ":") => object = true,
+            (_, "rule" | "dec" | "perm" | "trust") => (),
+            (false, "auid" | "uid" | "sessionid" | "pid" | "ppid" | "gid" | "comm" | "exe") => (),
+            (true, "path" | "dir" | "device" | "ftype" | "sha256hash" | "filehash" | "mode") => (),
+            _ => {
+                let side = if object { "object" } else { "subject" };
+                return Err(format!("Invalid syslog_format {side} field '{field}'"));
+            }
+        }
+    }
+    Ok(fields)
 }
 
 pub(super) fn valid_names(values: &[String]) -> bool {
@@ -143,10 +150,6 @@ fn parse_string_list(i: &str) -> Result<Vec<String>, Error> {
         return Err(ExpectedStringList);
     }
     Ok(values)
-}
-
-fn nom_syslog_list(i: &str) -> IResult<&str, Vec<&str>> {
-    separated_list0(tag(","), alt((nom_str, tag(":"))))(i)
 }
 
 pub(crate) fn token(i: &str) -> Result<ConfigToken, (&str, &str, Error)> {
@@ -208,8 +211,8 @@ pub(crate) fn token(i: &str) -> Result<ConfigToken, (&str, &str, Error)> {
                 "watch_fs" => parse_string_list(rhs)
                     .map(WatchFs)
                     .map_err(|_| (lhs, rhs, ExpectedStringList)),
-                "syslog_format" => parse_syslog_format(rhs)
-                    .map(SyslogFormat)
+                "syslog_format" => syslog_fields(rhs)
+                    .map(|fields| SyslogFormat(fields.map(str::to_owned).collect()))
                     .map_err(|_| (lhs, rhs, ExpectedStringList)),
                 "uid" => parse_id(rhs)
                     .map(UID)
