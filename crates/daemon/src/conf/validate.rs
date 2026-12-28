@@ -198,9 +198,23 @@ impl DB {
                 Line::Valid(ConfigToken::DbMaxSize(DatabaseSize::Auto)) => {
                     target.requires("db_max_size = auto", (1, 4, 2), &mut emit);
                 }
+                Line::Valid(ConfigToken::ReportInterval(_)) => {
+                    target.requires("report_interval", (1, 3, 3), &mut emit);
+                }
                 Line::Valid(_) => {
                     if let Ok(n) = value.parse::<u32>() {
                         match key {
+                            "do_stat_report" | "detailed_report" if n > 1 => {
+                                let effect = if key == "do_stat_report" && n > 2 {
+                                    "is reset to 1 by the daemon"
+                                } else {
+                                    "is treated as enabled"
+                                };
+                                emit(
+                                    Warning,
+                                    format!("{key}={n} {effect}. Use 0 to disable or 1 to enable."),
+                                );
+                            }
                             "q_size" if n > 10480 => emit(Warning, "q_size exceeds 10480".into()),
                             "subj_cache_size" if n > 16384 => {
                                 emit(Warning, "subj_cache_size exceeds 16384".into())

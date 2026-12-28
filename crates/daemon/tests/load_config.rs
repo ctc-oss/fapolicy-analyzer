@@ -20,8 +20,6 @@ fn parse_default_config() {
     assert_eq!(*x.q_size.get().unwrap(), 800);
     assert_eq!(*x.uid.get().unwrap(), "fapolicyd");
     assert_eq!(*x.gid.get().unwrap(), "fapolicyd");
-    assert!(*x.do_stat_report.get().unwrap());
-    assert!(*x.detailed_report.get().unwrap());
     assert_eq!(*x.db_max_size.get().unwrap(), DatabaseSize::FixedMiB(50));
     assert_eq!(*x.subj_cache_size.get().unwrap(), 1549);
     assert_eq!(*x.obj_cache_size.get().unwrap(), 8191);
@@ -58,7 +56,7 @@ fn parse_empty_config() {
     assert!(x.db_max_size.get().is_none());
     assert!(x.subj_cache_size.get().is_none());
     assert!(x.obj_cache_size.get().is_none());
-    assert!(x.detailed_report.get().is_none());
+    assert_matches!(x.report_interval, Entry::Missing);
     assert!(x.watch_fs.get().is_none());
     assert!(x.trust.get().is_none());
     assert!(x.integrity.get().is_none());
@@ -199,4 +197,94 @@ fn shipped_sizing_defaults_are_versioned_separately_from_parser_support() {
         assert_eq!(config.subj_cache_size.get(), Some(&subject));
     }
     assert!(Config::template_for(&Version::Unknown).is_none());
+}
+
+#[test]
+fn report_interval_appears_in_1_3_3_template() {
+    use fapolicy_daemon::conf::{with_target, Severity, ValidationTarget};
+    use fapolicy_daemon::version::parse_version;
+    let target = |version| ValidationTarget {
+        version,
+        ..Default::default()
+    };
+    let v13 = parse_version("1.3").unwrap();
+    let before = parse_version("1.3.2").unwrap();
+    let after = parse_version("1.3.3").unwrap();
+    assert_matches!(
+        Config::template_for(&before).unwrap().report_interval,
+        Entry::Missing
+    );
+    assert_eq!(
+        Config::template_for(&after).unwrap().report_interval.get(),
+        Some(&0)
+    );
+    let original = include_str!("data/compatibility/v1.3/fapolicyd.conf");
+    let legacy = with_target(original, target(&v13)).unwrap();
+    assert_matches!(Config::from(&legacy).report_interval, Entry::Missing);
+    assert_eq!(legacy.text(), original);
+    assert!(with_target("do_stat_report = 2\n", target(&v13)).is_ok());
+
+    // v1.3.3 added one line to the template shipped with v1.3.2.
+    let template = concat!(include_str!("data/default.conf"), "report_interval = 0\n");
+    let db = with_target(template, target(&after)).unwrap();
+    assert_eq!(Config::from(&db).report_interval.get(), Some(&0));
+    assert!(db.publication_error(target(&after)).is_none());
+    let old = db.publication_error(target(&before)).unwrap();
+    assert_eq!(old.severity, Severity::Error);
+    assert!(old.message.contains("report_interval"));
+    assert_eq!(
+        db.publication_error(Default::default()).unwrap().severity,
+        Severity::DraftOnly
+    );
+}
+
+#[test]
+fn report_settings_preserve_unsigned_values() {
+    use fapolicy_daemon::conf::{with_target, Severity, ValidationTarget};
+    use fapolicy_daemon::fapolicyd::Version;
+    let target = ValidationTarget {
+        version: &Version::Release {
+            major: 2,
+            minor: 0,
+            patch: 3,
+        },
+        ..Default::default()
+    };
+    for n in [0, 1, 2, 3, u32::MAX as usize] {
+        let text = format!("report_interval = 60\ndo_stat_report = {n}\ndetailed_report = {n}\n");
+        let db = with_target(&text, target).unwrap();
+        assert!(db.publication_error(target).is_none());
+        assert_eq!(db.text(), text);
+        let cfg = Config::from(&db);
+        assert_eq!(cfg.do_stat_report.get(), Some(&n));
+        assert_eq!(cfg.detailed_report.get(), Some(&n));
+        assert_eq!(cfg.report_interval.get(), Some(&60));
+        let messages = db.diagnostics(target);
+        if n <= 1 {
+            assert!(messages.is_empty());
+        } else {
+            assert_eq!(messages.len(), 2);
+            assert!(messages.iter().all(|m| m.severity == Severity::Warning));
+            assert_eq!(messages[0].line, 2);
+            assert_eq!(messages[0].message.contains("reset to 1"), n > 2);
+            assert!(messages[1].message.contains("treated as enabled"));
+        }
+    }
+}
+
+#[test]
+fn invalid_report_numbers_remain_visible() {
+    use fapolicy_daemon::conf::ops::Changeset;
+    for raw in ["-1", "+1", "1s", "4294967296"] {
+        let text =
+            format!("report_interval = {raw}\ndo_stat_report = {raw}\ndetailed_report = {raw}\n");
+        let mut draft = Changeset::default();
+        let db = draft.set(&text).unwrap();
+        assert!(!db.is_valid());
+        assert_eq!(db.text(), text);
+        let cfg = Config::from(db);
+        for entry in [cfg.report_interval, cfg.do_stat_report, cfg.detailed_report] {
+            assert_matches!(entry, Entry::Invalid(value) if value == raw);
+        }
+    }
 }

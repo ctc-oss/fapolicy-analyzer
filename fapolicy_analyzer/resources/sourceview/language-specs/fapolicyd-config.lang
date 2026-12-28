@@ -50,6 +50,7 @@
             <keyword>syslog_format</keyword>
             <keyword>rpm_sha256_only</keyword>
             <keyword>allow_filesystem_mark</keyword>
+            <keyword>report_interval</keyword>
         </context>
 
         <context id="fapolicyd-config">

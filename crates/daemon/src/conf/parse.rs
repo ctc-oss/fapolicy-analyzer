@@ -15,17 +15,9 @@ use nom::IResult;
 use crate::conf::config::{ConfigToken, DatabaseSize, IntegritySource, TrustBackend};
 use crate::conf::error::Error;
 use crate::conf::error::Error::{
-    ExpectedBool, ExpectedIntegritySource, ExpectedNumber, ExpectedString, ExpectedStringList,
-    General, Unexpected, UnknownTrustBackend,
+    ExpectedIntegritySource, ExpectedNumber, ExpectedString, ExpectedStringList, General,
+    Unexpected, UnknownTrustBackend,
 };
-
-fn parse_bool(i: &str) -> Result<bool, Error> {
-    match parse_number(i)? {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(ExpectedBool),
-    }
-}
 
 fn parse_number(i: &str) -> Result<usize, Error> {
     // The daemon reads unsigned int, even on 64-bit hosts. Rust's integer
@@ -118,12 +110,6 @@ pub(crate) fn token(i: &str) -> Result<ConfigToken, (&str, &str, Error)> {
                 "permissive" => parse_number(rhs)
                     .map(|n| Permissive(n != 0))
                     .map_err(|_| (lhs, rhs, ExpectedNumber)),
-                "do_stat_report" => parse_bool(rhs)
-                    .map(DoStatReport)
-                    .map_err(|_| (lhs, rhs, ExpectedBool)),
-                "detailed_report" => parse_bool(rhs)
-                    .map(DetailedReport)
-                    .map_err(|_| (lhs, rhs, ExpectedBool)),
                 "rpm_sha256_only" => parse_number(rhs)
                     .map(|n| RpmSha256Only(n == 1))
                     .map_err(|_| (lhs, rhs, ExpectedNumber)),
@@ -131,6 +117,15 @@ pub(crate) fn token(i: &str) -> Result<ConfigToken, (&str, &str, Error)> {
                     .map(|n| AllowFsMark(n == 1))
                     .map_err(|_| (lhs, rhs, ExpectedNumber)),
                 // numbers
+                "do_stat_report" => parse_number(rhs)
+                    .map(DoStatReport)
+                    .map_err(|_| (lhs, rhs, ExpectedNumber)),
+                "detailed_report" => parse_number(rhs)
+                    .map(DetailedReport)
+                    .map_err(|_| (lhs, rhs, ExpectedNumber)),
+                "report_interval" => parse_number(rhs)
+                    .map(ReportInterval)
+                    .map_err(|_| (lhs, rhs, ExpectedNumber)),
                 "nice_val" => parse_number(rhs)
                     .and_then(|n| {
                         if n <= 20 {
@@ -185,16 +180,7 @@ mod tests {
 
     use crate::conf::config::ConfigToken::*;
     use crate::conf::error::Error;
-    use crate::conf::parse::{parse_bool, token};
-
-    #[test]
-    fn test_parse_bool() {
-        assert_matches!(parse_bool("0"), Ok(false));
-        assert_matches!(parse_bool("1"), Ok(true));
-        assert_matches!(parse_bool("2"), Err(_));
-        assert_matches!(parse_bool("x"), Err(_));
-        assert_matches!(parse_bool(""), Err(_));
-    }
+    use crate::conf::parse::token;
 
     #[test]
     fn test_p2_malformed_config() {

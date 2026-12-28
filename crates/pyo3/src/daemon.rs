@@ -489,7 +489,7 @@ mod tests {
     #[test]
     fn test_conf_to_text_valid_multi() {
         let a = Valid(Permissive(true));
-        let b = Valid(DoStatReport(false));
+        let b = Valid(DoStatReport(0));
         let f: DB = vec![a, b].into();
         assert_eq!(
             conf_to_text(&f),
@@ -501,13 +501,13 @@ mod tests {
     fn test_final_assignment_with_unknown_version() {
         let b = BlankLine;
         let c = Comment("Foo".to_owned());
-        let v = Valid(DoStatReport(false));
+        let v = Valid(DoStatReport(0));
         let f: DB = vec![b, c, v].into();
         let info = conf_info(&f, &Version::Unknown);
         assert_eq!(info.len(), 1);
         assert_eq!(info[0].category, "w");
         assert!(info[0].message.contains("Line 3: Add a final newline"));
-        let terminated: DB = vec![Valid(DoStatReport(false)), BlankLine].into();
+        let terminated: DB = vec![Valid(DoStatReport(0)), BlankLine].into();
         assert!(conf_info(&terminated, &Version::Unknown).is_empty());
     }
 
