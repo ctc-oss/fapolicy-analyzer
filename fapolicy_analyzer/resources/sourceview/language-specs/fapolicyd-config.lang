@@ -46,6 +46,7 @@
             <keyword>subj_cache_size</keyword>
             <keyword>obj_cache_size</keyword>
             <keyword>watch_fs</keyword>
+            <keyword>ignore_mounts</keyword>
             <keyword>trust</keyword>
             <keyword>integrity</keyword>
             <keyword>syslog_format</keyword>
