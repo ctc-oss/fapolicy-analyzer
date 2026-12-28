@@ -42,6 +42,7 @@ fn fixture() -> (TempDir, State) {
         trust_filter_config: fapolicy_trust::filter::read::file(&file("filter")).unwrap(),
         rules_db: fapolicy_rules::read::load_rules_db(&file("rules.d")).unwrap(),
         daemon_version: Version::Unknown,
+        worker_limits: None,
         trust_db: Default::default(),
         users: vec![],
         groups: vec![],
@@ -524,4 +525,28 @@ fn failed_trust_reads_return_an_error_without_a_partial_draft() {
     assert!(base.try_apply_trust_changes(changes).is_err());
     assert!(base.trust_db.is_empty());
     no_writes(&base).unwrap();
+}
+
+#[test]
+fn worker_limit_failure_prevents_writes_and_service_stop() {
+    let (dir, mut state) = fixture();
+    state.daemon_version = Version::Release {
+        major: 2,
+        minor: 0,
+        patch: 3,
+    };
+    let text = "decision_threads = 4\n";
+    assert!(deployment_plan(&config(&state, text)).is_ok());
+    state.worker_limits = Some(fapolicy_daemon::conf::WorkerLimits {
+        online_cpus: Some(2),
+        max_open_files: Some(65536),
+        memory_budget: Some(1 << 30),
+    });
+    let draft = config(&state, text);
+    assert!(deployment_plan(&draft)
+        .unwrap_err()
+        .to_string()
+        .contains("CPU count of 2"));
+    assert!(no_writes(&draft).is_err());
+    assert!(!dir.path().join("private").exists());
 }

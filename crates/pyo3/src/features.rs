@@ -8,6 +8,7 @@
 
 use crate::daemon::version_string;
 use fapolicy_daemon::cli::SystemRunner;
+use fapolicy_daemon::conf::WorkerLimits;
 use fapolicy_daemon::fapolicyd::Version;
 use fapolicy_daemon::version::{parse_version, Capabilities, Support, TrustFormat, VersionSource};
 use pyo3::exceptions::PyValueError;
@@ -25,6 +26,7 @@ fn status(value: Support) -> &'static str {
 #[pyclass(module = "daemon", name = "DaemonCapabilities", frozen)]
 pub struct PyDaemonCapabilities {
     pub(crate) rs: Capabilities,
+    pub(crate) workers: Option<WorkerLimits>,
 }
 
 #[pymethods]
@@ -118,7 +120,10 @@ fn fapolicyd_capabilities(
         }
         (false, None) => py.detach(|| Capabilities::probe(&SystemRunner::default())),
     };
-    Ok(PyDaemonCapabilities { rs })
+    Ok(PyDaemonCapabilities {
+        rs,
+        workers: (!offline).then(WorkerLimits::local),
+    })
 }
 
 /// Indicates whether the audit capability is available on this platform

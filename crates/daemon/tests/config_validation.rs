@@ -114,6 +114,7 @@ fn large_caches_and_reset_values_are_warnings() {
         },
         rpm: Some(true),
         filesystem_mark: Some(true),
+        ..Default::default()
     };
     for (name, bound) in [
         ("q_size", 10480),
@@ -122,7 +123,8 @@ fn large_caches_and_reset_values_are_warnings() {
     ] {
         assert!(parse(&format!("{name} = {bound}"))
             .diagnostics(target)
-            .is_empty());
+            .iter()
+            .all(|d| d.severity == Severity::Info));
         let db = parse(&format!("{name} = {}", bound + 1));
         assert_eq!(db.diagnostics(target)[0].severity, Severity::Warning);
         assert!(db.publication_error(target).is_none());
@@ -154,4 +156,154 @@ fn large_caches_and_reset_values_are_warnings() {
     assert!(ignored.first_error(target).is_some());
     assert!(ignored.publication_error(unsupported).is_none());
     assert_eq!(ignored.diagnostics(unsupported).len(), 2);
+}
+
+#[test]
+fn worker_checks_use_target_limits_and_complete_input() {
+    use fapolicy_daemon::conf::WorkerLimits;
+    let limits = WorkerLimits {
+        online_cpus: Some(32),
+        max_open_files: Some(65536),
+        memory_budget: Some(1 << 30),
+    };
+    let check = |text: &str, workers| {
+        parse(text).publication_error(ValidationTarget {
+            version: &Version::Release {
+                major: 2,
+                minor: 0,
+                patch: 3,
+            },
+            workers: Some(workers),
+            ..Default::default()
+        })
+    };
+    let four = "# four workers\ndecision_threads = 4\n";
+    assert!(check("decision_threads = 32\n", limits).is_none());
+    let error = check(
+        four,
+        WorkerLimits {
+            online_cpus: Some(2),
+            ..limits
+        },
+    )
+    .unwrap();
+    assert_eq!(error.line, 2);
+    assert!(error.message.contains("CPU count of 2"));
+    assert!(check(
+        four,
+        WorkerLimits {
+            online_cpus: None,
+            ..limits
+        }
+    )
+    .is_some());
+    assert!(check(
+        four,
+        WorkerLimits {
+            max_open_files: None,
+            ..limits
+        }
+    )
+    .is_some());
+
+    let floor = WorkerLimits {
+        max_open_files: Some(1024),
+        ..limits
+    };
+    assert!(check(&format!("{four}q_size = 4080\n"), floor).is_none());
+    assert!(check(&format!("q_size = 4081\n{four}"), floor)
+        .unwrap()
+        .message
+        .contains("16388 file descriptors"));
+    assert!(check("q_size = 16321\n", floor).is_some()); // implicit single worker
+
+    let implicit = check("subj_cache_size = 4099\nq_size = 20000\n", floor).unwrap();
+    assert_eq!(implicit.line, 2);
+    assert!(check(
+        "permissive = 0\n",
+        WorkerLimits {
+            memory_budget: Some(0),
+            ..limits
+        }
+    )
+    .is_none());
+
+    // Measured with worker_memory_estimate in daemon-config.c (2.0–2.0.3).
+    if cfg!(all(target_pointer_width = "64", target_env = "gnu")) {
+        assert!(check(
+            "permissive = 0\n",
+            WorkerLimits {
+                memory_budget: Some(570247),
+                ..limits
+            }
+        )
+        .is_some());
+        let text = format!("{four}q_size = 824\n");
+        assert!(check(
+            &text,
+            WorkerLimits {
+                memory_budget: Some(2_285_600),
+                ..limits
+            }
+        )
+        .is_none());
+        let error = check(
+            &text,
+            WorkerLimits {
+                memory_budget: Some(2_285_599),
+                ..limits
+            },
+        )
+        .unwrap();
+        assert!(error.message.contains("2285600 bytes"));
+        let largest = "decision_threads = 32\nq_size = 4294967295\nsubj_cache_size = 4294967295\nobj_cache_size = 4294967295\n";
+        assert!(check(
+            largest,
+            WorkerLimits {
+                max_open_files: Some(u64::MAX),
+                ..limits
+            }
+        )
+        .unwrap()
+        .message
+        .contains("18382460554112 bytes"));
+    }
+}
+
+#[test]
+fn implicit_worker_sizes_have_offline_guidance() {
+    let notes = parse("q_size = 800\n").diagnostics(ValidationTarget {
+        version: &Version::Release {
+            major: 2,
+            minor: 0,
+            patch: 0,
+        },
+        ..Default::default()
+    });
+    assert!(notes.iter().any(|d| d.message.contains("Per worker")));
+    assert!(notes
+        .iter()
+        .any(|d| d.message.contains("limits are unknown")));
+    assert!(notes.iter().all(|d| d.severity == Severity::Info));
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn constructed_tokens_cannot_bypass_numeric_bounds() {
+    use fapolicy_daemon::conf::{
+        config::{ConfigToken::*, DatabaseSize},
+        Line,
+    };
+    for token in [
+        QSize(usize::MAX),
+        SubjCacheSize(usize::MAX),
+        ObjCacheSize(usize::MAX),
+        DoStatReport(usize::MAX),
+        DetailedReport(usize::MAX),
+        ReportInterval(usize::MAX),
+        DbMaxSize(DatabaseSize::FixedMiB(usize::MAX)),
+    ] {
+        let db = DB::from(vec![Line::Valid(token)]);
+        assert!(db.first_error(ValidationTarget::default()).is_some());
+    }
 }

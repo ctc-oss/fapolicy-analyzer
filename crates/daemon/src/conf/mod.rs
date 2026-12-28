@@ -15,7 +15,10 @@ pub mod ops;
 mod parse;
 mod read;
 mod validate;
+mod workers;
 pub mod write;
+
+pub use workers::WorkerLimits;
 
 pub use db::*;
 pub use load::file as from_file;

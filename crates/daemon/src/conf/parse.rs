@@ -159,6 +159,11 @@ pub(crate) fn token(i: &str) -> Result<ConfigToken, (&str, &str, Error)> {
                         }
                     })
                     .map_err(|_| (lhs, rhs, ExpectedNumber)),
+                "decision_threads" => parse_number(rhs)
+                    .ok()
+                    .filter(|n| (1..=32).contains(n))
+                    .map(DecisionThreads)
+                    .ok_or((lhs, rhs, Error::ExpectedDecisionThreads)),
                 "q_size" => parse_number(rhs)
                     .map(QSize)
                     .map_err(|_| (lhs, rhs, ExpectedNumber)),

@@ -64,3 +64,20 @@ fn corruption_identifies_release_and_file() {
     assert!(error.contains("v1.6/fapolicyd.conf"));
     assert!(error.contains("db_max_size"));
 }
+
+#[test]
+fn shipped_settings_are_valid_and_round_trip_on_their_own_release() {
+    use fapolicy_daemon::conf::{with_target, ValidationTarget};
+    use fapolicy_daemon::version::parse_version;
+    for tag in ["v1.3", "v1.5", "v1.6", "v2.0.3"] {
+        let data = load(tag);
+        let version = parse_version(&tag[1..]).unwrap();
+        let target = ValidationTarget {
+            version: &version,
+            ..Default::default()
+        };
+        let db = with_target(&data.config, target).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        assert_eq!(db.text(), data.config);
+        assert!(db.publication_error(target).is_none());
+    }
+}
