@@ -33,6 +33,9 @@ pub enum Error {
     #[error("Expected unsigned decimal number")]
     ExpectedNumber,
 
+    #[error("decision_threads must be an integer from 1 through 32")]
+    ExpectedDecisionThreads,
+
     #[error("Expected db_max_size to be auto or an unsigned size in MiB")]
     ExpectedDatabaseSize,
 

@@ -37,6 +37,7 @@
             <keyword>permissive</keyword>
             <keyword>nice_val</keyword>
             <keyword>q_size</keyword>
+            <keyword>decision_threads</keyword>
             <keyword>uid</keyword>
             <keyword>gid</keyword>
             <keyword>do_stat_report</keyword>

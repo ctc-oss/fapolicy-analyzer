@@ -106,6 +106,7 @@ pub struct Config {
     pub permissive: Entry<bool>,
     pub nice_val: Entry<usize>,
     pub q_size: Entry<usize>,
+    pub decision_threads: Entry<usize>,
     pub uid: Entry<String>,
     pub gid: Entry<String>,
     /// Configured shutdown report value, before the daemon resets values above 2.
@@ -161,6 +162,11 @@ impl Config {
         }
         Some(Self {
             q_size: Valid(if release < (1, 3, 2) { 640 } else { 800 }),
+            decision_threads: if release >= (2, 0, 0) {
+                Valid(1)
+            } else {
+                Entry::Missing
+            },
             db_max_size: Valid(if release < (1, 3, 5) {
                 FixedMiB(50)
             } else if release < (1, 6, 0) {
@@ -194,6 +200,7 @@ impl Config {
             permissive: Missing,
             nice_val: Missing,
             q_size: Missing,
+            decision_threads: Missing,
             uid: Missing,
             gid: Missing,
             do_stat_report: Missing,
@@ -220,6 +227,7 @@ impl Config {
             Permissive(v) => self.permissive = Valid(v),
             NiceVal(v) => self.nice_val = Valid(v),
             QSize(v) => self.q_size = Valid(v),
+            DecisionThreads(v) => self.decision_threads = Valid(v),
             UID(v) => self.uid = Valid(v),
             GID(v) => self.gid = Valid(v),
             DoStatReport(v) => self.do_stat_report = Valid(v),
@@ -245,6 +253,7 @@ impl Config {
             "permissive" => self.permissive = Invalid(v.to_string()),
             "nice_val" => self.nice_val = Invalid(v.to_string()),
             "q_size" => self.q_size = Invalid(v.to_string()),
+            "decision_threads" => self.decision_threads = Invalid(v.to_string()),
             "uid" => self.uid = Invalid(v.to_string()),
             "gid" => self.gid = Invalid(v.to_string()),
             "do_stat_report" => self.do_stat_report = Invalid(v.to_string()),
@@ -289,6 +298,7 @@ pub enum ConfigToken {
     Permissive(bool),
     NiceVal(usize),
     QSize(usize),
+    DecisionThreads(usize),
     UID(String),
     GID(String),
     DoStatReport(usize),
@@ -314,6 +324,7 @@ impl Default for Config {
             permissive: Valid(false),
             nice_val: Valid(14),
             q_size: Valid(800),
+            decision_threads: Entry::Missing,
             uid: Valid("fapolicyd".to_string()),
             gid: Valid("fapolicyd".to_string()),
             do_stat_report: Valid(1),
@@ -359,6 +370,7 @@ impl Display for ConfigToken {
             Permissive(v) => f.write_fmt(format_args!("{} = {}", Key::Permissive, bstr(v))),
             NiceVal(v) => f.write_fmt(format_args!("{} = {}", Key::NiceVal, v)),
             QSize(v) => f.write_fmt(format_args!("{} = {}", Key::QSize, v)),
+            DecisionThreads(v) => write!(f, "{} = {v}", Key::DecisionThreads),
             UID(v) => f.write_fmt(format_args!("{} = {}", Key::UID, v)),
             GID(v) => f.write_fmt(format_args!("{} = {}", Key::GID, v)),
             DoStatReport(v) => f.write_fmt(format_args!("{} = {}", Key::DoStatReport, v)),

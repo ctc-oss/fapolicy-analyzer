@@ -72,3 +72,21 @@ def test_config_diagnostics_agree_for_offline_target():
     assert changes.is_valid()
     assert changes.text() == text
     assert conf_text_error_check("nice_val = 21") is not None
+
+
+def test_worker_validation_uses_the_selected_target():
+    changes = ConfigChangeset()
+    text = "decision_threads = 32\nq_size = 800\n"
+    changes.parse(text)
+    legacy = fapolicyd_capabilities(offline=True, version="1.6")
+    changes.set_capabilities(legacy)
+    assert not changes.is_valid()
+    assert "decision_threads" in conf_text_error_check(text, capabilities=legacy)
+    modern = fapolicyd_capabilities(offline=True, version="2.0.3")
+    changes.set_capabilities(modern)
+    assert changes.is_valid()
+    assert changes.text() == text
+    notes = [d.message for d in changes.config_info() if d.category == "i"]
+    assert any("Per worker" in message for message in notes)
+    assert any("unknown" in message for message in notes)
+    assert conf_text_error_check(text, capabilities=modern) is None

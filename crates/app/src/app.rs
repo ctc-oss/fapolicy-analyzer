@@ -6,14 +6,14 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde::Serialize;
 
 use fapolicy_analyzer::users::{read_groups, read_users, Group, User};
 use fapolicy_daemon::conf::ops::Changeset as ConfChanges;
-use fapolicy_daemon::conf::DB as ConfDB;
+use fapolicy_daemon::conf::{ValidationTarget, WorkerLimits, DB as ConfDB};
 use fapolicy_daemon::fapolicyd::Version;
 use fapolicy_rules::db::DB as RulesDB;
 use fapolicy_rules::ops::Changeset as RuleChanges;
@@ -40,7 +40,15 @@ pub struct State {
     pub groups: Vec<Group>,
     pub daemon_config: ConfDB,
     pub daemon_version: Version,
+    pub(crate) worker_limits: Option<WorkerLimits>,
     pub trust_filter_config: FilterDB,
+}
+
+// Match the path checks used during deployment, including redundant
+// separators and "." components. Other files may describe another host.
+fn is_local_config(path: &str) -> bool {
+    std::path::absolute(path)
+        .is_ok_and(|p| p == Path::new(fapolicy_daemon::fapolicyd::CONFIG_FILE_PATH))
 }
 
 impl State {
@@ -53,6 +61,7 @@ impl State {
             users: vec![],
             groups: vec![],
             daemon_config: ConfDB::default(),
+            worker_limits: None,
             daemon_version: fapolicy_daemon::version(),
             trust_filter_config: FilterDB::default(),
         }
@@ -74,6 +83,7 @@ impl State {
             users: read_users()?,
             groups: read_groups()?,
             daemon_config: fapolicy_daemon::conf::from_file(&cfg.system.config_file_path)?,
+            worker_limits: is_local_config(&cfg.system.config_file_path).then(WorkerLimits::local),
             daemon_version: fapolicy_daemon::version(),
             trust_filter_config: fapolicy_trust::filter::read::file(
                 &cfg.system.trust_filter_conf_path,
@@ -81,6 +91,15 @@ impl State {
         };
         state.history.initialize(&state)?;
         Ok(state)
+    }
+
+    /// Both the editor and publication use the selected system's observations.
+    pub fn config_target(&self) -> ValidationTarget<'_> {
+        ValidationTarget {
+            version: &self.daemon_version,
+            workers: self.worker_limits,
+            ..Default::default()
+        }
     }
 
     pub fn load_checked(cfg: &All) -> Result<State, Error> {
@@ -138,5 +157,17 @@ impl Default for Config {
         Self {
             data_dir: data_dir(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local_config;
+
+    #[test]
+    fn equivalent_system_paths_use_local_limits() {
+        assert!(is_local_config("/etc/fapolicyd/fapolicyd.conf"));
+        assert!(is_local_config("/etc//fapolicyd/./fapolicyd.conf"));
+        assert!(!is_local_config("/tmp/etc/fapolicyd/fapolicyd.conf"));
     }
 }

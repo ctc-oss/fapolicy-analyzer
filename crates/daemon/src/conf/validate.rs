@@ -19,6 +19,8 @@ pub struct ValidationTarget<'a> {
     pub version: &'a Version,
     pub rpm: Option<bool>,
     pub filesystem_mark: Option<bool>,
+    /// Only a live target supplies host limits. Offline files have none.
+    pub workers: Option<super::WorkerLimits>,
 }
 
 impl Default for ValidationTarget<'_> {
@@ -27,6 +29,7 @@ impl Default for ValidationTarget<'_> {
             version: &Version::Unknown,
             rpm: None,
             filesystem_mark: None,
+            workers: None,
         }
     }
 }
@@ -61,6 +64,7 @@ impl ValidationTarget<'_> {
 pub enum Severity {
     Error,
     Warning,
+    Info,
     /// Editable syntax which must be corrected before publication.
     DraftOnly,
 }
@@ -88,7 +92,7 @@ impl DB {
     pub fn publication_error(&self, target: ValidationTarget<'_>) -> Option<Diagnostic> {
         self.diagnostics(target)
             .into_iter()
-            .find(|item| item.severity != Severity::Warning)
+            .find(|item| matches!(item.severity, Severity::Error | Severity::DraftOnly))
     }
 
     pub fn diagnostics(&self, target: ValidationTarget<'_>) -> Vec<Diagnostic> {
@@ -194,6 +198,25 @@ impl DB {
                 Line::Invalid { k, .. } if k == "db_max_size" => {
                     emit(Error, super::error::Error::ExpectedDatabaseSize.to_string())
                 }
+                Line::Invalid { k, .. } if k == "decision_threads" => emit(
+                    Error,
+                    super::error::Error::ExpectedDecisionThreads.to_string(),
+                ),
+                // DB::from(Vec<Line>) accepts tokens constructed without the parser.
+                Line::Valid(
+                    ConfigToken::QSize(n)
+                    | ConfigToken::SubjCacheSize(n)
+                    | ConfigToken::ObjCacheSize(n)
+                    | ConfigToken::DoStatReport(n)
+                    | ConfigToken::DetailedReport(n)
+                    | ConfigToken::ReportInterval(n)
+                    | ConfigToken::DbMaxSize(DatabaseSize::FixedMiB(n)),
+                ) if u32::try_from(*n).is_err() => {
+                    emit(Error, format!("{key} exceeds the unsigned 32-bit limit"));
+                }
+                Line::Valid(ConfigToken::DecisionThreads(_)) => {
+                    target.requires("decision_threads", (2, 0, 0), &mut emit);
+                }
                 Line::Invalid { k, .. } if k == "reset_strategy" => emit(
                     Error,
                     super::error::Error::ExpectedResetStrategy.to_string(),
@@ -250,6 +273,11 @@ impl DB {
                 }
                 _ => (),
             }
+        }
+        if matches!(target.version, Version::Release { major: 2.., .. })
+            && !result.iter().any(|item| item.severity == Error)
+        {
+            super::workers::validate(self, target.workers, &mut result);
         }
         result
     }

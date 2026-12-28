@@ -126,11 +126,7 @@ impl Resource {
         use fapolicy_trust::filter::Line as Filter;
         let valid = match self {
             Self::Configuration => {
-                let target = fapolicy_daemon::conf::ValidationTarget {
-                    version: &state.daemon_version,
-                    ..Default::default()
-                };
-                if let Some(error) = state.daemon_config.publication_error(target) {
+                if let Some(error) = state.daemon_config.publication_error(state.config_target()) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!("Invalid configuration. {error}"),

@@ -8,7 +8,7 @@
 use crate::features::PyDaemonCapabilities;
 use crate::system::PySystem;
 use fapolicy_daemon::conf::ops::Changeset;
-use fapolicy_daemon::conf::{Severity, ValidationTarget};
+use fapolicy_daemon::conf::{Severity, ValidationTarget, WorkerLimits};
 use fapolicy_daemon::fapolicyd::Version;
 use fapolicy_daemon::stats::{Rec, RecTs};
 use fapolicy_daemon::svc::State::{Active, Inactive};
@@ -166,22 +166,19 @@ impl PyConfigInfo {
     }
 }
 
-pub(crate) fn conf_info(db: &conf::DB, version: &Version) -> Vec<PyConfigInfo> {
-    db.diagnostics(ValidationTarget {
-        version,
-        ..Default::default()
-    })
-    .into_iter()
-    .map(|item| PyConfigInfo {
-        category: if item.severity == Severity::Error {
-            "e"
-        } else {
-            "w"
-        }
-        .to_owned(),
-        message: item.to_string(),
-    })
-    .collect()
+pub(crate) fn conf_info(db: &conf::DB, target: ValidationTarget<'_>) -> Vec<PyConfigInfo> {
+    db.diagnostics(target)
+        .into_iter()
+        .map(|item| PyConfigInfo {
+            category: match item.severity {
+                Severity::Error => "e",
+                Severity::Info => "i",
+                Severity::Warning | Severity::DraftOnly => "w",
+            }
+            .to_owned(),
+            message: item.to_string(),
+        })
+        .collect()
 }
 
 /// A mutable collection of config changes
@@ -190,11 +187,25 @@ pub(crate) fn conf_info(db: &conf::DB, version: &Version) -> Vec<PyConfigInfo> {
 pub struct PyChangeset {
     rs: Changeset,
     version: Option<Version>,
+    workers: Option<WorkerLimits>,
+}
+
+impl PyChangeset {
+    fn target(&self) -> ValidationTarget<'_> {
+        ValidationTarget {
+            version: self.version.as_ref().unwrap_or(&Version::Unknown),
+            workers: self.workers,
+            ..Default::default()
+        }
+    }
 }
 
 impl From<Changeset> for PyChangeset {
     fn from(rs: Changeset) -> Self {
-        Self { rs, version: None }
+        Self {
+            rs,
+            ..Self::default()
+        }
     }
 }
 
@@ -213,12 +224,15 @@ impl PyChangeset {
 
     /// Reuse the selected system's version without probing on editor updates.
     fn set_target(&mut self, system: &PySystem) {
-        self.version = Some(system.rs.daemon_version.clone());
+        let target = system.rs.config_target();
+        self.version = Some(target.version.clone());
+        self.workers = target.workers;
     }
 
     /// Validate a draft against an explicit target without probing the host.
     fn set_capabilities(&mut self, capabilities: &PyDaemonCapabilities) {
         self.version = Some(capabilities.rs.version.clone());
+        self.workers = capabilities.workers;
     }
 
     fn parse(&mut self, text: &str) -> PyResult<()> {
@@ -233,20 +247,11 @@ impl PyChangeset {
     }
 
     fn config_info(&self) -> Vec<PyConfigInfo> {
-        conf_info(
-            self.rs.get(),
-            self.version.as_ref().unwrap_or(&Version::Unknown),
-        )
+        conf_info(self.rs.get(), self.target())
     }
 
     fn is_valid(&self) -> bool {
-        self.rs
-            .get()
-            .first_error(ValidationTarget {
-                version: self.version.as_ref().unwrap_or(&Version::Unknown),
-                ..Default::default()
-            })
-            .is_none()
+        self.rs.get().first_error(self.target()).is_none()
     }
 }
 
@@ -254,6 +259,7 @@ impl PyChangeset {
 #[pyo3(signature = (txt, *, capabilities=None))]
 fn conf_text_error_check(txt: &str, capabilities: Option<&PyDaemonCapabilities>) -> Option<String> {
     let target = ValidationTarget {
+        workers: capabilities.and_then(|c| c.workers),
         version: capabilities
             .map(|c| &c.rs.version)
             .unwrap_or(&Version::Unknown),
@@ -462,7 +468,6 @@ mod tests {
     use fapolicy_daemon::conf::config::ConfigToken::{DoStatReport, Permissive};
     use fapolicy_daemon::conf::Line::*;
     use fapolicy_daemon::conf::DB;
-    use fapolicy_daemon::fapolicyd::Version;
 
     #[test]
     fn test_conf_to_text_blank_lines() {
@@ -503,12 +508,12 @@ mod tests {
         let c = Comment("Foo".to_owned());
         let v = Valid(DoStatReport(0));
         let f: DB = vec![b, c, v].into();
-        let info = conf_info(&f, &Version::Unknown);
+        let info = conf_info(&f, Default::default());
         assert_eq!(info.len(), 1);
         assert_eq!(info[0].category, "w");
         assert!(info[0].message.contains("Line 3: Add a final newline"));
         let terminated: DB = vec![Valid(DoStatReport(0)), BlankLine].into();
-        assert!(conf_info(&terminated, &Version::Unknown).is_empty());
+        assert!(conf_info(&terminated, Default::default()).is_empty());
     }
 
     #[test]
@@ -519,7 +524,7 @@ mod tests {
         };
         let f: DB = vec![a].into();
         assert_eq!(
-            conf_info(&f, &Version::Unknown),
+            conf_info(&f, Default::default()),
             vec![PyConfigInfo {
                 category: "e".to_owned(),
                 message: "Line 1: Invalid: x=y".to_owned(),
@@ -532,7 +537,7 @@ mod tests {
         let a = Malformed("googlygak".to_owned());
         let f: DB = vec![a].into();
         assert_eq!(
-            conf_info(&f, &Version::Unknown),
+            conf_info(&f, Default::default()),
             vec![PyConfigInfo {
                 category: "e".to_owned(),
                 message: "Line 1: Malformed: googlygak".to_owned(),
@@ -545,7 +550,7 @@ mod tests {
         let a = Duplicate(Permissive(true));
         let f: DB = vec![a].into();
         assert_eq!(
-            conf_info(&f, &Version::Unknown),
+            conf_info(&f, Default::default()),
             vec![PyConfigInfo {
                 category: "e".to_string(),
                 message: "Line 1: Duplicated: permissive = 1".to_string(),
@@ -562,7 +567,7 @@ mod tests {
         let b = Malformed("googlygak".to_owned());
         let f: DB = vec![a, b].into();
         assert_eq!(
-            conf_info(&f, &Version::Unknown),
+            conf_info(&f, Default::default()),
             vec![
                 PyConfigInfo {
                     category: "e".to_string(),

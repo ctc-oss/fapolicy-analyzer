@@ -385,3 +385,55 @@ fn metrics_modes_distinguish_missing_and_invalid_settings() {
     assert!(diagnostics[0].message.contains("never, auto or manual"));
     assert!(diagnostics[1].message.contains("off or manual"));
 }
+
+#[test]
+fn decision_workers_distinguish_missing_invalid_and_explicit_counts() {
+    use fapolicy_daemon::conf::{ops::Changeset, Severity, ValidationTarget};
+    use fapolicy_daemon::version::parse_version;
+    let mut changes = Changeset::default();
+    let old = parse_version("1.6").unwrap();
+    let new = parse_version("2.0").unwrap();
+    assert_matches!(
+        Config::template_for(&old).unwrap().decision_threads,
+        Entry::Missing
+    );
+    assert_eq!(
+        Config::template_for(&new).unwrap().decision_threads.get(),
+        Some(&1)
+    );
+    let db = changes.set("q_size = 800\n").unwrap();
+    assert_matches!(Config::from(db).decision_threads, Entry::Missing);
+    for bad in ["0", "33", "-1", "1junk", "4294967296"] {
+        let text = format!("# draft\ndecision_threads = {bad}\n");
+        let db = changes.set(&text).unwrap();
+        assert_eq!(db.text(), text);
+        assert_matches!(Config::from(db).decision_threads, Entry::Invalid(raw) if raw == bad);
+        assert_eq!(db.first_error(Default::default()).unwrap().line, 2);
+    }
+    for n in [1, 32] {
+        let text = format!("decision_threads = {n}");
+        let db = changes.set(&(text.clone() + "\n")).unwrap();
+        assert_eq!(db.iter().next().unwrap().to_string(), text);
+        assert_eq!(Config::from(db).decision_threads.get(), Some(&n));
+        assert_eq!(
+            db.publication_error(Default::default()).unwrap().severity,
+            Severity::DraftOnly
+        );
+        assert!(db
+            .first_error(ValidationTarget {
+                version: &old,
+                ..Default::default()
+            })
+            .is_some());
+        let target = ValidationTarget {
+            version: &new,
+            ..Default::default()
+        };
+        assert!(db.publication_error(target).is_none());
+        let notes = db.diagnostics(target);
+        assert!(notes.iter().any(|d| d.message.contains("unknown")));
+        assert!(notes
+            .iter()
+            .any(|d| d.message.contains(&format!("{} of 40 LMDB", n + 8))));
+    }
+}
