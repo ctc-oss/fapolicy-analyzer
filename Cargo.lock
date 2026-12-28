@@ -467,6 +467,7 @@ dependencies = [
  "fapolicy-rules",
  "fapolicy-trust",
  "fapolicy-util",
+ "libc",
  "log",
  "nom",
  "notify",
