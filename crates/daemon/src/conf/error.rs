@@ -48,6 +48,12 @@ pub enum Error {
     #[error("Expected integrity source (none, size, hash)")]
     ExpectedIntegritySource,
 
+    #[error("Expected reset_strategy to be never, auto or manual")]
+    ExpectedResetStrategy,
+
+    #[error("Expected timing_collection to be off or manual")]
+    ExpectedTimingCollection,
+
     #[error("Unknown trust backend {0}")]
     UnknownTrustBackend(String),
 }

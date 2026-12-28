@@ -28,6 +28,8 @@ pub enum Key {
     RpmSha256Only,
     AllowFsMark,
     ReportInterval,
+    ResetStrategy,
+    TimingCollection,
 }
 
 impl Display for Key {
@@ -51,6 +53,8 @@ impl Display for Key {
             RpmSha256Only => f.write_str("rpm_sha256_only"),
             AllowFsMark => f.write_str("allow_filesystem_mark"),
             ReportInterval => f.write_str("report_interval"),
+            ResetStrategy => f.write_str("reset_strategy"),
+            TimingCollection => f.write_str("timing_collection"),
         }
     }
 }

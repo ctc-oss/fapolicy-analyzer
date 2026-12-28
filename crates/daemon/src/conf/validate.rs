@@ -194,12 +194,23 @@ impl DB {
                 Line::Invalid { k, .. } if k == "db_max_size" => {
                     emit(Error, super::error::Error::ExpectedDatabaseSize.to_string())
                 }
+                Line::Invalid { k, .. } if k == "reset_strategy" => emit(
+                    Error,
+                    super::error::Error::ExpectedResetStrategy.to_string(),
+                ),
+                Line::Invalid { k, .. } if k == "timing_collection" => emit(
+                    Error,
+                    super::error::Error::ExpectedTimingCollection.to_string(),
+                ),
                 Line::Invalid { k, v } => emit(Error, format!("Invalid: {k}={v}")),
                 Line::Valid(ConfigToken::DbMaxSize(DatabaseSize::Auto)) => {
                     target.requires("db_max_size = auto", (1, 4, 2), &mut emit);
                 }
                 Line::Valid(ConfigToken::ReportInterval(_)) => {
                     target.requires("report_interval", (1, 3, 3), &mut emit);
+                }
+                Line::Valid(ConfigToken::ResetStrategy(_) | ConfigToken::TimingCollection(_)) => {
+                    target.requires(key, (1, 5, 0), &mut emit);
                 }
                 Line::Valid(_) => {
                     if let Ok(n) = value.parse::<u32>() {
