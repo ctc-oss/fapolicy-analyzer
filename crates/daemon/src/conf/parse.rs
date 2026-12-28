@@ -76,6 +76,24 @@ fn parse_integrity(i: &str) -> Result<IntegritySource, Error> {
     }
 }
 
+pub(super) fn valid_ignore_mounts(paths: &[String]) -> bool {
+    paths.iter().all(|p| p.starts_with('/') && !p.contains(','))
+}
+
+fn parse_ignore_mounts(value: &str) -> Result<Vec<String>, Error> {
+    // The daemon skips empty comma fields and trims each mount point.
+    let paths: Vec<_> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if value.is_empty() || !valid_ignore_mounts(&paths) {
+        return Err(Error::ExpectedIgnoreMounts);
+    }
+    Ok(paths)
+}
+
 fn parse_reset_strategy(value: &str) -> Result<ResetStrategy, Error> {
     if value.eq_ignore_ascii_case("never") {
         Ok(ResetStrategy::Never)
@@ -202,6 +220,9 @@ pub(crate) fn token(i: &str) -> Result<ConfigToken, (&str, &str, Error)> {
                     .map_err(|e| (lhs, rhs, e)),
                 "timing_collection" => parse_timing_collection(rhs)
                     .map(TimingCollection)
+                    .map_err(|e| (lhs, rhs, e)),
+                "ignore_mounts" => parse_ignore_mounts(rhs)
+                    .map(IgnoreMounts)
                     .map_err(|e| (lhs, rhs, e)),
                 unsupported => Err((unsupported, rhs, Error::InvalidLhs(unsupported.to_string()))),
             }

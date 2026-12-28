@@ -57,6 +57,9 @@ pub enum Error {
     #[error("Expected timing_collection to be off or manual")]
     ExpectedTimingCollection,
 
+    #[error("Expected ignore_mounts to be a comma-separated list of absolute mount paths")]
+    ExpectedIgnoreMounts,
+
     #[error("Unknown trust backend {0}")]
     UnknownTrustBackend(String),
 }

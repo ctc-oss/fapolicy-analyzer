@@ -125,6 +125,7 @@ pub struct Config {
     pub report_interval: Entry<usize>,
     pub reset_strategy: Entry<ResetStrategy>,
     pub timing_collection: Entry<TimingCollection>,
+    pub ignore_mounts: Entry<Vec<String>>,
 }
 
 impl From<&DB> for Config {
@@ -217,6 +218,7 @@ impl Config {
             report_interval: Missing,
             reset_strategy: Missing,
             timing_collection: Missing,
+            ignore_mounts: Missing,
         }
     }
 
@@ -244,6 +246,7 @@ impl Config {
             ReportInterval(v) => self.report_interval = Valid(v),
             ResetStrategy(v) => self.reset_strategy = Valid(v),
             TimingCollection(v) => self.timing_collection = Valid(v),
+            IgnoreMounts(v) => self.ignore_mounts = Valid(v),
         }
     }
 
@@ -270,6 +273,7 @@ impl Config {
             "report_interval" => self.report_interval = Invalid(v.to_string()),
             "reset_strategy" => self.reset_strategy = Invalid(v.to_string()),
             "timing_collection" => self.timing_collection = Invalid(v.to_string()),
+            "ignore_mounts" => self.ignore_mounts = Invalid(v.to_string()),
             _unsupported => {}
         }
     }
@@ -315,6 +319,7 @@ pub enum ConfigToken {
     ReportInterval(usize),
     ResetStrategy(ResetStrategy),
     TimingCollection(TimingCollection),
+    IgnoreMounts(Vec<String>),
 }
 
 impl Default for Config {
@@ -351,6 +356,7 @@ impl Default for Config {
             report_interval: Entry::Missing,
             reset_strategy: Entry::Missing,
             timing_collection: Entry::Missing,
+            ignore_mounts: Entry::Missing,
         }
     }
 }
@@ -394,6 +400,9 @@ impl Display for ConfigToken {
             ReportInterval(v) => f.write_fmt(format_args!("{} = {}", Key::ReportInterval, v)),
             ResetStrategy(v) => write!(f, "{} = {v}", Key::ResetStrategy),
             TimingCollection(v) => write!(f, "{} = {v}", Key::TimingCollection),
+            // nv_split requires a value even when there are no entries.
+            IgnoreMounts(v) if v.is_empty() => write!(f, "{} = ,", Key::IgnoreMounts),
+            IgnoreMounts(v) => write!(f, "{} = {}", Key::IgnoreMounts, v.join(",")),
         }
     }
 }

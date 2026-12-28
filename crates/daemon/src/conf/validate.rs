@@ -107,6 +107,8 @@ impl DB {
             }
         );
         let max = if legacy { 158 } else { 8190 };
+        let mut filesystem_marks = false;
+        let mut ignored_mount_line = None;
         let mut seen = HashSet::new();
         let mut result = Vec::new();
         let mut raw_lines = self.text().split_inclusive('\n');
@@ -180,7 +182,12 @@ impl DB {
                 }
                 // nv_split uses literal spaces, not arbitrary whitespace.
                 let words = text.split(' ').filter(|s| !s.is_empty());
-                if !words.eq([key, "=", value]) {
+                if key == "ignore_mounts" && value.contains(' ') {
+                    emit(
+                        DraftOnly,
+                        "Remove spaces in ignore_mounts before deployment. The daemon reads only the first word.".into(),
+                    );
+                } else if !words.eq([key, "=", value]) {
                     emit(
                         DraftOnly,
                         "Use spaces around '=' and a single value before deployment".into(),
@@ -214,6 +221,27 @@ impl DB {
                 ) if u32::try_from(*n).is_err() => {
                     emit(Error, format!("{key} exceeds the unsigned 32-bit limit"));
                 }
+                Line::Invalid { k, .. } if k == "ignore_mounts" => {
+                    emit(Error, super::error::Error::ExpectedIgnoreMounts.to_string());
+                }
+                Line::Valid(ConfigToken::IgnoreMounts(paths)) => {
+                    if !super::parse::valid_ignore_mounts(paths) {
+                        emit(Error, super::error::Error::ExpectedIgnoreMounts.to_string());
+                        continue;
+                    }
+                    target.requires("ignore_mounts", (1, 4, 0), &mut emit);
+                    if paths.iter().any(|path| path == "/") {
+                        emit(Warning, "The root mount / remains monitored".into());
+                    }
+                    let has_mounts = paths.iter().any(|path| path != "/");
+                    ignored_mount_line = has_mounts.then_some(index + 1);
+                    if has_mounts {
+                        emit(
+                            Info,
+                            "Only mounts present on the target with noexec can be ignored".into(),
+                        );
+                    }
+                }
                 Line::Valid(ConfigToken::DecisionThreads(_)) => {
                     target.requires("decision_threads", (2, 0, 0), &mut emit);
                 }
@@ -235,7 +263,10 @@ impl DB {
                 Line::Valid(ConfigToken::ResetStrategy(_) | ConfigToken::TimingCollection(_)) => {
                     target.requires(key, (1, 5, 0), &mut emit);
                 }
-                Line::Valid(_) => {
+                Line::Valid(token) => {
+                    if let ConfigToken::AllowFsMark(enabled) = token {
+                        filesystem_marks = *enabled;
+                    }
                     if let Ok(n) = value.parse::<u32>() {
                         match key {
                             "do_stat_report" | "detailed_report" if n > 1 => {
@@ -273,6 +304,14 @@ impl DB {
                 }
                 _ => (),
             }
+        }
+        // Check the pair after both assignments, including resets and ignored settings.
+        if let (true, Some(line)) = (filesystem_marks, ignored_mount_line) {
+            result.push(Diagnostic {
+                line,
+                severity: Error,
+                message: "ignore_mounts conflicts with allow_filesystem_mark = 1".into(),
+            });
         }
         if matches!(target.version, Version::Release { major: 2.., .. })
             && !result.iter().any(|item| item.severity == Error)

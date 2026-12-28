@@ -31,6 +31,7 @@ pub enum Key {
     ReportInterval,
     ResetStrategy,
     TimingCollection,
+    IgnoreMounts,
 }
 
 impl Display for Key {
@@ -57,6 +58,7 @@ impl Display for Key {
             ReportInterval => f.write_str("report_interval"),
             ResetStrategy => f.write_str("reset_strategy"),
             TimingCollection => f.write_str("timing_collection"),
+            IgnoreMounts => f.write_str("ignore_mounts"),
         }
     }
 }

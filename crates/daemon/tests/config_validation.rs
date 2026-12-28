@@ -159,6 +159,98 @@ fn large_caches_and_reset_values_are_warnings() {
 }
 
 #[test]
+fn ignored_mounts_preserve_drafts_and_require_absolute_paths() {
+    use fapolicy_daemon::conf::{config::ConfigToken::IgnoreMounts, Line};
+    let target = ValidationTarget {
+        version: &Version::Release {
+            major: 1,
+            minor: 4,
+            patch: 0,
+        },
+        ..Default::default()
+    };
+    let text = "ignore_mounts = /mnt/a, /mnt/b\n";
+    let db = parse(text);
+    assert_eq!(db.text(), text);
+    assert!(db.first_error(target).is_none());
+    assert_eq!(
+        db.publication_error(target).unwrap().severity,
+        Severity::DraftOnly
+    );
+    assert_eq!(
+        db.iter().next().unwrap().to_string(),
+        "ignore_mounts = /mnt/a,/mnt/b"
+    );
+    let cfg = Config::from(&db);
+    assert_eq!(cfg.ignore_mounts.get().unwrap(), &["/mnt/a", "/mnt/b"]);
+    for bad in ["", "relative", "/mnt/a,relative"] {
+        let db = parse(&format!("ignore_mounts = {bad}\n"));
+        assert!(db.first_error(target).unwrap().message.contains("absolute"));
+        assert!(Config::from(&db).ignore_mounts.get().is_none());
+    }
+    let db = DB::from(vec![Line::Valid(IgnoreMounts(vec!["relative".into()]))]);
+    assert!(db.first_error(target).is_some());
+}
+
+#[test]
+fn ignored_mounts_follow_the_target_and_effective_mark_setting() {
+    let target = ValidationTarget {
+        version: &Version::Release {
+            major: 1,
+            minor: 4,
+            patch: 0,
+        },
+        filesystem_mark: Some(true),
+        ..Default::default()
+    };
+    let mounts = "ignore_mounts = /mnt/a,/mnt/b\n";
+    let db = parse(mounts);
+    assert!(db.publication_error(target).is_none());
+    assert!(db
+        .first_error(ValidationTarget {
+            version: &Version::Release {
+                major: 1,
+                minor: 3,
+                patch: 7
+            },
+            ..target
+        })
+        .unwrap()
+        .message
+        .contains("1.4.0"));
+    assert_eq!(
+        db.publication_error(Default::default()).unwrap().severity,
+        Severity::DraftOnly
+    );
+    let marks = "allow_filesystem_mark = 1\n";
+    for text in [format!("{marks}{mounts}"), format!("{mounts}{marks}")] {
+        let db = parse(&text);
+        let error = db.first_error(target).unwrap();
+        assert!(error.message.contains("allow_filesystem_mark"));
+        assert!(db
+            .publication_error(ValidationTarget {
+                filesystem_mark: Some(false),
+                ..target
+            })
+            .is_none());
+    }
+    for n in [0, 2] {
+        assert!(parse(&format!("allow_filesystem_mark = {n}\n{mounts}"))
+            .publication_error(target)
+            .is_none());
+    }
+    for inactive in [
+        "# ignore_mounts = /mnt/a",
+        "ignore_mounts = /",
+        "ignore_mounts = ,,,",
+    ] {
+        assert!(parse(&format!("{marks}{inactive}\n"))
+            .publication_error(target)
+            .is_none());
+    }
+}
+
+#[test]
 fn worker_checks_use_target_limits_and_complete_input() {
     use fapolicy_daemon::conf::WorkerLimits;
     let limits = WorkerLimits {

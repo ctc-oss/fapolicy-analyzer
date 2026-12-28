@@ -74,6 +74,24 @@ def test_config_diagnostics_agree_for_offline_target():
     assert conf_text_error_check("nice_val = 21") is not None
 
 
+def test_ignored_mounts_follow_the_edited_configuration():
+    changes = ConfigChangeset()
+    target = fapolicyd_capabilities(offline=True, version="1.4")
+    changes.set_capabilities(target)
+    marks = "allow_filesystem_mark = 1\n"
+    text = marks + "ignore_mounts = /,/mnt/a\n"
+    changes.parse(text)
+    assert changes.text() == text
+    assert not changes.is_valid()
+    assert "Line 2" in conf_text_error_check(text, capabilities=target)
+    notes = changes.config_info()
+    assert any(n.category == "w" and "root" in n.message for n in notes)
+    assert any(n.category == "i" and "noexec" in n.message for n in notes)
+    changes.parse(marks)
+    assert changes.is_valid()
+    assert not changes.config_info()
+
+
 def test_worker_validation_uses_the_selected_target():
     changes = ConfigChangeset()
     text = "decision_threads = 32\nq_size = 800\n"
