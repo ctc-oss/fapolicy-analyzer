@@ -11,6 +11,7 @@ assert_matches = "1.5"
 tempfile = "3.3"
 
 [dependencies]
+libc = "0.2"
 nom = "7.1"
 thiserror = "2"
 dbus = "0.9"
