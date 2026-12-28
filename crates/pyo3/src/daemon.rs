@@ -109,8 +109,12 @@ fn stop_fapolicyd() -> PyResult<()> {
 }
 
 #[pyfunction]
-fn fapolicyd_version() -> Option<String> {
-    match fapolicy_daemon::version() {
+fn fapolicyd_version(py: Python) -> Option<String> {
+    version_string(&py.detach(fapolicy_daemon::version))
+}
+
+pub(crate) fn version_string(version: &Version) -> Option<String> {
+    match version {
         Version::Unknown => None,
         Version::Release {
             major,
