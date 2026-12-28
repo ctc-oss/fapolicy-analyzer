@@ -288,3 +288,100 @@ fn invalid_report_numbers_remain_visible() {
         }
     }
 }
+
+#[test]
+fn metrics_modes_are_checked_against_the_selected_version() {
+    use fapolicy_daemon::conf::{ops::Changeset, Severity, ValidationTarget};
+    use fapolicy_daemon::version::parse_version;
+
+    let legacy = parse_version("1.4.5").unwrap();
+    let supported = parse_version("1.5").unwrap();
+    let defaults = Config::template_for(&supported).unwrap();
+    assert_eq!(defaults.reset_strategy.get().unwrap().to_string(), "never");
+    assert_eq!(defaults.timing_collection.get().unwrap().to_string(), "off");
+    let prior = Config::template_for(&parse_version("1.4.5").unwrap()).unwrap();
+    assert!(prior.reset_strategy.get().is_none());
+    assert!(prior.timing_collection.get().is_none());
+    let mut changes = Changeset::default();
+    for text in ["reset_strategy = never\n", "timing_collection = off\n"] {
+        let db = changes.set(text).unwrap();
+        assert!(db.is_valid());
+        assert_eq!(
+            db.publication_error(ValidationTarget::default())
+                .unwrap()
+                .severity,
+            Severity::DraftOnly
+        );
+        assert!(db
+            .first_error(ValidationTarget {
+                version: &legacy,
+                ..Default::default()
+            })
+            .is_some());
+        assert!(db
+            .publication_error(ValidationTarget {
+                version: &supported,
+                ..Default::default()
+            })
+            .is_none());
+    }
+}
+
+#[test]
+fn metrics_modes_preserve_case_and_keep_distinct_values() {
+    use fapolicy_daemon::conf::config::{ResetStrategy, TimingCollection};
+    use fapolicy_daemon::conf::{ops::Changeset, ValidationTarget};
+    use fapolicy_daemon::version::parse_version;
+
+    let version = parse_version("2.0.3").unwrap();
+    let mut changes = Changeset::default();
+    for (reset, strategy) in [
+        ("NeVeR", ResetStrategy::Never),
+        ("AUTO", ResetStrategy::Auto),
+        ("manual", ResetStrategy::Manual),
+    ] {
+        for (timing, collection) in [
+            ("off", TimingCollection::Off),
+            ("ManuAL", TimingCollection::Manual),
+        ] {
+            let text = format!("reset_strategy = {reset}\ntiming_collection = {timing}\n");
+            let db = changes.set(&text).unwrap();
+            let config = Config::from(db);
+            assert_eq!(config.reset_strategy.get(), Some(&strategy));
+            assert_eq!(config.timing_collection.get(), Some(&collection));
+            assert_eq!(db.text(), text);
+            assert_eq!(
+                db.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                text.to_ascii_lowercase().lines().collect::<Vec<_>>()
+            );
+            assert!(db
+                .diagnostics(ValidationTarget {
+                    version: &version,
+                    ..Default::default()
+                })
+                .is_empty());
+        }
+    }
+}
+
+#[test]
+fn metrics_modes_distinguish_missing_and_invalid_settings() {
+    use fapolicy_daemon::conf::ops::Changeset;
+    let legacy = from_file("tests/data/compatibility/v1.3/fapolicyd.conf").unwrap();
+    let config = Config::from(&legacy);
+    assert_matches!(config.reset_strategy, Entry::Missing);
+    assert_matches!(config.timing_collection, Entry::Missing);
+
+    let mut changes = Changeset::default();
+    let db = changes
+        .set("reset_strategy = off\ntiming_collection = auto\n")
+        .unwrap();
+    let config = Config::from(db);
+    assert_matches!(config.reset_strategy, Entry::Invalid(v) if v == "off");
+    assert_matches!(config.timing_collection, Entry::Invalid(v) if v == "auto");
+    let diagnostics = db.diagnostics(Default::default());
+    assert!(!db.is_valid());
+    assert_eq!(diagnostics.len(), 2);
+    assert!(diagnostics[0].message.contains("never, auto or manual"));
+    assert!(diagnostics[1].message.contains("off or manual"));
+}

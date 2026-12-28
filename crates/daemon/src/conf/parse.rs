@@ -12,7 +12,9 @@ use nom::character::complete::alphanumeric1;
 use nom::multi::separated_list0;
 use nom::IResult;
 
-use crate::conf::config::{ConfigToken, DatabaseSize, IntegritySource, TrustBackend};
+use crate::conf::config::{
+    ConfigToken, DatabaseSize, IntegritySource, ResetStrategy, TimingCollection, TrustBackend,
+};
 use crate::conf::error::Error;
 use crate::conf::error::Error::{
     ExpectedIntegritySource, ExpectedNumber, ExpectedString, ExpectedStringList, General,
@@ -71,6 +73,28 @@ fn parse_integrity(i: &str) -> Result<IntegritySource, Error> {
         Ok("size") => Ok(IntegritySource::Size),
         Ok(_) => Err(ExpectedIntegritySource),
         Err(e) => Err(e.clone()),
+    }
+}
+
+fn parse_reset_strategy(value: &str) -> Result<ResetStrategy, Error> {
+    if value.eq_ignore_ascii_case("never") {
+        Ok(ResetStrategy::Never)
+    } else if value.eq_ignore_ascii_case("auto") {
+        Ok(ResetStrategy::Auto)
+    } else if value.eq_ignore_ascii_case("manual") {
+        Ok(ResetStrategy::Manual)
+    } else {
+        Err(Error::ExpectedResetStrategy)
+    }
+}
+
+fn parse_timing_collection(value: &str) -> Result<TimingCollection, Error> {
+    if value.eq_ignore_ascii_case("off") {
+        Ok(TimingCollection::Off)
+    } else if value.eq_ignore_ascii_case("manual") {
+        Ok(TimingCollection::Manual)
+    } else {
+        Err(Error::ExpectedTimingCollection)
     }
 }
 
@@ -167,6 +191,12 @@ pub(crate) fn token(i: &str) -> Result<ConfigToken, (&str, &str, Error)> {
                     .map_err(|e| (lhs, rhs, e)),
                 "integrity" => parse_integrity(rhs)
                     .map(Integrity)
+                    .map_err(|e| (lhs, rhs, e)),
+                "reset_strategy" => parse_reset_strategy(rhs)
+                    .map(ResetStrategy)
+                    .map_err(|e| (lhs, rhs, e)),
+                "timing_collection" => parse_timing_collection(rhs)
+                    .map(TimingCollection)
                     .map_err(|e| (lhs, rhs, e)),
                 unsupported => Err((unsupported, rhs, Error::InvalidLhs(unsupported.to_string()))),
             }

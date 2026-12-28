@@ -66,6 +66,40 @@ impl Display for DatabaseSize {
     }
 }
 
+/// Configured reset policy. Editing this setting never resets counters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResetStrategy {
+    Never,
+    Auto,
+    Manual,
+}
+
+impl Display for ResetStrategy {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Never => "never",
+            Self::Auto => "auto",
+            Self::Manual => "manual",
+        })
+    }
+}
+
+/// Manual mode permits timing requests. It does not indicate an active run.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimingCollection {
+    Off,
+    Manual,
+}
+
+impl Display for TimingCollection {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Off => "off",
+            Self::Manual => "manual",
+        })
+    }
+}
+
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct Config {
@@ -88,6 +122,8 @@ pub struct Config {
     pub allow_filesystem_mark: Entry<bool>,
     /// Seconds between periodic reports. Zero disables the timer.
     pub report_interval: Entry<usize>,
+    pub reset_strategy: Entry<ResetStrategy>,
+    pub timing_collection: Entry<TimingCollection>,
 }
 
 impl From<&DB> for Config {
@@ -138,6 +174,16 @@ impl Config {
             } else {
                 Entry::Missing
             },
+            reset_strategy: if release >= (1, 5, 0) {
+                Valid(ResetStrategy::Never)
+            } else {
+                Entry::Missing
+            },
+            timing_collection: if release >= (1, 5, 0) {
+                Valid(TimingCollection::Off)
+            } else {
+                Entry::Missing
+            },
             ..Self::default()
         })
     }
@@ -162,6 +208,8 @@ impl Config {
             rpm_sha256_only: Missing,
             allow_filesystem_mark: Missing,
             report_interval: Missing,
+            reset_strategy: Missing,
+            timing_collection: Missing,
         }
     }
 
@@ -186,6 +234,8 @@ impl Config {
             RpmSha256Only(v) => self.rpm_sha256_only = Valid(v),
             AllowFsMark(v) => self.allow_filesystem_mark = Valid(v),
             ReportInterval(v) => self.report_interval = Valid(v),
+            ResetStrategy(v) => self.reset_strategy = Valid(v),
+            TimingCollection(v) => self.timing_collection = Valid(v),
         }
     }
 
@@ -209,6 +259,8 @@ impl Config {
             "rpm_sha256_only" => self.rpm_sha256_only = Invalid(v.to_string()),
             "allow_filesystem_mark" => self.allow_filesystem_mark = Invalid(v.to_string()),
             "report_interval" => self.report_interval = Invalid(v.to_string()),
+            "reset_strategy" => self.reset_strategy = Invalid(v.to_string()),
+            "timing_collection" => self.timing_collection = Invalid(v.to_string()),
             _unsupported => {}
         }
     }
@@ -251,6 +303,8 @@ pub enum ConfigToken {
     RpmSha256Only(bool),
     AllowFsMark(bool),
     ReportInterval(usize),
+    ResetStrategy(ResetStrategy),
+    TimingCollection(TimingCollection),
 }
 
 impl Default for Config {
@@ -284,6 +338,8 @@ impl Default for Config {
             rpm_sha256_only: Valid(false),
             allow_filesystem_mark: Valid(false),
             report_interval: Entry::Missing,
+            reset_strategy: Entry::Missing,
+            timing_collection: Entry::Missing,
         }
     }
 }
@@ -324,6 +380,8 @@ impl Display for ConfigToken {
             RpmSha256Only(v) => f.write_fmt(format_args!("{} = {}", Key::RpmSha256Only, bstr(v))),
             AllowFsMark(v) => f.write_fmt(format_args!("{} = {}", Key::AllowFsMark, bstr(v))),
             ReportInterval(v) => f.write_fmt(format_args!("{} = {}", Key::ReportInterval, v)),
+            ResetStrategy(v) => write!(f, "{} = {v}", Key::ResetStrategy),
+            TimingCollection(v) => write!(f, "{} = {v}", Key::TimingCollection),
         }
     }
 }
