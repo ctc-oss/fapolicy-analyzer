@@ -13,52 +13,46 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-from typing import Any, NamedTuple, Optional
-from fapolicy_analyzer.redux import Action, Reducer, handle_actions
-from fapolicy_analyzer.ui.actions import START_STATS_REQUEST, START_STATS_RESPONSE, STATS_UPDATE
+from typing import NamedTuple, Optional
+
 from fapolicy_analyzer import Rec, RecTs
+from fapolicy_analyzer.redux import Reducer, handle_actions
+from fapolicy_analyzer.ui.actions import (
+    ERROR_STATS_INIT,
+    ERROR_STATS_TERM,
+    START_STATS_RESPONSE,
+    STATS_KILL_RESPONSE,
+    STATS_UPDATE,
+)
+
 
 class StatsStreamState(NamedTuple):
-    summary: Optional[str]
-    running: Optional[bool]
-    rec: Optional[Rec]
-    ts: Optional[RecTs]
-
-class Started(StatsStreamState):
-    pass
+    summary: Optional[str] = None
+    running: bool = False
+    rec: Optional[Rec] = None
+    ts: Optional[RecTs] = None
 
 
-def empty_stats_state():
-    return StatsStreamState(summary=None, rec=None, ts=None, running=None)
-
-def derive_stats_state(
-    target, source: StatsStreamState, **kwargs: Optional[Any]
-) -> StatsStreamState:
-    return target(**{**source._asdict(), **kwargs})
+def started(state, action):
+    return state if state.running else StatsStreamState(running=True)
 
 
-def handle_start_stats_request(
-    state: StatsStreamState, action: Action
-) -> StatsStreamState:
-    return StatsStreamState(summary=state.summary, rec=state.rec, ts=state.ts, running=state.running)
+def failed(state, action):
+    return StatsStreamState(summary=action.payload)
 
-def handle_start_stats_response(
-    state: StatsStreamState, action: Action
-) -> StatsStreamState:
-    return StatsStreamState(summary=state.summary, rec=state.rec, ts=state.ts, running=True)
 
-def handle_update_stats(
-    state: StatsStreamState, action: Action
-) -> StatsStreamState:
-    (summary, rec, ts) = action.payload
+def updated(state, action):
+    summary, rec, ts = action.payload
     return StatsStreamState(summary=summary, rec=rec, ts=ts, running=True)
 
 
 stats_reducer: Reducer = handle_actions(
     {
-        START_STATS_REQUEST: handle_start_stats_request,
-        START_STATS_RESPONSE: handle_start_stats_response,
-        STATS_UPDATE: handle_update_stats,
+        START_STATS_RESPONSE: started,
+        STATS_UPDATE: updated,
+        STATS_KILL_RESPONSE: lambda state, action: StatsStreamState(),
+        ERROR_STATS_INIT: failed,
+        ERROR_STATS_TERM: failed,
     },
-    empty_stats_state(),
+    StatsStreamState(),
 )

@@ -40,6 +40,7 @@ from fapolicy_analyzer.ui.actions import (
     request_ancillary_trust,
     request_app_config,
     request_system_trust,
+    stop_stats,
 )
 from fapolicy_analyzer.ui.changeset_wrapper import Changeset
 from fapolicy_analyzer.ui.config.config_admin_page import ConfigAdminPage
@@ -298,6 +299,8 @@ class MainWindow(UIConnectedWidget):
         if self.__help:
             self.__help.destroy()
 
+        if is_stats_available():
+            dispatch(stop_stats())
         shutdown_profiler()
         Gtk.main_quit()
 

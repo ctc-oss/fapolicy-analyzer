@@ -339,8 +339,13 @@ def profiling_started(cmd: str) -> Action:
     return _create_action(START_PROFILING_RESPONSE, cmd)
 
 
-def start_stats() -> Action:
-    return _create_action(START_STATS_REQUEST)
+def start_stats(owner=None) -> Action:
+    return _create_action(START_STATS_REQUEST, owner)
+
+
+def stop_stats(owner=None) -> Action:
+    return _create_action(STATS_KILL_REQUEST, owner)
+
 
 def stats_started(cmd: str) -> Action:
     return _create_action(START_STATS_RESPONSE, cmd)
