@@ -24,15 +24,16 @@ pub(crate) enum Source {
     Trust {
         directory: PathBuf,
         primary: PathBuf,
+        skip_temporary: bool,
     },
 }
 
 impl Source {
-    fn directory(&self) -> Option<(&Path, &str)> {
+    fn directory(&self) -> Option<&Path> {
         match self {
             Source::File(_) => None,
-            Source::Rules(dir) => Some((dir, ".rules")),
-            Source::Trust { directory, .. } => Some((directory, ".trust")),
+            Source::Rules(dir) => Some(dir),
+            Source::Trust { directory, .. } => Some(directory),
         }
     }
 
@@ -52,21 +53,26 @@ impl Source {
         let primary_parent = metadata(parent)?.map(|meta| (meta.dev(), meta.ino()));
         let mut files = BTreeMap::from([(primary.clone(), Original::read(&primary)?)]);
         let mut directory = None;
-        if let Some((dir, suffix)) = self.directory() {
+        if let Some(dir) = self.directory() {
             if let Some(meta) = metadata(dir)? {
                 if !meta.is_dir() {
                     return Err(unsafe_path(dir));
                 }
                 directory = Some(Identity::from(&meta));
-                for entry in fs::read_dir(dir)? {
-                    let path = entry?.path();
-                    if path
-                        .as_os_str()
-                        .as_encoded_bytes()
-                        .ends_with(suffix.as_bytes())
-                    {
-                        files.insert(path.clone(), Original::read(&path)?);
-                    }
+                let paths = if let Self::Trust { skip_temporary, .. } = self {
+                    fapolicy_trust::read::read_sorted_d_files_for(dir, *skip_temporary)?
+                } else {
+                    fs::read_dir(dir)?
+                        .map(|entry| entry.map(|e| e.path()))
+                        .filter(|path| {
+                            path.as_ref().map_or(true, |p| {
+                                p.as_os_str().as_encoded_bytes().ends_with(b".rules")
+                            })
+                        })
+                        .collect::<io::Result<Vec<_>>>()?
+                };
+                for path in paths {
+                    files.insert(path.clone(), Original::read(&path)?);
                 }
             }
         }
@@ -334,7 +340,7 @@ impl Snapshot {
             }
         }
         if self.directory.is_none() && current.directory.is_some() {
-            if let Some((dir, _)) = self.source.directory() {
+            if let Some(dir) = self.source.directory() {
                 fs::remove_dir(dir)?;
             }
         }
@@ -358,7 +364,7 @@ pub(crate) fn backup<'a>(
     let mut manifest = Vec::new();
     let mut index = 0;
     for (snapshot, destinations) in sources {
-        if let Some((directory, _)) = snapshot.source.directory() {
+        if let Some(directory) = snapshot.source.directory() {
             writeln!(manifest, "directory {directory:?} {:?}", snapshot.directory)?;
         }
         for (path, original) in &snapshot.files {

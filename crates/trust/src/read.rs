@@ -6,8 +6,12 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::fs::File;
-use std::io::{BufRead, BufReader};
+mod file;
+pub use file::{TrustFile, TrustFormat, TrustLine};
+
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{fs, io};
@@ -16,60 +20,137 @@ use fapolicy_util::rpm::ensure_rpm_exists;
 use fapolicy_util::rpm::Error::{ReadRpmDumpFailed, RpmDumpFailed};
 
 use crate::error::Error;
-use crate::source::TrustSource::{Ancillary, DFile};
-use crate::source::{TrustSource, TrustSourceEntry};
+use crate::source::TrustSourceEntry;
 use crate::{parse, Trust};
 
-pub fn from_file(from: &Path) -> Result<Vec<TrustSourceEntry>, io::Error> {
-    let r = BufReader::new(File::open(from)?);
-    let lines: Result<Vec<String>, io::Error> = r.lines().collect();
-    Ok(lines?
-        .iter()
-        .filter(|l| !l.is_empty())
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .map(|l| (PathBuf::from(from), l.clone()))
-        .collect())
+fn context(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
-pub fn from_dir(from: &Path) -> Result<Vec<TrustSourceEntry>, io::Error> {
-    let d_files = read_sorted_d_files(from)?;
-    let mut res = vec![];
-    for p in d_files {
-        let mut xs = from_file(&p)?;
-        res.append(&mut xs);
+/// Refuse special files before opening. A replacement during open must
+/// neither block on a FIFO nor change which file we inspected.
+pub fn open_regular(path: &Path, follow_links: bool) -> io::Result<File> {
+    let expected = if follow_links {
+        path.metadata()?
+    } else {
+        path.symlink_metadata()?
+    };
+    if !expected.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        ));
     }
-    Ok(res)
+    let flags = libc::O_NONBLOCK | if follow_links { 0 } else { libc::O_NOFOLLOW };
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)?;
+    let actual = file.metadata()?;
+    if !actual.is_file() || actual.ino() != expected.ino() || actual.dev() != expected.dev() {
+        return Err(io::Error::other("file changed during open"));
+    }
+    Ok(file)
 }
 
-pub(crate) fn file_trust(d: &Path, o: Option<&Path>) -> Result<Vec<(TrustSource, Trust)>, Error> {
-    let mut d_entries: Vec<(TrustSource, String)> = match d {
-        f if f.exists() => from_dir(f)?
-            .into_iter()
-            .map(|(o, e)| (DFile(o.display().to_string()), e))
-            .collect(),
-        _ => vec![],
-    };
+impl TrustFile {
+    pub fn read(path: &Path, follow_links: bool) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        open_regular(path, follow_links)
+            .and_then(|mut file| file.read_to_end(&mut bytes))
+            .and_then(|_| Self::parse(&bytes))
+            .map_err(|e| context(path, e))
+    }
+}
 
-    let mut o_entries: Vec<(TrustSource, String)> = match o {
-        Some(f) if f.exists() => from_file(f)?
-            .iter()
-            .map(|(_, e)| (Ancillary, e.clone()))
-            .collect(),
-        _ => vec![],
-    };
+/// A missing configured source is optional. A broken link, a missing
+/// discovered entry or a failed traversal makes the inventory incomplete.
+pub(crate) fn present(path: &Path) -> io::Result<bool> {
+    // A trailing slash would follow even a dangling directory link.
+    match path.components().as_path().symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(context(path, e)),
+    }
+}
 
-    let mut entries = vec![];
-    entries.append(&mut d_entries);
-    entries.append(&mut o_entries);
+/// fapolicyd 2.0.3+ reserves only the exact mkstemp basename.
+pub fn is_reserved(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.as_encoded_bytes().strip_prefix(b".fapolicyd-tmp-"))
+        .is_some_and(|suffix| suffix.len() == 6 && suffix.iter().all(u8::is_ascii_alphanumeric))
+}
 
-    Ok(entries
-        .iter()
-        // todo;; support comments elsewhere
-        .filter(|(_, txt)| !txt.is_empty() || txt.trim_start().starts_with('#'))
-        .map(|(p, txt)| (p.clone(), parse::trust_record(txt.trim())))
-        .filter(|(_, r)| r.is_ok())
-        .map(|(p, r)| (p, r.unwrap()))
+pub fn read_sorted_d_files(from: &Path) -> io::Result<Vec<PathBuf>> {
+    read_sorted_d_files_for(from, true)
+}
+
+pub fn read_sorted_d_files_for(from: &Path, skip_temporary: bool) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let mut pending = vec![from.to_owned()];
+    while let Some(dir) = pending.pop() {
+        let entries = fs::read_dir(&dir).map_err(|e| context(&dir, e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| context(&dir, e))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| context(&path, e))?;
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_symlink() {
+                // The daemon walks physically, even for a dangling symlink.
+                continue;
+            } else if !kind.is_file() {
+                return Err(context(
+                    &path,
+                    io::Error::other("not a regular trust fragment"),
+                ));
+            } else if !skip_temporary || !is_reserved(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Strict import for scratch databases. Parse every file before writing a row.
+pub fn records(from: &Path) -> io::Result<Vec<(PathBuf, Trust)>> {
+    if from.is_dir() {
+        directory_records(from)
+    } else {
+        file_records(from, true)
+    }
+}
+
+fn file_records(from: &Path, follow_links: bool) -> io::Result<Vec<(PathBuf, Trust)>> {
+    let file = TrustFile::read(from, follow_links)?;
+    Ok(file
+        .records()
+        .map(|record| (from.to_owned(), record.clone()))
         .collect())
+}
+
+fn directory_records(from: &Path) -> io::Result<Vec<(PathBuf, Trust)>> {
+    let mut entries = Vec::new();
+    for path in read_sorted_d_files(from)? {
+        entries.extend(file_records(&path, false)?);
+    }
+    Ok(entries)
+}
+
+fn strings(entries: Vec<(PathBuf, Trust)>) -> Vec<TrustSourceEntry> {
+    entries
+        .into_iter()
+        .map(|(origin, record)| (origin, record.to_string()))
+        .collect()
+}
+
+pub fn from_file(from: &Path) -> io::Result<Vec<TrustSourceEntry>> {
+    file_records(from, true).map(strings)
+}
+
+pub fn from_dir(from: &Path) -> io::Result<Vec<TrustSourceEntry>> {
+    directory_records(from).map(strings)
 }
 
 /// directly load the rpm database
@@ -87,20 +168,6 @@ pub fn rpm_trust(rpmdb: &Path) -> Result<Vec<Trust>, Error> {
         Ok(data) => Ok(parse::rpm_db_entry(&data)),
         Err(_) => Err(ReadRpmDumpFailed.into()),
     }
-}
-
-pub fn read_sorted_d_files(from: &Path) -> Result<Vec<PathBuf>, io::Error> {
-    let d_files: Result<Vec<PathBuf>, io::Error> =
-        fs::read_dir(from)?.map(|e| e.map(|e| e.path())).collect();
-
-    let mut d_files: Vec<PathBuf> = d_files?
-        .into_iter()
-        .filter(|p| p.is_file() && p.display().to_string().ends_with(".trust"))
-        .collect();
-
-    d_files.sort_by_key(|p| p.display().to_string());
-
-    Ok(d_files)
 }
 
 #[cfg(test)]

@@ -417,3 +417,31 @@ def test_load_trust_w_exception(mock_dispatch, mocker):
             payload=Attrs(type=NotificationType.ERROR, text=ANCILLARY_TRUST_LOAD_ERROR),
         )
     )
+
+
+def test_incomplete_sources_are_visible_and_read_only(widget, mock_dispatch):
+    source = MagicMock()
+    source.trust_source_errors.return_value = [
+        "/etc/fapolicyd/trust.d/vendor/team: line 2: missing final newline",
+        "unreadable primary",
+    ]
+    state = {
+        "system": MagicMock(system=source),
+        "changesets": mock_changesets_state(),
+        "ancillary_trust": MagicMock(error=False, percent_complete=-1),
+    }
+    widget.on_next_system(state)
+    assert widget.source_error.get_visible()
+    assert "vendor/team: line 2" in widget.source_error.get_text()
+    assert "unreadable primary" in widget.source_error.get_tooltip_text()
+    assert not widget.trust_file_list.get_object("actionButtons").get_sensitive()
+    assert not widget.get_object("untrustBtn").get_sensitive()
+    mock_dispatch.reset_mock()
+    widget.add_trusted_files("/somewhere")
+    widget.delete_trusted_files("/other")
+    mock_dispatch.assert_not_called()
+
+    source.trust_source_errors.return_value = []
+    widget.on_next_system(state)
+    assert not widget.source_error.get_visible()
+    assert widget.trust_file_list.get_object("actionButtons").get_sensitive()

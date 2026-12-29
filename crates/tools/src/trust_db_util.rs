@@ -28,7 +28,7 @@ use fapolicy_app::cfg;
 use fapolicy_daemon::fapolicyd::{TRUST_LMDB_NAME, TRUST_LMDB_PATH};
 use fapolicy_trust::read::rpm_trust;
 use fapolicy_trust::stat::Status::{Discrepancy, Missing, Trusted};
-use fapolicy_trust::{check, load, parse, read, Trust};
+use fapolicy_trust::{check, load, read, Trust};
 use fapolicy_util::sha::sha256_digest;
 
 use crate::Error::{DirTrustError, ScratchOnly};
@@ -360,25 +360,15 @@ fn init(opts: InitOpts, verbose: bool, cfg: &cfg::All, env: &Environment) -> Res
 }
 
 fn load(opts: LoadOpts, verbose: bool, env: &Environment) -> Result<(), Error> {
-    let source = match PathBuf::from(&opts.path) {
-        source if source.is_dir() => read::from_dir(&source)?,
-        source => read::from_file(&source)?,
-    };
-
-    let source: Result<Vec<(String, Trust)>, fapolicy_trust::error::Error> = source
-        .iter()
-        .map(|(o, r)| parse::trust_record(r).map(|t| (o.display().to_string(), t)))
-        .collect();
-
-    //need to parse the source entries out into Trust structs
+    let source = read::records(Path::new(&opts.path))?;
 
     let db = env.open_db(Some(TRUST_LMDB_NAME))?;
     let mut tx = env.begin_rw_txn()?;
-    for (o, t) in source? {
+    for (o, t) in source {
         let v = format!("{} {} {}", 2, t.size, t.hash);
-        tx.put(db, &t.path, &v, WriteFlags::APPEND_DUP)?;
+        tx.put(db, &t.path, &v, WriteFlags::empty())?;
         if verbose {
-            println!("{o} {t}");
+            println!("{} {t}", o.display());
         }
     }
     tx.commit()?;

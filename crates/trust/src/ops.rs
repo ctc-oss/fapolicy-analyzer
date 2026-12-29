@@ -25,24 +25,34 @@ pub enum TrustOp {
 }
 
 impl TrustOp {
-    fn run(&self, trust: &mut HashMap<String, Rec>) -> Result<(), Error> {
+    fn run(&self, trust: &mut DB) -> Result<(), Error> {
+        let (Add(path) | Ins(path, _, _) | Del(path)) = self;
+        let origin = match trust.editable_for(path) {
+            [] => TrustSource::Ancillary,
+            [rec] => rec.source.clone().unwrap_or(TrustSource::Ancillary),
+            _ => {
+                return Err(
+                    std::io::Error::other(format!("Multiple trust sources for {path}")).into(),
+                )
+            }
+        };
         match self {
             Add(path) => {
                 let t = new_trust_record(path)?;
-                let r = Rec::from_source(t, TrustSource::Ancillary);
+                let r = Rec::from_source(t, origin);
                 let r = Rec::status_check(r)?;
-                trust.insert(r.trusted.path.clone(), r);
+                trust.put_source(r);
                 Ok(())
             }
             Ins(path, size, hash) => {
                 let t = Trust::new(path, *size, hash);
-                let r = Rec::from_source(t, TrustSource::Ancillary);
+                let r = Rec::from_source(t, origin);
                 let r = Rec::status_check(r)?;
-                trust.insert(r.trusted.path.clone(), r);
+                trust.put_source(r);
                 Ok(())
             }
             Del(path) => {
-                trust.remove(path);
+                trust.remove_source(path, &origin);
                 Ok(())
             }
         }
@@ -79,8 +89,11 @@ impl Changeset {
 
     /// Discard the draft if an input disappears or cannot be read.
     pub fn try_apply(&self, mut trust: DB) -> Result<DB, Error> {
+        if !self.is_empty() {
+            trust.ensure_complete()?;
+        }
         for change in &self.changes {
-            change.run(&mut trust.lookup)?;
+            change.run(&mut trust)?;
         }
         Ok(trust)
     }

@@ -22,8 +22,8 @@ pub fn disk_sync(db: &DB) -> Result<DB, Error> {
             .collect(),
     );
     checked
-        .lookup
-        .par_iter_mut()
-        .for_each(|(_, r)| *r = r.clone().checked());
+        .editable_mut()
+        .par_bridge()
+        .for_each(|r| *r = r.clone().checked());
     Ok(checked)
 }

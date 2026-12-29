@@ -535,6 +535,7 @@ version = "0.6.0"
 dependencies = [
  "assert_matches",
  "fapolicy-util",
+ "libc",
  "lmdb",
  "log",
  "nom",
