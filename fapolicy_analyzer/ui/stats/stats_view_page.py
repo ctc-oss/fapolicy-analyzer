@@ -14,11 +14,15 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 
+from locale import gettext as _
+
 import gi
 from fapolicy_analyzer.events import Events
 from fapolicy_analyzer.ui.reducers.stats_reducer import StatsStreamState
 
 from fapolicy_analyzer.ui.actions import (
+    NotificationType,
+    add_notification,
     start_stats,
 )
 from fapolicy_analyzer.ui.stats.views import ObjCacheView, SubjCacheView, SlotsCacheView, EvictionCacheView
@@ -90,5 +94,10 @@ class StatsViewPage(UIConnectedWidget, UIPage, Events):
             self.__slots_view.on_event(stats)
             self.__eviction_view.on_event(stats)
 
-    def on_flush_cache_clicked(self, _):
-        signal_flush_cache()
+    def on_flush_cache_clicked(self, _button):
+        try:
+            signal_flush_cache()
+        except RuntimeError as error:
+            dispatch(add_notification(str(error), NotificationType.ERROR))
+        else:
+            dispatch(add_notification(_("Cache flush requested. Activation is unconfirmed.")))

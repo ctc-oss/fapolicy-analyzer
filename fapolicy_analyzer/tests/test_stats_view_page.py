@@ -85,3 +85,20 @@ def test_flush_action_signals_daemon(page, mocker):
     (action,) = page.actions["stats"]
     action.signals["clicked"](None)
     flush_cache.assert_called_once_with()
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("update FIFO unavailable")])
+def test_flush_reports_submission_or_failure(page, mocker, error):
+    from fapolicy_analyzer.ui.actions import NotificationType
+
+    scope = "fapolicy_analyzer.ui.stats.stats_view_page."
+    mocker.patch(scope + "signal_flush_cache", side_effect=error)
+    dispatch = mocker.patch(scope + "dispatch")
+    page.on_flush_cache_clicked(None)
+    notice = dispatch.call_args.args[0].payload
+    if error:
+        assert notice.type == NotificationType.ERROR
+        assert "FIFO unavailable" in notice.text
+    else:
+        assert notice.type == NotificationType.INFO
+        assert "unconfirmed" in notice.text

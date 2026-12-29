@@ -437,11 +437,11 @@ fn start_stat_stream(path: &str, f: Py<PyAny>) -> PyResult<PyStatStream> {
     Ok(PyStatStream { kill_flag })
 }
 
-/// send signal to fapolicyd FIFO pipe to reload the trust database
+/// Submit a cache flush request. Success only means it was sent.
 #[pyfunction]
 fn signal_flush_cache() -> PyResult<()> {
     pipe::flush_cache()
-        .map_err(|e| PyRuntimeError::new_err(format!("failed to signal cache flush: {e:?}")))
+        .map_err(|e| PyRuntimeError::new_err(format!("failed to signal cache flush: {e}")))
 }
 
 pub fn init_module(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
