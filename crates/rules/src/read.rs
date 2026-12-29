@@ -6,7 +6,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use nom::branch::alt;
 use nom::character::complete::multispace0;
@@ -14,11 +14,10 @@ use nom::combinator::{eof, map, recognize};
 use nom::sequence::tuple;
 
 use crate::db::{Entry, DB};
+use crate::document::Document;
 use crate::error::Error;
 use crate::linter::lint::lint_db;
 use crate::load;
-use crate::load::RuleFrom::{Disk, Mem};
-use crate::load::RuleSource;
 use crate::parser::parse::{StrTrace, TraceResult};
 use crate::parser::{comment, rule, set};
 
@@ -33,7 +32,7 @@ fn parse_line(i: &str) -> Option<Entry> {
     let error = match result {
         Ok((rest, entry)) if rest.current.is_empty() => return entry,
         Ok((rest, _)) => format!("Unexpected trailing input: {}", rest.current),
-        Err(nom::Err::Error(e)) => e.to_string(),
+        Err(nom::Err::Error(e)) | Err(nom::Err::Failure(e)) => e.to_string(),
         Err(e) => format!("{e:?}"),
     };
     let text = i.to_string();
@@ -49,40 +48,31 @@ fn blank_line(i: StrTrace) -> TraceResult<StrTrace> {
 }
 
 pub fn deserialize_rules_db(text: &str) -> Result<DB, Error> {
-    read_rules_db(load::rules_from(Mem(text.to_string()))?)
+    Ok(read_rules_db(load::from_editor(text)?))
 }
 
 pub fn load_rules_db(path: &str) -> Result<DB, Error> {
-    read_rules_db(load::rules_from(Disk(PathBuf::from(path)))?)
+    Ok(read_rules_db(load::from_disk(Path::new(path))?))
 }
 
-fn read_rules_db(xs: Vec<RuleSource>) -> Result<DB, Error> {
-    let lookup: Vec<(String, Entry)> = xs
-        .iter()
-        .map(relativized_path)
-        .filter_map(|(source, line)| parse_line(line).map(|entry| (source, entry)))
-        .collect();
-
-    Ok(lint_db(DB::from_sources(lookup)))
-}
-
-fn relativized_path(i: &(PathBuf, String)) -> (String, &String) {
-    (
-        // render and split off the filename from full path
-        i.0.display()
-            .to_string()
-            .rsplit_once('/')
-            .map(|(_, rhs)| rhs.to_string())
-            // if there was no / separator then use the full path
-            .unwrap_or_else(|| i.0.display().to_string()),
-        &i.1,
-    )
+fn read_rules_db(mut document: Document) -> DB {
+    let mut lookup = Vec::new();
+    for (origin, text) in &document.files {
+        for (index, line) in text.lines().enumerate() {
+            if let Some(entry) = parse_line(line.trim()) {
+                document.lines.push(index + 1);
+                lookup.push((origin.clone(), entry));
+            }
+        }
+    }
+    let mut db = lint_db(DB::from_sources(lookup));
+    db.attach(document);
+    db
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::read::{deserialize_rules_db, relativized_path};
-    use std::path::PathBuf;
+    use crate::read::deserialize_rules_db;
 
     #[test]
     fn partial_sets_and_malformed_rules_are_retained() {
@@ -98,20 +88,5 @@ mod tests {
         assert!(!rule.valid);
         assert_eq!(rule.text, "allow perm=any all : all invalid");
         assert!(db.rule(2).unwrap().valid);
-    }
-
-    #[test]
-    fn test_relativize_path() {
-        // absolute path
-        let i = (PathBuf::from("/foo/bar.baz"), "boom".to_string());
-        let r = relativized_path(&i);
-        assert_eq!(r.0, "bar.baz");
-        assert_eq!(r.1, "boom");
-
-        // relative path
-        let i = (PathBuf::from("bar.baz"), "boom2".to_string());
-        let r = relativized_path(&i);
-        assert_eq!(r.0, "bar.baz");
-        assert_eq!(r.1, "boom2");
     }
 }

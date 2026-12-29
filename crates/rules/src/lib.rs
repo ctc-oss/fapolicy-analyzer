@@ -23,6 +23,7 @@ pub mod parser;
 
 mod decision;
 mod dir_type;
+mod document;
 mod file_type;
 mod linter;
 mod object;

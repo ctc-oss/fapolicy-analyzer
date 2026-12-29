@@ -7,68 +7,58 @@
  */
 
 use crate::db::DB;
-use std::collections::HashMap;
-use std::fs::File;
-use std::io::Write;
+use crate::load::read_sorted_d_files;
 use std::path::Path;
 use std::{fs, io};
 
-pub fn db(db: &DB, to: &Path) -> Result<(), io::Error> {
-    if to.is_dir() {
-        let parent = to.parent().expect("Cannot write to /");
-        rules_dir(db, to, &parent.join("compiled.rules"))
-    } else {
-        rules_file(db, to)
+pub fn db(db: &DB, to: &Path) -> io::Result<()> {
+    if !to.is_dir() {
+        if to.is_symlink() || db.source_files().len() != 1 || db.is_empty_rules() {
+            return Err(io::Error::other("Invalid single policy file"));
+        }
+        return fs::write(to, &db.source_files()[0].1);
     }
+    let compiled = to.with_file_name("compiled.rules");
+    let legacy = to.with_file_name("fapolicyd.rules");
+    let files = read_sorted_d_files(to)?;
+    if db.document.single.is_some()
+        || legacy.try_exists()?
+        || legacy.is_symlink()
+        || compiled.is_symlink()
+    {
+        return Err(io::Error::other(
+            "Cannot publish fragments over a single or linked policy",
+        ));
+    }
+    let bytes = db.compiled_for(to, db.document.version)?;
+    let retained = |p: &Path| {
+        db.source_files()
+            .iter()
+            .find(|(name, _)| Some(name.as_ref()) == p.file_name())
+    };
+    for path in &files {
+        if path.is_symlink()
+            && !retained(path).is_some_and(|(_, text)| {
+                fs::read(path).is_ok_and(|on_disk| on_disk == text.as_bytes())
+            })
+        {
+            return Err(io::Error::other("Cannot edit a linked rule fragment"));
+        }
+    }
+    for (name, body) in db.source_files() {
+        let path = to.join(name);
+        if !fs::read(&path).is_ok_and(|bytes| bytes == body.as_bytes()) {
+            fs::write(&path, body)?;
+        }
+    }
+    for path in files {
+        if retained(&path).is_none() {
+            fs::remove_file(path)?;
+        }
+    }
+    fs::write(compiled, bytes)
 }
 
-fn rules_dir(db: &DB, dir: &Path, compiled: &Path) -> Result<(), io::Error> {
-    let mut files = HashMap::<&str, Vec<String>>::new();
-    for (_, (k, v)) in db.iter() {
-        if !files.contains_key(k.as_str()) {
-            files.insert(k, vec![]);
-        }
-        files.get_mut(k.as_str()).unwrap().push(v.to_string());
-    }
-
-    // clear existing rules.d files
-    for e in fs::read_dir(dir)? {
-        let f = e?.path();
-        if f.display().to_string().ends_with(".rules") {
-            fs::remove_file(f)?;
-        }
-    }
-
-    // write rules.d files
-    for (k, v) in files {
-        let mut rf = File::create(dir.join(k))?;
-        for l in v {
-            rf.write_all(format!("{l}\n").as_bytes())?;
-        }
-    }
-
-    // write compiled.rules
-    // todo;; get this from config or constants
-    compiled_rules(db, compiled)?;
-
-    Ok(())
-}
-
-pub fn compiled_rules(db: &DB, path: &Path) -> Result<(), io::Error> {
-    // write compiled.rules
-    // todo;; get this from config or constants
-    let mut rf = File::create(path)?;
-    for (_, (_, e)) in db.iter() {
-        rf.write_all(format!("{e}\n").as_bytes())?;
-    }
-
-    Ok(())
-}
-
-fn rules_file(db: &DB, to: &Path) -> Result<(), io::Error> {
-    let mut rf = File::create(to)?;
-    for (_, (_, e)) in db.iter() {
-        rf.write_all(format!("{e}\n").as_bytes())?;
-    }
-    Ok(())
+pub fn compiled_rules(db: &DB, path: &Path) -> io::Result<()> {
+    fs::write(path, db.compiled()?)
 }

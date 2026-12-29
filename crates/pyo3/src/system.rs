@@ -15,9 +15,8 @@ use fapolicy_analyzer::events::db::DB as EventDB;
 use fapolicy_app::app::State;
 use fapolicy_app::cfg;
 use fapolicy_app::sys;
-use fapolicy_rules::db::Entry::Comment;
+use fapolicy_rules::db::Location;
 use fapolicy_util::sha::sha256_digest;
-// use fapolicy_util::sha::sha256_digest;
 
 use crate::acl::{PyGroup, PyUser};
 use crate::analysis::PyEventLog;
@@ -197,6 +196,34 @@ impl PySystem {
         rules::to_vec(&self.rs.rules_db)
     }
 
+    /// Exact preview bytes for the selected version and source layout.
+    fn compiled_rules<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        Ok(pyo3::types::PyBytes::new(py, &self.rs.rules_db.compiled()?))
+    }
+
+    /// Compiled line, fragment, physical line and optional rule ID.
+    fn rule_locations(&self) -> PyResult<Vec<Location>> {
+        Ok(self.rs.rules_db.locations()?)
+    }
+
+    /// Hash the installed file independently of the in-memory draft.
+    fn installed_rule_identity(&self) -> PyResult<Option<String>> {
+        let path = self.rs.rules_db.installed_path();
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => (),
+            Ok(_) => {
+                return Err(exceptions::PyRuntimeError::new_err(
+                    "Unsafe active rule file",
+                ))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        sha256_digest(std::fs::File::open(path)?)
+            .map(Some)
+            .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
+    }
+
     fn rules_text(&self) -> String {
         log::debug!("rules_text");
         rules::to_text(&self.rs.rules_db)
@@ -308,20 +335,11 @@ fn checked_system(py: Python) -> PyResult<PySystem> {
     })
 }
 
-/// Generate a sha256 hash of the db text
-/// The text hashed here is the same as what would be written to
-/// compiled.rules by either fapolicyd or the analyzer
+/// SHA-256 of the exact candidate, including the generated header for fragments.
 #[pyfunction]
 pub fn rule_identity(system: &PySystem) -> PyResult<String> {
-    let txt = system
-        .rs
-        .rules_db
-        .iter()
-        .fold(String::new(), |acc, (_, (_, x))| match x {
-            Comment(_) => acc,
-            e => format!("{}\n{}\n", acc, crate::rules::text_for_entry(e)),
-        });
-    sha256_digest(txt.as_bytes()).map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))
+    sha256_digest(system.rs.rules_db.compiled()?.as_slice())
+        .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
 }
 
 pub fn init_module(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -336,6 +354,19 @@ pub fn init_module(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn candidate_hash_includes_the_generated_header() {
+        let mut state = super::State::empty(&super::cfg::All::default());
+        state.rules_db =
+            fapolicy_rules::read::deserialize_rules_db("# comment\nallow perm=any all : all")
+                .unwrap();
+        let system = super::PySystem::from(state);
+        assert_eq!(
+            super::rule_identity(&system).unwrap(),
+            "70ac52df3dad0d383d83ca483f3dda307e6169f0400e94d649e0ac4da5fed991"
+        );
+    }
+
     #[test]
     fn configuration_diff_preserves_formatting_and_marks_a_missing_line_ending() {
         assert_eq!(

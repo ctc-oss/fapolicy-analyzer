@@ -12,6 +12,8 @@ use std::fmt::{Display, Formatter};
 
 use Entry::*;
 
+use crate::document::Document;
+pub use crate::document::Location;
 use crate::{Rule, Set};
 
 #[derive(Clone, Debug)]
@@ -107,6 +109,7 @@ type DbEntry = (Origin, Entry);
 /// A container for rules and their metadata
 #[derive(Clone, Debug, Default)]
 pub struct DB {
+    pub(crate) document: Document,
     model: BTreeMap<usize, DbEntry>,
     rules: BTreeMap<usize, RuleEntry>,
     sets: BTreeMap<usize, SetEntry>,
@@ -178,11 +181,39 @@ impl DB {
             .collect();
 
         Self {
+            document: Document::default(),
             model,
             rules,
             sets,
             comments,
         }
+    }
+
+    /// Attach the lossless sources after parsing or a validating pass that
+    /// rebuilds entries. Entry display formatting is never policy input.
+    pub(crate) fn attach(&mut self, document: Document) {
+        let lines: Vec<_> = document
+            .files
+            .iter()
+            .flat_map(|(_, body)| body.lines())
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if lines.len() == self.model.len() {
+            for e in self.rules.values_mut() {
+                e.text = lines[e._fk].to_owned();
+            }
+            for e in self.sets.values_mut() {
+                e.text = lines[e._fk].to_owned();
+            }
+            for e in self.comments.values_mut() {
+                e.text = lines[e._fk].to_owned();
+            }
+        }
+        self.document = document;
+    }
+
+    pub fn inherit_sources(&mut self, prior: &DB) {
+        self.attach(prior.document.clone());
     }
 
     /// Get the number of RuleDefs
