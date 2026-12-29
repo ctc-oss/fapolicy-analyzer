@@ -3,7 +3,7 @@ name = "fapolicy-daemon"
 description = "Bindings to fapolicyd"
 license = "MPL-2.0"
 
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 
 [dev-dependencies]

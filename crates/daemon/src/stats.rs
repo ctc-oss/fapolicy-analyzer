@@ -6,346 +6,194 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use crate::error::Error;
-use crate::error::Error::ParseStatsError;
-use nom::bytes::complete::tag;
-use nom::character::complete::digit1;
-use nom::sequence::{delimited, separated_pair, terminated};
-use notify::event::ModifyKind;
-use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+//! Cache data from combined state reports and independent state/metrics files.
+
+mod history;
+mod stream;
+pub use history::{epoch, Avg, Db, RecTs};
+pub use stream::{read, read_reports};
+
+use crate::error::Error::{self, ParseStatsError};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Receiver;
-use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
-#[derive(Debug, Default, Clone)]
+/// A count with an optional percentage printed by the daemon. Evictions
+/// relative to hits can exceed 100%. Keep the count even without a ratio.
+pub type Usage = (u64, Option<f64>);
+
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Rec {
-    pub permissive: bool,
-    pub q_size: i32,
-    pub inter_thread_max_queue_depth: i32,
-    pub allowed_accesses: i32,
-    pub denied_accesses: i32,
-    pub trust_db_max_pages: i32,
-    pub trust_db_pages_in_use: (i32, f32),
-    pub subject_cache_size: i32,
-    pub subject_slots_in_use: (i32, f32),
-    pub subject_hits: i32,
-    pub subject_misses: i32,
-    pub subject_evictions: (i32, f32),
-    pub object_cache_size: i32,
-    pub object_slots_in_use: (i32, f32),
-    pub object_hits: i32,
-    pub object_misses: i32,
-    pub object_evictions: (i32, f32),
+    pub permissive: Option<bool>,
+    pub daemon_pid: Option<u64>,
+    pub decision_threads: Option<u64>,
+    pub q_size: Option<u64>,
+    pub inter_thread_max_queue_depth: Option<u64>,
+    pub allowed_accesses: Option<u64>,
+    pub denied_accesses: Option<u64>,
+    pub trust_db_max_pages: Option<u64>,
+    pub trust_db_pages_in_use: Option<Usage>,
+    pub subject_cache_size: Option<u64>,
+    pub subject_slots_in_use: Option<Usage>,
+    pub subject_hits: Option<u64>,
+    pub subject_misses: Option<u64>,
+    pub subject_collisions: Option<u64>,
+    pub subject_evictions: Option<Usage>,
+    pub object_cache_size: Option<u64>,
+    pub object_slots_in_use: Option<Usage>,
+    pub object_hits: Option<u64>,
+    pub object_misses: Option<u64>,
+    pub object_collisions: Option<u64>,
+    pub object_evictions: Option<Usage>,
+    /// Set when the daemon reports queue and cache capacities per worker.
+    /// Occupancy and the unprefixed effectiveness counters remain totals.
+    pub per_worker: bool,
+    pub workers: BTreeMap<u32, BTreeMap<String, u64>>,
+    pub last_metrics_reset: Option<String>,
+    pub state_timestamp: Option<SystemTime>,
+    pub metrics_timestamp: Option<SystemTime>,
+    pub reset: bool,
+    pub error: Option<String>,
 }
 
-#[derive(Debug, Default)]
-pub struct Avg {
-    count: i32,
-    q_size: i32,
-    inter_thread_max_queue_depth: i32,
-    allowed_accesses: i32,
-    denied_accesses: i32,
-    trust_db_max_pages: i32,
-    trust_db_pages_in_use: i32,
-    subject_cache_size: i32,
-    subject_slots_in_use: i32,
-    subject_hits: i32,
-    subject_misses: i32,
-    subject_evictions: i32,
-    object_cache_size: i32,
-    object_slots_in_use: i32,
-    object_hits: i32,
-    object_misses: i32,
-    object_evictions: i32,
-}
-
-impl Avg {
-    pub fn add(&mut self, rec: &Rec) {
-        self.count += 1;
-        self.q_size += rec.q_size;
-        self.inter_thread_max_queue_depth += rec.inter_thread_max_queue_depth;
-        self.allowed_accesses += rec.allowed_accesses;
-        self.denied_accesses += rec.denied_accesses;
-        self.trust_db_max_pages += rec.trust_db_max_pages;
-        self.trust_db_pages_in_use += rec.trust_db_pages_in_use.0;
-        self.subject_cache_size += rec.subject_cache_size;
-        self.subject_slots_in_use += rec.subject_slots_in_use.0;
-        self.subject_hits += rec.subject_hits;
-        self.subject_misses += rec.subject_misses;
-        self.subject_evictions += rec.subject_evictions.0;
-        self.object_cache_size += rec.object_cache_size;
-        self.object_slots_in_use += rec.object_slots_in_use.0;
-        self.object_hits += rec.object_hits;
-        self.object_misses += rec.object_misses;
-        self.object_evictions += rec.object_evictions.0;
-    }
-
-    pub fn reduce(&self) -> Self {
-        let n = self.count;
-        Self {
-            count: self.q_size / n,
-            q_size: self.q_size / n,
-            inter_thread_max_queue_depth: self.inter_thread_max_queue_depth / n,
-            allowed_accesses: self.allowed_accesses / n,
-            denied_accesses: self.denied_accesses / n,
-            trust_db_max_pages: self.trust_db_max_pages / n,
-            trust_db_pages_in_use: self.trust_db_pages_in_use / n,
-            subject_cache_size: self.subject_cache_size / n,
-            subject_slots_in_use: self.subject_slots_in_use / n,
-            subject_hits: self.subject_hits / n,
-            subject_misses: self.subject_misses / n,
-            subject_evictions: self.subject_evictions / n,
-            object_cache_size: self.object_cache_size / n,
-            object_slots_in_use: self.object_slots_in_use / n,
-            object_hits: self.object_hits / n,
-            object_misses: self.object_misses / n,
-            object_evictions: self.object_evictions / n,
+impl Rec {
+    pub fn total_capacity(&self, size: Option<u64>) -> Option<u64> {
+        if self.per_worker {
+            size?.checked_mul(self.decision_threads?)
+        } else {
+            size
         }
     }
-}
 
-/// Rec Time Series
-#[derive(Debug, Default)]
-pub struct RecTs {
-    count: i32,
-    pub timestamps: Vec<i64>,
-    pub allowed_accesses: Vec<i32>,
-    pub denied_accesses: Vec<i32>,
-    pub trust_db_pages_in_use: Vec<i32>,
-    pub subject_cache_size: Vec<i32>,
-    pub subject_slots_in_use: Vec<i32>,
-    pub subject_hits: Vec<i32>,
-    pub subject_misses: Vec<i32>,
-    pub subject_evictions: Vec<i32>,
-    pub object_cache_size: Vec<i32>,
-    pub object_slots_in_use: Vec<i32>,
-    pub object_hits: Vec<i32>,
-    pub object_misses: Vec<i32>,
-    pub object_evictions: Vec<i32>,
-}
+    fn has_cache_counters(&self) -> bool {
+        self.subject_hits.is_some()
+            || self.subject_misses.is_some()
+            || self.subject_evictions.is_some()
+            || self.object_hits.is_some()
+            || self.object_misses.is_some()
+            || self.object_evictions.is_some()
+    }
 
-impl RecTs {
-    pub fn add(&mut self, rec: &Rec, observed: SystemTime) {
-        self.count += 1;
-        self.timestamps.push(
-            observed
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_secs() as i64,
-        );
-        self.allowed_accesses.push(rec.allowed_accesses);
-        self.denied_accesses.push(rec.denied_accesses);
-        self.trust_db_pages_in_use.push(rec.trust_db_max_pages);
-        self.subject_cache_size.push(rec.subject_cache_size);
-        self.subject_slots_in_use.push(rec.subject_slots_in_use.0);
-        self.subject_hits.push(rec.subject_hits);
-        self.subject_misses.push(rec.subject_misses);
-        self.subject_evictions.push(rec.subject_evictions.0);
-        self.object_cache_size.push(rec.object_cache_size);
-        self.object_slots_in_use.push(rec.object_slots_in_use.0);
-        self.object_hits.push(rec.object_hits);
-        self.object_misses.push(rec.object_misses);
-        self.object_evictions.push(rec.object_evictions.0)
+    // Headline accesses are repeated in both reports. Preserve the state
+    // copy if available. Never add worker breakdowns to published totals.
+    fn with_metrics(mut self, metrics: &Self) -> Self {
+        self.inter_thread_max_queue_depth = metrics
+            .inter_thread_max_queue_depth
+            .or(self.inter_thread_max_queue_depth);
+        self.allowed_accesses = self.allowed_accesses.or(metrics.allowed_accesses);
+        self.denied_accesses = self.denied_accesses.or(metrics.denied_accesses);
+        self.subject_hits = metrics.subject_hits;
+        self.subject_misses = metrics.subject_misses;
+        self.subject_collisions = metrics.subject_collisions;
+        self.subject_evictions = metrics.subject_evictions;
+        self.object_hits = metrics.object_hits;
+        self.object_misses = metrics.object_misses;
+        self.object_collisions = metrics.object_collisions;
+        self.object_evictions = metrics.object_evictions;
+        self.last_metrics_reset
+            .clone_from(&metrics.last_metrics_reset);
+        self.workers.clone_from(&metrics.workers);
+        self
     }
 }
 
-#[derive(Debug, Default)]
-pub struct Db {
-    entries: Vec<(SystemTime, Rec)>,
+fn count(input: &str, key: &str) -> Result<u64, Error> {
+    input.parse().map_err(|_| ParseStatsError(key.to_owned()))
 }
 
-impl Db {
-    pub fn prune(&mut self, now: SystemTime, ttl: Duration) {
-        self.entries
-            .retain(|(i, _)| now.duration_since(*i).unwrap() < ttl);
-    }
-
-    pub fn insert(&mut self, now: SystemTime, rec: Rec) {
-        self.entries.push((now, rec));
-    }
-
-    pub fn pruned_insert(&mut self, now: SystemTime, ttl: Duration, rec: Rec) {
-        self.insert(now, rec);
-        self.prune(now, ttl);
-    }
-
-    pub fn avg(&self, interval: Duration) -> Avg {
-        let now = SystemTime::now();
-        let subset = self
-            .entries
-            .iter()
-            .filter(|(i, _)| now.duration_since(*i).unwrap() < interval)
-            .fold(Avg::default(), |mut acc, (_, r)| {
-                acc.add(r);
-                acc
-            });
-        subset.reduce()
-    }
-
-    pub fn ts(&self, interval: Duration) -> RecTs {
-        let now = SystemTime::now();
-        self.entries
-            .iter()
-            .filter(|(i, _)| now.duration_since(*i).unwrap() < interval)
-            .fold(RecTs::default(), |mut acc, (x, r)| {
-                acc.add(r, *x);
-                acc
-            })
-    }
-}
-
-pub fn read(path: &str, kill: Arc<AtomicBool>) -> Result<Receiver<(Rec, RecTs)>, Error> {
-    let (ext_tx, ext_rx) = std::sync::mpsc::channel();
-    let (tx, rx) = std::sync::mpsc::channel();
-
-    thread::spawn({
-        let mut db = Db::default();
-        let ttl = Duration::from_secs(300);
-        let path = path.to_owned();
-        move || {
-            let mut watcher = Box::new(RecommendedWatcher::new(tx, Config::default()).unwrap());
-            watcher
-                .watch(Path::new(&path), RecursiveMode::NonRecursive)
-                .unwrap();
-
-            let mut last = Instant::now();
-            let interval = Duration::from_secs(1);
-            while !kill.load(Ordering::Relaxed) {
-                if let Ok(Ok(Event {
-                    kind: EventKind::Modify(ModifyKind::Data(_)),
-                    ..
-                })) = rx.recv()
-                {
-                    let rec = parse(&path).expect("rec parse error");
-                    db.pruned_insert(SystemTime::now(), ttl, rec.clone());
-                    let now = Instant::now();
-                    if now.duration_since(last) > interval {
-                        ext_tx.send((rec, db.ts(ttl))).expect("ts send error");
-                        last = now;
-                    }
-                }
-            }
-        }
-    });
-
-    Ok(ext_rx)
+fn usage(input: &str, key: &str) -> Result<Usage, Error> {
+    let Some((value, pct)) = input.split_once(char::is_whitespace) else {
+        return Ok((count(input, key)?, None));
+    };
+    let pct = pct
+        .trim()
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix("%)"))
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .ok_or_else(|| ParseStatsError(key.to_owned()))?;
+    Ok((count(value, key)?, Some(pct)))
 }
 
 pub fn parse(path: &str) -> Result<Rec, Error> {
-    let f = File::open(path)?;
-    let buf = BufReader::new(f);
-    let lines = buf.lines();
+    parse_report(BufReader::new(File::open(path)?))
+}
 
-    let mut rec = Rec::default();
-    for line in lines {
+fn parse_report(reader: impl BufRead) -> Result<Rec, Error> {
+    let mut r = Rec::default();
+    for line in reader.lines() {
         let line = line?;
         let line = line.trim();
-        match line.split_once(':').map(|(k, v)| (k.trim(), v.trim())) {
-            Some(("Permissive", v)) => {
-                rec.permissive = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("permissive".to_owned()))?
+        // The earliest 1.3 reports omit the colon before queue depth.
+        let (key, value) = if let Some((k, v)) = line.split_once(':') {
+            (k.trim(), v.trim())
+        } else if let Some(v) = line.strip_prefix("Inter-thread max queue depth ") {
+            ("Inter-thread max queue depth", v.trim())
+        } else {
+            continue;
+        };
+        let number = || count(value, key).map(Some);
+        let ratio = || usage(value, key).map(Some);
+        if let Some((id, field)) = key
+            .strip_prefix("Decision worker ")
+            .and_then(|s| s.split_once(' '))
+        {
+            let value = match field {
+                "Subject hits" | "Object hits" | "Subject misses" | "Object misses"
+                | "Subject collisions" | "Object collisions" | "max queue depth" => {
+                    count(value, key)?
+                }
+                "Subject evictions" | "Object evictions" => usage(value, key)?.0,
+                _ => continue,
+            };
+            let id = id.parse().map_err(|_| ParseStatsError(key.to_owned()))?;
+            r.workers
+                .entry(id)
+                .or_default()
+                .insert(field.to_owned(), value);
+            continue;
+        }
+        let label = match key.strip_prefix("Per worker ") {
+            Some(size @ ("q_size" | "Subject cache size" | "Object cache size")) => {
+                r.per_worker = true;
+                size
             }
-            Some(("q_size", v)) => {
-                rec.q_size = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("q_size".to_owned()))?
+            Some(_) => continue,
+            None => key,
+        };
+        match label {
+            "Permissive" => {
+                r.permissive = Some(value.parse().map_err(|_| ParseStatsError(key.to_owned()))?)
             }
-            Some(("Inter-thread max queue depth", v)) => {
-                rec.inter_thread_max_queue_depth = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("Inter-thread max queue depth".to_owned()))?
-            }
-            Some(("Allowed accesses", v)) => {
-                rec.allowed_accesses = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("Allowed accesses".to_owned()))?
-            }
-            Some(("Denied accesses", v)) => {
-                rec.denied_accesses = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("Denied accesses".to_owned()))?
-            }
-            Some(("Trust database max pages", v)) => {
-                rec.trust_db_max_pages = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("Trust database max pages".to_owned()))?
-            }
-            Some(("Trust database pages in use", v)) => {
-                rec.trust_db_pages_in_use = with_pct(v)
-                    .map_err(|_| ParseStatsError("Trust database pages in use".to_owned()))?
-                    .1
-            }
-            Some(("Subject cache size", v)) => {
-                rec.subject_cache_size = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("Subject cache size".to_owned()))?
-            }
-            Some(("Subject slots in use", v)) => {
-                rec.subject_slots_in_use = with_pct(v)
-                    .map_err(|_| ParseStatsError("permissive".to_owned()))?
-                    .1
-            }
-            Some(("Subject hits", v)) => {
-                rec.subject_hits = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("Subject hits".to_owned()))?
-            }
-            Some(("Subject misses", v)) => {
-                rec.subject_misses = v.parse().map_err(|_| ParseStatsError("v".to_owned()))?
-            }
-            Some(("Subject evictions", v)) => {
-                rec.subject_evictions = with_pct(v)
-                    .map_err(|_| ParseStatsError("Subject evictions".to_owned()))?
-                    .1
-            }
-            Some(("Object cache size", v)) => {
-                rec.object_cache_size = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("Object cache size".to_owned()))?
-            }
-            Some(("Object slots in use", v)) => {
-                rec.object_slots_in_use = with_pct(v)
-                    .map_err(|_| ParseStatsError("Object slots in use".to_owned()))?
-                    .1
-            }
-            Some(("Object hits", v)) => {
-                rec.object_hits = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("Object hits".to_owned()))?
-            }
-            Some(("Object misses", v)) => {
-                rec.object_misses = v
-                    .parse()
-                    .map_err(|_| ParseStatsError("Object misses".to_owned()))?
-            }
-            Some(("Object evictions", v)) => {
-                rec.object_evictions = with_pct(v)
-                    .map_err(|_| ParseStatsError("Object evictions".to_owned()))?
-                    .1
+            "Daemon PID" => r.daemon_pid = number()?,
+            "decision_threads" => r.decision_threads = number()?,
+            "q_size" => r.q_size = number()?,
+            "Inter-thread max queue depth" => r.inter_thread_max_queue_depth = number()?,
+            "Allowed accesses" => r.allowed_accesses = number()?,
+            "Denied accesses" => r.denied_accesses = number()?,
+            "Trust database max pages" => r.trust_db_max_pages = number()?,
+            "Trust database pages in use" => r.trust_db_pages_in_use = ratio()?,
+            "Subject cache size" => r.subject_cache_size = number()?,
+            "Subject slots in use" => r.subject_slots_in_use = ratio()?,
+            "Subject hits" => r.subject_hits = number()?,
+            "Subject misses" => r.subject_misses = number()?,
+            "Subject collisions" => r.subject_collisions = number()?,
+            "Subject evictions" => r.subject_evictions = ratio()?,
+            "Object cache size" => r.object_cache_size = number()?,
+            "Object slots in use" => r.object_slots_in_use = ratio()?,
+            "Object hits" => r.object_hits = number()?,
+            "Object misses" => r.object_misses = number()?,
+            "Object collisions" => r.object_collisions = number()?,
+            "Object evictions" => r.object_evictions = ratio()?,
+            "Last metrics reset" if !value.is_empty() => {
+                r.last_metrics_reset = Some(value.to_owned())
             }
             _ => continue,
         }
     }
-    Ok(rec)
-}
-
-fn with_pct(s: &str) -> nom::IResult<&str, (i32, f32)> {
-    match separated_pair(
-        digit1,
-        tag(" "),
-        delimited(tag("("), terminated(digit1, tag("%")), tag(")")),
-    )(s)
-    {
-        Ok((i, (v, p))) => Ok((
-            i,
-            (v.parse().expect("v parse"), p.parse().expect("p parse")),
-        )),
-        Err(e) => Err(e),
+    if r == Rec::default() {
+        return Err(ParseStatsError("no recognized report fields".into()));
     }
+    Ok(r)
 }
