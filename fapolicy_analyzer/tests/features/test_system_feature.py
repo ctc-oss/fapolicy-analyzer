@@ -305,6 +305,68 @@ def test_request_trust_error(
     mock_error_action.assert_called_with(f"{system_fn_to_mock} error")
 
 
+@pytest.mark.parametrize(
+    "request_trust, checker",
+    [
+        (request_system_trust, "check_system_trust"),
+        (request_ancillary_trust, "check_ancillary_trust"),
+    ],
+)
+@pytest.mark.parametrize("view_refreshes", [True, False])
+def test_late_trust_callbacks_cannot_update_or_finish_a_new_draft(
+    request_trust, checker, view_refreshes, mocker, mock_idle_add, mock_dispatch
+):
+    check = mocker.patch(
+        f"fapolicy_analyzer.ui.features.system_feature.{checker}", return_value=1
+    )
+    original = MagicMock()
+    change = MagicMock()
+    draft = change.apply_to_system.return_value
+    redux = create_store()
+    redux.add_feature_module(create_system_feature(mock_dispatch, original))
+    queued = []
+    mock_idle_add.idle_add = lambda fn, *args: queued.append((fn, args))
+
+    def drain():
+        while queued:
+            fn, args = queued.pop(0)
+            fn(*args)
+
+    redux.dispatch(request_trust())
+    target, old_update, old_done = check.call_args.args
+    assert target is original
+    old_update(["queued"], 1)
+    redux.dispatch(apply_changesets(change))
+    mock_dispatch.reset_mock()
+    if view_refreshes:
+        redux.dispatch(request_trust())
+    else:
+        # An open view that didn't issue a fresh request still needs its rows.
+        drain()
+        mock_dispatch.assert_called_once_with(request_trust())
+        redux.dispatch(mock_dispatch.call_args.args[0])
+    target, update, done = check.call_args.args
+    assert target is draft
+    mock_dispatch.reset_mock()
+    old_update(["late"], 1)
+    old_done()
+    drain()
+    original.merge.assert_not_called()
+    draft.merge.assert_not_called()
+    mock_dispatch.assert_not_called()
+
+    # The replacement check is still pending until its own completion.
+    redux.dispatch(request_trust())
+    assert check.call_count == 2
+    update(["current"], 1)
+    done()
+    drain()
+    draft.merge.assert_called_once_with(["current"])
+    assert mock_dispatch.call_count == 2
+    redux.dispatch(request_trust())
+    assert check.call_count == 3
+
+
 def test_request_events_epic_bad_request(mocker):
     mock_received_action = mocker.patch(
         "fapolicy_analyzer.ui.features.system_feature.received_events"

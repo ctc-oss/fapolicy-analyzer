@@ -14,7 +14,6 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import gi
-from more_itertools import first_true
 
 import fapolicy_analyzer.ui.strings as strings
 from fapolicy_analyzer.ui.actions import apply_changesets
@@ -35,7 +34,10 @@ from fapolicy_analyzer.ui.strings import (
     UNTRUSTED_ANCILLARY_TOOLTIP,
     UNTRUSTED_SYSTEM_TOOLTIP,
 )
-from fapolicy_analyzer.ui.trust_reconciliation_dialog import TrustReconciliationDialog
+from fapolicy_analyzer.ui.trust_reconciliation_dialog import (
+    TrustReconciliationDialog,
+    reconciliation_action,
+)
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, Gtk  # isort: skip
@@ -198,20 +200,26 @@ class SubjectList(SearchableList):
             if trust == "at"
             else []
         )
-        return first_true(trustList, pred=lambda x: x.path == file)
+        # The log identifies only a path. Never choose an arbitrary source
+        # when several database records share that path.
+        matches = (record for record in trustList if record.path == file)
+        match = next(matches, None)
+        return match if next(matches, None) is None else None
 
     def __show_reconciliation_dialog(self, subject):
         changeset = None
         parent = self.get_ref().get_toplevel()
+        record = self.__find_db_trust(subject)
+        action = reconciliation_action(subject, record)
         reconciliationDialog = TrustReconciliationDialog(
-            subject, databaseTrust=self.__find_db_trust(subject), parent=parent
+            subject, databaseTrust=record, parent=parent
         ).get_ref()
         resp = reconciliationDialog.run()
         reconciliationDialog.destroy()
-        if resp == _UNTRUST_RESP:
+        if resp == _UNTRUST_RESP and action == "Del":
             changeset = TrustChangeset()
             changeset.delete(subject.file)
-        elif resp == _TRUST_RESP:
+        elif resp == _TRUST_RESP and action == "Add":
             changeset = TrustChangeset()
             changeset.add(subject.file)
 
@@ -219,9 +227,9 @@ class SubjectList(SearchableList):
             dispatch(apply_changesets(changeset))
 
     def __apply_changeset_with_dialog(self, total_selections, changeset):
-        action_items = changeset.serialize().items()
-        additions = len([k for k, v in action_items if v.lower() == "add"])
-        deletions = len([k for k, v in action_items if v.lower() == "del"])
+        actions = changeset.action_map().values()
+        additions = sum(action == "Add" for action in actions)
+        deletions = sum(action == "Del" for action in actions)
         parent = self.get_ref().get_toplevel()
         confirmationDialog = ConfirmChangeDialog(
             parent=parent,
@@ -282,11 +290,11 @@ class SubjectList(SearchableList):
             changeset = TrustChangeset()
             for subject in subjects:
                 db_trust = self.__find_db_trust(subject)
-                status = db_trust.status.lower() if db_trust else None
-                if not status or status == "d":
+                action = reconciliation_action(subject, db_trust)
+                if action == "Add":
                     changeset.add(subject.file)
                     trustable += 1
-                elif status == "t" and subject.trust.lower() == "at":
+                elif action == "Del":
                     changeset.delete(subject.file)
                     untrustable += 1
 
@@ -295,7 +303,7 @@ class SubjectList(SearchableList):
             self.fileChangeContextMenu.trustItem.selection_data = None
             self.fileChangeContextMenu.untrustItem.selection_data = None
 
-            if untrustable and not trustable:
+            if untrustable == n_paths:
                 self.fileChangeContextMenu.append(
                     self.fileChangeContextMenu.untrustItem
                 )
@@ -303,7 +311,7 @@ class SubjectList(SearchableList):
                     len(subjects),
                     changeset,
                 )
-            elif trustable and not untrustable:
+            elif trustable == n_paths:
                 self.fileChangeContextMenu.append(self.fileChangeContextMenu.trustItem)
                 self.fileChangeContextMenu.trustItem.selection_data = (
                     len(subjects),

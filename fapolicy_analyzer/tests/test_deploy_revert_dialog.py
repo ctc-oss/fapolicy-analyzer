@@ -39,11 +39,6 @@ def test_closes_after_cancel_time(mocker):
         return_value="10-01-2020",
     )
 
-    mocker.patch(
-        "fapolicy_analyzer.ui.ancillary_trust_file_list.epoch_to_string",
-        return_value="10-01-2020",
-    )
-
     widget = DeployRevertDialog(parent=Gtk.Window(), cancel_time=1)
     result = widget.get_ref().run()
     assert result == Gtk.ResponseType.NO

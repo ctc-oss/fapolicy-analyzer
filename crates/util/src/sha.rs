@@ -17,6 +17,8 @@ use thiserror::Error;
 pub enum Error {
     #[error("error generating hash, {0}")]
     HashingError(#[from] io::Error),
+    #[error("{0} unavailable from the configured OpenSSL providers")]
+    Unavailable(String),
 }
 
 /// generate a sha256 hash as a string
@@ -27,9 +29,21 @@ pub fn sha256_digest<R: Read>(mut src: R) -> Result<String, Error> {
     Ok(format!("{hash:x}"))
 }
 
-/// Digest used by fapolicyd for paths exceeding the LMDB key size limit.
+/// Verify SHA-512 package records and hash paths exceeding the LMDB key size limit.
 pub fn sha512_digest<R: Read>(mut src: R) -> Result<String, Error> {
     let mut hasher = sha2::Sha512::new();
     io::copy(&mut src, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+mod legacy;
+
+/// Verify historical MD5 package records only.
+pub fn md5_digest(src: impl Read) -> Result<String, Error> {
+    legacy::digest(src, c"MD5", 16)
+}
+
+/// Verify historical SHA-1 package records only.
+pub fn sha1_digest(src: impl Read) -> Result<String, Error> {
+    legacy::digest(src, c"SHA1", 20)
 }

@@ -97,11 +97,6 @@ def default_states():
 @pytest.fixture
 def widget(mock_dispatch, mock_system_features, mocker, states):
     mocker.patch(
-        "fapolicy_analyzer.ui.ancillary_trust_file_list.epoch_to_string",
-        return_value="10-01-2020",
-    )
-
-    mocker.patch(
         "fapolicy_analyzer.ui.trust_file_list.epoch_to_string",
         return_value="10-01-2020",
     )

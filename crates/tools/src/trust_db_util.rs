@@ -452,7 +452,12 @@ fn check(path: &Path, out: &mut dyn Write) -> Result<(), Error> {
             Some(Trusted(_, _)) => {}
             None => writeln!(
                 out,
-                "unverified: {} ({})",
+                "{}: {} ({})",
+                if v.is_verifiable() {
+                    "read error"
+                } else {
+                    "unverified"
+                },
                 v.trusted.path,
                 v.msg.as_deref().unwrap_or("unknown status")
             )?,

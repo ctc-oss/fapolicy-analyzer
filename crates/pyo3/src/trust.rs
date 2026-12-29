@@ -49,6 +49,17 @@ impl PyTrust {
         &self.record.trusted.hash
     }
 
+    /// Digest name as recorded, or None for an unsupported value.
+    #[getter]
+    fn get_algorithm(&self) -> Option<&'static str> {
+        self.record.algorithm()
+    }
+
+    #[getter]
+    fn get_is_published(&self) -> bool {
+        self.record.raw_entry().is_some()
+    }
+
     /// Published backend name or editable file origin.
     #[getter]
     fn get_source(&self) -> &str {
@@ -72,7 +83,7 @@ impl PyTrust {
 
     #[getter]
     fn get_diagnostic(&self) -> Option<&str> {
-        self.record.msg.as_deref()
+        self.record.diagnostic()
     }
 
     #[getter]
@@ -95,7 +106,8 @@ impl PyTrust {
             Some(Status::Discrepancy(..)) => "D",
             None if !self.record.is_verifiable() => "?",
             None if self.record.msg.is_some() => "E",
-            _ => "U",
+            Some(Status::Missing(_)) => "U",
+            None => "?",
         }
     }
 }
@@ -329,4 +341,51 @@ pub fn init_module(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(signal_trust_reload, m)?)?;
     m.add_function(wrap_pyfunction!(signal_rule_reload, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fapolicy_trust::{source::TrustSource, Trust};
+    use std::fs;
+
+    #[test]
+    fn exposes_actual_values_and_distinct_check_outcomes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("abc");
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let rec = |hash| {
+            Rec::from_source(
+                Trust::new(file.to_str().unwrap(), 3, hash),
+                TrustSource::Ancillary,
+            )
+        };
+        let check = |hash| PyTrust::from(rec(hash).checked());
+        let unchecked = PyTrust::from(rec(hash));
+        assert_eq!(unchecked.get_status(), "?");
+        assert!(unchecked.get_is_verifiable());
+        assert!(!unchecked.get_is_published());
+        assert_eq!(unchecked.get_source(), "Primary");
+        let invalid = check("abc");
+        assert_eq!(invalid.get_status(), "?");
+        assert!(!invalid.get_is_verifiable());
+        assert!(invalid.get_diagnostic().is_some());
+        assert!(invalid.get_algorithm().is_none());
+        assert_eq!(check(hash).get_status(), "U");
+        fs::write(&file, b"abc").unwrap();
+        let trusted = check(hash);
+        assert_eq!(trusted.get_status(), "T");
+        assert_eq!(trusted.get_algorithm(), Some("SHA-256"));
+        assert_eq!(trusted.get_actual().unwrap().get_hash(), hash);
+        fs::write(&file, []).unwrap();
+        let changed = check(hash);
+        assert_eq!(changed.get_status(), "D");
+        assert_eq!(changed.get_actual().unwrap().get_size(), 0);
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let failed = check(hash);
+        assert_eq!(failed.get_status(), "E");
+        assert!(failed.get_diagnostic().is_some());
+        assert!(failed.get_actual().is_none());
+    }
 }

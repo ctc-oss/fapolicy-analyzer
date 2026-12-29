@@ -47,14 +47,14 @@ fn fixture(path: &Path, published: bool) {
         tx.put(
             slot,
             &path.join("first").display().to_string(),
-            b"1 2 aaa",
+            &format!("1 2 {}", "a".repeat(64)),
             WriteFlags::empty(),
         )
         .unwrap();
         tx.put(
             slot,
             &path.join("second").display().to_string(),
-            b"2 3 bbb",
+            &format!("2 3 {}", "b".repeat(64)),
             WriteFlags::empty(),
         )
         .unwrap();
@@ -79,12 +79,12 @@ fn reads_use_selected_active_database_without_file_overlay() {
     assert_eq!(invoke(&cfg, &[dir, "count"]).unwrap(), "2\n");
     assert_eq!(
         invoke(&cfg, &[dir, "search", "--key", &first]).unwrap(),
-        "1 2 aaa\n"
+        format!("1 2 {}\n", "a".repeat(64))
     );
     let dump = invoke(&cfg, &[dir, "dump"]).unwrap();
     assert_eq!(dump.lines().count(), 2);
-    assert!(dump.contains(&format!("{first} 2 aaa\n")));
-    assert!(dump.contains(&format!("{second} 3 bbb\n")));
+    assert!(dump.contains(&format!("{first} 2 {}\n", "a".repeat(64))));
+    assert!(dump.contains(&format!("{second} 3 {}\n", "b".repeat(64))));
     let check = invoke(&cfg, &[dir, "check"]).unwrap();
     assert!(check.contains(&format!("missing: {first}\n")));
     assert!(check.contains(&format!("missing: {second}\n")));
@@ -283,4 +283,37 @@ fn scratch_load_uses_complete_versioned_sources_before_writing() {
     for expected in ["/a b 1", "/a b 4", "/a%20b 3"] {
         assert!(dump.contains(&format!("{expected} {sha}\n")), "{dump}");
     }
+}
+
+#[test]
+fn check_reports_invalid_and_unreadable_entries_separately() {
+    let dir = tempdir().unwrap();
+    let cfg = config(dir.path());
+    let env = Environment::new().set_max_dbs(1).open(dir.path()).unwrap();
+    let db = env
+        .create_db(Some(TRUST_LMDB_NAME), DatabaseFlags::DUP_SORT)
+        .unwrap();
+    let mut tx = env.begin_rw_txn().unwrap();
+    let key = dir.path().to_str().unwrap();
+    tx.put(
+        db,
+        &key,
+        &format!("1 3 {}", "a".repeat(96)),
+        WriteFlags::empty(),
+    )
+    .unwrap();
+    tx.put(
+        db,
+        &key,
+        &format!("1 3 {}", "b".repeat(128)),
+        WriteFlags::empty(),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(env);
+    let check = invoke(&cfg, &["check"]).unwrap();
+    assert!(check.contains(&format!("unverified: {key} (Unsupported digest length)")));
+    assert!(check.contains(&format!("read error: {key}")));
+    assert!(!check.contains("missing:"));
+    assert!(check.contains("checked 2 active LMDB entries"));
 }

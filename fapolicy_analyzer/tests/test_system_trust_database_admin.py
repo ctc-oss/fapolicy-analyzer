@@ -21,9 +21,8 @@ gi.require_version("Gtk", "3.0")
 from unittest.mock import MagicMock
 
 from callee import Attrs, InstanceOf
-from callee.strings import Regex
 from gi.repository import Gtk
-from mocks import mock_System
+from mocks import checked_trust, detail_text, mock_System
 from reactivex.subject import Subject
 
 from fapolicy_analyzer.redux import Action
@@ -64,37 +63,56 @@ def test_creates_widget(widget):
 
 
 def test_status_markup(widget):
-    assert widget._SystemTrustDatabaseAdmin__status_markup("T") == (
+    assert widget.trust_file_list.markup_func("T") == (
         "<b><u>T</u></b> / D",
         Colors.LIGHT_GREEN,
     )
-    assert widget._SystemTrustDatabaseAdmin__status_markup("foo") == (
+    assert widget.trust_file_list.markup_func("D") == (
         "T / <b><u>D</u></b>",
         Colors.LIGHT_RED,
         Colors.WHITE,
     )
 
 
+def test_long_trust_fields_wrap_without_resizing_the_window(widget):
+    details = widget.trustFileDetails
+    digest = "e" * 128
+    record = checked_trust(path="/" + "long/" * 100, hash=digest)
+    widget.on_trust_selection_changed([record])
+    for name in ("inDatabaseView", "onFileSystemView", "fileTrustStatusView"):
+        view = details.get_object(name)
+        assert view.get_wrap_mode() == Gtk.WrapMode.WORD_CHAR
+        assert isinstance(view.get_parent(), Gtk.ScrolledWindow)
+    assert digest in detail_text(details, "inDatabaseView")
+
+
 def test_updates_trust_details(widget, mocker):
-    mocker.patch.object(widget.trustFileDetails, "set_in_database_view")
-    mocker.patch.object(widget.trustFileDetails, "set_on_file_system_view")
-    mocker.patch.object(widget.trustFileDetails, "set_trust_status")
-    mocker.patch(
-        "fapolicy_analyzer.ui.ancillary_trust_database_admin.fs.sha", return_value="abc"
+    stat = mocker.patch("fapolicy_analyzer.util.fs.stat")
+    digest = mocker.patch("fapolicy_analyzer.util.fs.sha")
+    path = "/tmp/foo 'quoted' $(foo)"
+    trust = checked_trust(path=path, source="Debian", source_id=3)
+    widget.on_trust_selection_changed([trust])
+    details = widget.trustFileDetails
+    assert detail_text(details, "inDatabaseView") == (
+        f"File: {path}\nSource: Debian (3)\nSize: 0\nSHA-512: {trust.hash}"
     )
-    trust = [
-        MagicMock(status="T", path="/tmp/foo", size=1, hash="abc", diagnostic=None)
-    ]
-    widget.on_trust_selection_changed(trust)
-    widget.trustFileDetails.set_in_database_view.assert_called_with(
-        "File: /tmp/foo\nSize: 1\nSHA256: abc"
+    assert detail_text(details, "onFileSystemView").startswith(
+        f"Size: 0\nSHA-512: {trust.actual.hash}\nModified: "
     )
-    widget.trustFileDetails.set_on_file_system_view.assert_called_with(
-        Regex(r"stat: cannot statx? '/tmp/foo': No such file or directory\nSHA256: abc")
+    assert detail_text(details, "fileTrustStatusView") == SYSTEM_TRUSTED_FILE_MESSAGE
+    # A second source for the same path has its own check and digest.
+    other = checked_trust(
+        "D", path, source="RPM", source_id=1, algorithm="SHA-1", hash="0" * 40
     )
-    widget.trustFileDetails.set_trust_status.assert_called_with(
-        SYSTEM_TRUSTED_FILE_MESSAGE
-    )
+    other.actual.hash = "1" * 40
+    widget.on_trust_selection_changed([other])
+    assert "Source: RPM (1)" in detail_text(details, "inDatabaseView")
+    assert "SHA-1: " + other.actual.hash in detail_text(details, "onFileSystemView")
+    assert "SHA-512" not in detail_text(details, "onFileSystemView")
+    widget.on_trust_selection_changed(None)
+    assert detail_text(details, "onFileSystemView") == ""
+    stat.assert_not_called()
+    digest.assert_not_called()
 
 
 def test_disables_add_button(widget):
@@ -108,10 +126,10 @@ def test_disables_add_button(widget):
 def test_fires_file_added_to_ancillary_trust(widget):
     handler = MagicMock()
     widget.file_added_to_ancillary_trust += handler
-    widget.selectedFiles = [MagicMock(path="foo", status="D", is_verifiable=True)]
+    widget.on_trust_selection_changed([checked_trust("D", "/foo")])
     addBtn = widget.get_object("addBtn")
     addBtn.clicked()
-    handler.assert_called_with("foo")
+    handler.assert_called_with("/foo")
 
 
 def test_load_trust(mock_system_feature, mocker):
@@ -210,8 +228,8 @@ def test_load_trust_w_exception(mock_dispatch, mock_system_feature):
 
 
 def test_opaque_and_malformed_records_are_diagnostic_only(widget, mocker):
-    stat = mocker.patch("fapolicy_analyzer.ui.system_trust_database_admin.fs.stat")
-    digest = mocker.patch("fapolicy_analyzer.ui.system_trust_database_admin.fs.sha")
+    stat = mocker.patch("fapolicy_analyzer.util.fs.stat")
+    digest = mocker.patch("fapolicy_analyzer.util.fs.sha")
     handler = MagicMock()
     widget.file_added_to_ancillary_trust += handler
     key = "a" * 128
@@ -254,4 +272,8 @@ def test_published_duplicates_keep_their_own_origin(widget):
     view.init_list(len(rows))
     for row in rows:
         view._store.append(view._row_data(row))
-    assert sorted(row[6] for row in view._store) == ["Debian (3)", "File (2)", "RPM (1)"]
+    assert sorted(row[6] for row in view._store) == [
+        "Debian (3)",
+        "File (2)",
+        "RPM (1)",
+    ]

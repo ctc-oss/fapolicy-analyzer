@@ -14,14 +14,12 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import logging
-import os.path
 from locale import gettext as _
 from typing import Sequence
 
 import gi
 
 import fapolicy_analyzer.ui.strings as strings
-from fapolicy_analyzer import Trust
 from fapolicy_analyzer.ui.actions import (
     NotificationType,
     add_notification,
@@ -32,10 +30,12 @@ from fapolicy_analyzer.ui.ancillary_trust_file_list import AncillaryTrustFileLis
 from fapolicy_analyzer.ui.changeset_wrapper import Changeset, TrustChangeset
 from fapolicy_analyzer.ui.remove_deleted_dialog import RemoveDeletedDialog
 from fapolicy_analyzer.ui.store import dispatch, get_system_feature
-from fapolicy_analyzer.ui.trust_file_details import TrustFileDetails
+from fapolicy_analyzer.ui.trust_file_details import (
+    TrustFileDetails,
+    has_check,
+    is_missing,
+)
 from fapolicy_analyzer.ui.ui_widget import UIConnectedWidget
-from fapolicy_analyzer.util import fs  # noqa: F401
-from fapolicy_analyzer.util.format import f
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # isort: skip
@@ -46,8 +46,9 @@ class AncillaryTrustDatabaseAdmin(UIConnectedWidget):
         super().__init__(get_system_feature(), on_next=self.on_next_system)
         self._changesets: Sequence[Changeset] = []
         self.__loading = False
+        self.__loading_timestamp = None
         self.__loading_percent = -1
-        self.selectedFiles = None
+        self._selection = []
         self._read_only = False
         self.source_error = Gtk.Label(xalign=0, selectable=True, wrap=True)
         self.source_error.set_max_width_chars(45)
@@ -88,62 +89,28 @@ class AncillaryTrustDatabaseAdmin(UIConnectedWidget):
             changeset.delete(file)
         self.__apply_changeset(changeset)
 
+    def _can_trust(self):
+        return (
+            not self._read_only
+            and bool(self._selection)
+            and all(has_check(t, "D") for t in self._selection)
+        )
+
+    def _can_untrust(self):
+        return (
+            not self._read_only
+            and bool(self._selection)
+            and all(has_check(t, "T") or is_missing(t) for t in self._selection)
+        )
+
     def on_trust_selection_changed(self, trusts):
-        def is_trustable(trust):
-            return getattr(trust, "status", "").lower() == "d"
-
-        def is_untrustable(trust):
-            status = getattr(trust, "status", "").lower()
-            # unknowns (u) will no longer be an instance of Trust if already deleted
-            return status == "t" or (status == "u" and isinstance(trust, Trust))
-
-        self._selection = [(t.path, self.trust_file_list.destination(t)) for t in trusts or []]
-        self.selectedFiles = [t.path for t in trusts] if trusts else None
-        trustBtn = self.get_object("trustBtn")
-        untrustBtn = self.get_object("untrustBtn")
-
-        if not trusts:
-            trustBtn.set_sensitive(False)
-            untrustBtn.set_sensitive(False)
+        self._selection = trusts or []
+        self.get_object("trustBtn").set_sensitive(self._can_trust())
+        self.get_object("untrustBtn").set_sensitive(self._can_untrust())
+        if trusts:
+            self.trustFileDetails.render(trusts[-1], "at")
+        else:
             self.trustFileDetails.clear()
-            return
-
-        n_files = len(trusts)
-        n_untrustable = sum(is_untrustable(t) for t in trusts)
-        n_trustable = sum(is_trustable(t) for t in trusts)
-
-        trustBtn.set_sensitive(not self._read_only and n_files == n_trustable)
-        untrustBtn.set_sensitive(not self._read_only and n_files == n_untrustable)
-
-        trust = trusts[-1]
-        if isinstance(trust, Trust):
-            self.trustFileDetails.set_in_database_view(
-                f(
-                    _(
-                        """File: {trust.path}
-Size: {trust.size}
-SHA256: {trust.hash}"""
-                    )
-                )
-            )
-
-        self.trustFileDetails.set_on_file_system_view(
-            f(
-                _(
-                    """{fs.stat(trust.path)}
-SHA256: {fs.sha(trust.path)}"""
-                )
-            )
-        )
-
-        status = getattr(trust, "status", "").lower()
-        self.trustFileDetails.set_trust_status(
-            strings.ANCILLARY_TRUSTED_FILE_MESSAGE
-            if status == "t"
-            else strings.ANCILLARY_DISCREPANCY_FILE_MESSAGE
-            if status == "d"
-            else strings.ANCILLARY_UNKNOWN_FILE_MESSAGE
-        )
 
     def on_files_deleted(self, files):
         if files:
@@ -154,26 +121,28 @@ SHA256: {fs.sha(trust.path)}"""
             self.add_trusted_files(*files, destination=destination)
 
     def on_trustBtn_clicked(self, *args):
-        if self.selectedFiles:
+        if self._can_trust():
             changeset = TrustChangeset()
-            for path, destination in self._selection:
-                changeset.add(path, destination)
+            for record in self._selection:
+                changeset.add(record.path, self.trust_file_list.destination(record))
             self.__apply_changeset(changeset)
 
     def on_untrustBtn_clicked(self, *args):
-        if self.selectedFiles:
-            dne_list = [f for f in self.selectedFiles if not os.path.isfile(f)]
-            if len(dne_list) > 0:
-                removeDialog = RemoveDeletedDialog(deleted=dne_list).get_ref()
-                resp = removeDialog.run()
-                removeDialog.destroy()
-                if resp != Gtk.ResponseType.YES:
-                    return
+        if not self._can_untrust():
+            return
+        records = self._selection
+        missing = [t.path for t in records if is_missing(t)]
+        if missing:
+            removeDialog = RemoveDeletedDialog(deleted=missing).get_ref()
+            resp = removeDialog.run()
+            removeDialog.destroy()
+            if resp != Gtk.ResponseType.YES:
+                return
 
-            changeset = TrustChangeset()
-            for path, destination in self._selection:
-                changeset.delete(path, destination)
-            self.__apply_changeset(changeset)
+        changeset = TrustChangeset()
+        for record in records:
+            changeset.delete(record.path, self.trust_file_list.destination(record))
+        self.__apply_changeset(changeset)
 
     def _show_source_errors(self, errors):
         self._read_only = bool(errors)
@@ -197,7 +166,10 @@ SHA256: {fs.sha(trust.path)}"""
                 self.__loading
                 and state.loading
                 and state.percent_complete >= 0
-                and self.__loading_percent == -1
+                and (
+                    self.__loading_percent == -1
+                    or (state.percent_complete == 0 and self.__loading_timestamp != state.timestamp)
+                )
             )
 
         def still_loading(state):
@@ -243,6 +215,7 @@ SHA256: {fs.sha(trust.path)}"""
                 )
             )
         elif started_loading(trust_state):
+            self.__loading_timestamp = trust_state.timestamp
             self.__loading_percent = (
                 trust_state.percent_complete if trust_state.percent_complete >= 0 else 0
             )
