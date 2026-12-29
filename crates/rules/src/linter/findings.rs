@@ -34,16 +34,33 @@ pub fn l001(fk: usize, r: &Rule, db: &DB) -> Option<String> {
     }
 }
 
+fn literal_paths<'a>(field: &str, values: &'a str) -> impl Iterator<Item = &'a str> {
+    let keywords: &[&str] = match field {
+        "exe" => &["untrusted"],
+        "path" => &["ld_so"],
+        "dir" => &["execdirs", "systemdirs", "untrusted"],
+        _ => &[],
+    };
+    values.split(',').filter(move |path| {
+        !path.starts_with("glob:") && !path.starts_with('%') && !keywords.contains(path)
+    })
+}
+
+fn executables(r: &Rule) -> impl Iterator<Item = &str> {
+    r.subj
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            crate::SubjPart::Exe(values) => Some(literal_paths("exe", values)),
+            _ => None,
+        })
+        .flatten()
+}
+
 pub fn l002_subject_path_missing(_: usize, r: &Rule, _db: &DB) -> Option<String> {
-    if let Some(path) = r.subj.exe().map(PathBuf::from) {
-        if !path.exists() {
-            Some(format!("{} {}", L002_MESSAGE, path.display()))
-        } else {
-            None
-        }
-    } else {
-        None
-    }
+    executables(r)
+        .find(|p| is_missing(p))
+        .map(|p| format!("{L002_MESSAGE} {p}"))
 }
 
 fn is_missing(p: &str) -> bool {
@@ -81,22 +98,25 @@ fn wrong_type_message(t: &str) -> String {
 pub fn l003_object_path_missing(_: usize, r: &Rule, _db: &DB) -> Option<String> {
     use crate::object::Part;
 
-    r.obj
-        .parts
-        .iter()
-        .filter_map(|p| match p {
-            Part::Device(p) if is_missing(p) => Some(path_does_not_exist_message("device", p)),
-            Part::Path(p) if is_missing(p) => Some(path_does_not_exist_message("file", p)),
-            Part::Dir(DirType::Path(p)) if is_missing(p) => {
-                Some(path_does_not_exist_message("dir", p))
+    r.obj.parts.iter().find_map(|part| {
+        let (field, values, kind) = match part {
+            Part::Device(p) => ("device", p, "device"),
+            Part::Path(p) => ("path", p, "file"),
+            Part::Dir(DirType::Path(p)) => ("dir", p, "dir"),
+            _ => return None,
+        };
+        literal_paths(field, values).find_map(|path| {
+            if is_missing(path) {
+                Some(path_does_not_exist_message(kind, path))
+            } else if field == "dir" && !is_dir(path) {
+                Some(wrong_type_message("dir"))
+            } else if field != "dir" && !is_file(path) {
+                Some(wrong_type_message("file"))
+            } else {
+                None
             }
-            Part::Dir(DirType::Path(p)) if !is_dir(p) => Some(wrong_type_message("dir")),
-            Part::Device(p) | Part::Path(p) if !is_file(p) => Some(wrong_type_message("file")),
-            _ => None,
         })
-        .collect::<Vec<String>>()
-        .first()
-        .cloned()
+    })
 }
 
 pub fn l004_duplicate_rule(fk: usize, r: &Rule, db: &DB) -> Option<String> {
@@ -116,32 +136,26 @@ pub fn l004_duplicate_rule(fk: usize, r: &Rule, db: &DB) -> Option<String> {
 pub fn l005_object_dir_missing_trailing_slash(_: usize, r: &Rule, _db: &DB) -> Option<String> {
     use crate::object::Part;
 
-    r.obj
-        .parts
-        .iter()
-        .filter_map(|p| match p {
-            Part::Dir(DirType::Path(p)) if !p.ends_with('/') => Some(L005_MESSAGE.to_string()),
-            _ => None,
-        })
-        .collect::<Vec<String>>()
-        .first()
-        .cloned()
+    r.obj.parts.iter().find_map(|part| match part {
+        Part::Dir(DirType::Path(values))
+            if literal_paths("dir", values).any(|p| !p.ends_with('/')) =>
+        {
+            Some(L005_MESSAGE.to_string())
+        }
+        _ => None,
+    })
 }
 
 pub fn l006_l007_subject_exe(_: usize, r: &Rule, _db: &DB) -> Option<String> {
-    use crate::subject::Part;
-
-    r.subj
-        .parts
-        .iter()
-        .filter_map(|p| match p {
-            Part::Exe(p) if is_dir(p) => Some(exe_is_a_directory(p)),
-            Part::Exe(p) if !is_executable(p) => Some(exe_is_not_executable(p)),
-            _ => None,
-        })
-        .collect::<Vec<String>>()
-        .first()
-        .cloned()
+    executables(r).find_map(|p| {
+        if is_dir(p) {
+            Some(exe_is_a_directory(p))
+        } else if !is_executable(p) {
+            Some(exe_is_not_executable(p))
+        } else {
+            None
+        }
+    })
 }
 
 #[cfg(test)]

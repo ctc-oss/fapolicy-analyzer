@@ -6,24 +6,18 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use nom::bytes::complete::{is_not, tag, take_until};
-
-use nom::character::complete::digit1;
-use nom::character::complete::space0;
-use nom::character::is_alphanumeric;
-use nom::combinator::rest;
-use nom::error::ErrorKind;
-
-use nom::sequence::tuple;
-
 use crate::parser::error::RuleParseError;
 use crate::parser::error::RuleParseError::*;
 use crate::parser::object;
 use crate::parser::subject;
 use crate::parser::trace::Trace;
+use crate::parser::value::value;
+use nom::bytes::complete::tag;
+use nom::character::complete::space1;
+use nom::combinator::rest;
 
 use crate::dir_type::DirType;
-use crate::{Object, Rvalue, Subject};
+use crate::{Object, Subject};
 use nom::IResult;
 
 // general parser defs and functions
@@ -39,59 +33,40 @@ pub(crate) struct SubObj {
     pub object: Object,
 }
 
-// todo;; this should be absolute path
-pub(crate) fn filepath(i: StrTrace) -> TraceResult<StrTrace> {
-    nom::bytes::complete::is_not(" \t\n")(i)
-}
-
 pub(crate) fn dir_type(i: StrTrace) -> TraceResult<DirType> {
-    match is_not(" \t\n")(i) {
-        Ok((r, v)) if v.current == "execdirs" => Ok((r, DirType::ExecDirs)),
-        Ok((r, v)) if v.current == "systemdirs" => Ok((r, DirType::SystemDirs)),
-        Ok((r, v)) if v.current == "untrusted" => Ok((r, DirType::Untrusted)),
-        Ok((r, v)) if v.current.starts_with('/') => Ok((r, DirType::Path(v.current.to_string()))),
-        Ok((_, _)) => Err(nom::Err::Error(ExpectedDirPath(i))),
-        Err(e) => Err(e),
-    }
-}
-
-// todo;; this should be mimetype
-pub(crate) fn filetype(i: StrTrace) -> TraceResult<Rvalue> {
-    nom::bytes::complete::is_not(" \t\n")(i)
-        .map(|(r, v)| (r, Rvalue::Literal(v.current.to_string())))
-}
-
-pub(crate) fn pattern(i: StrTrace) -> IResult<StrTrace, StrTrace, TraceError> {
-    nom::bytes::complete::take_while1(|x| is_alphanumeric(x as u8) || x == '_')(i)
+    let (rest, values) = value(i, "dir")?;
+    let dir = match values.as_str() {
+        "execdirs" => DirType::ExecDirs,
+        "systemdirs" => DirType::SystemDirs,
+        "untrusted" => DirType::Untrusted,
+        _ if values.split(',').all(|v| {
+            v.starts_with('/') || matches!(v, "execdirs" | "systemdirs" | "untrusted")
+        }) =>
+        {
+            DirType::Path(values)
+        }
+        _ => return Err(nom::Err::Error(ExpectedDirPath(i))),
+    };
+    Ok((rest, dir))
 }
 
 pub(crate) fn trust_flag(i: StrTrace) -> TraceResult<bool> {
-    match digit1(i) {
-        Ok((r, v)) if v.current == "1" => Ok((r, true)),
-        Ok((r, v)) if v.current == "0" => Ok((r, false)),
-        Ok((_, _)) => Err(nom::Err::Failure(Nom(i, ErrorKind::Digit))),
-        Err(e) => Err(e),
+    let (rest, values) = value(i, "trust")?;
+    match values.as_str() {
+        "1" => Ok((rest, true)),
+        "0" => Ok((rest, false)),
+        _ => Err(nom::Err::Error(ExpectedBoolean(i, i))),
     }
 }
 
 pub(crate) fn subject_object_parts(i: StrTrace) -> TraceResult<SubObj> {
-    if !i.current.contains(':') {
-        return Err(nom::Err::Error(MissingSeparator(i)));
-    }
-
-    let (_, ss) = take_until(" :")(i)?;
-    let (_, s) = subject::parse(ss)?;
-
-    let (_, (_, _, _, oo)) = tuple((is_not(":"), tag(":"), space0, rest))(i)?;
-    let (ii, o) = object::parse(oo)?;
-
-    Ok((
-        ii,
-        SubObj {
-            subject: s,
-            object: o,
-        },
-    ))
+    let (rest, subject) = subject::parse_until_separator(i)?;
+    let (rest, _) = tag(":")(rest)
+        .map_err(|_: nom::Err<TraceError>| nom::Err::Error(MissingSeparator(rest)))?;
+    let (rest, _) =
+        space1(rest).map_err(|_: nom::Err<TraceError>| nom::Err::Error(MissingObject(rest)))?;
+    let (rest, object) = object::parse(rest)?;
+    Ok((rest, SubObj { subject, object }))
 }
 
 pub(crate) fn end_of_rule(i: StrTrace) -> nom::IResult<StrTrace, (), RuleParseError<StrTrace>> {

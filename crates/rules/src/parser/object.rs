@@ -19,37 +19,24 @@ use crate::parser::error::RuleParseError::*;
 
 use crate::Object;
 
-use crate::parser::parse::{
-    dir_type, filepath, filetype, trust_flag, StrTrace, TraceError, TraceResult,
-};
+use crate::parser::parse::{trust_flag, StrTrace, TraceError, TraceResult};
+use crate::parser::value::value;
 
 fn obj_part(i: StrTrace) -> TraceResult<ObjPart> {
     let (ii, x) = alt((tag("all"), terminated(alpha1, tag("="))))(i)
         .map_err(|_: nom::Err<TraceError>| nom::Err::Error(ObjectPartExpected(i)))?;
 
     match x.current {
-        "all" => Ok((ii, ObjPart::All)),
-
-        "device" => filepath(ii)
-            .map(|(ii, d)| (ii, ObjPart::Device(d.current.to_string())))
-            .map_err(|_: nom::Err<TraceError>| nom::Err::Error(ExpectedFilePath(i))),
-
-        "dir" => dir_type(ii)
-            .map(|(ii, d)| (ii, ObjPart::Dir(d)))
-            .map_err(|_: nom::Err<TraceError>| nom::Err::Error(ExpectedDirPath(i))),
-
-        "ftype" => filetype(ii)
-            .map(|(ii, d)| (ii, ObjPart::FileType(d)))
-            .map_err(|_: nom::Err<TraceError>| nom::Err::Error(ExpectedFileType(i))),
-
-        "path" => filepath(ii)
-            .map(|(ii, d)| (ii, ObjPart::Path(d.current.to_string())))
-            .map_err(|_: nom::Err<TraceError>| nom::Err::Error(ExpectedFilePath(i))),
-
-        "trust" => trust_flag(ii)
-            .map(|(ii, d)| (ii, ObjPart::Trust(d)))
-            .map_err(|_: nom::Err<TraceError>| nom::Err::Error(ExpectedBoolean(i, ii))),
-
+        "all" if ii.current.is_empty() || ii.current.starts_with(char::is_whitespace) => {
+            Ok((ii, ObjPart::All))
+        }
+        "dir" => crate::parser::parse::dir_type(ii).map(|(r, v)| (r, ObjPart::Dir(v))),
+        "ftype" => {
+            value(ii, "ftype").map(|(r, v)| (r, ObjPart::FileType(crate::Rvalue::Literal(v))))
+        }
+        "device" => value(ii, "device").map(|(r, v)| (r, ObjPart::Device(v))),
+        "path" => value(ii, "path").map(|(r, v)| (r, ObjPart::Path(v))),
+        "trust" => trust_flag(ii).map(|(r, v)| (r, ObjPart::Trust(v))),
         _ => Err(nom::Err::Error(UnknownObjectPart(i))),
     }
 }

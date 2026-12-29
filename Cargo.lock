@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "fapolicy-rules"
-version = "0.4.6"
+version = "0.5.0"
 dependencies = [
  "assert_matches",
  "is_executable",

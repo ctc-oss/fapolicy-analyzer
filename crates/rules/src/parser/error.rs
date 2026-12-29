@@ -31,6 +31,7 @@ pub enum RuleParseError<I> {
     SubjectPartExpected(I),
     ObjectPartExpected(I),
 
+    InvalidValue(I, &'static str),
     ExpectedInt(I),
 
     ExpectedDirPath(I),
@@ -70,6 +71,7 @@ impl Display for RuleParseError<Trace<&str>> {
             UnknownObjectPart(_) => f.write_str("Unrecognized Object keyword"),
             SubjectPartExpected(_) => f.write_str("Expected a Subject part"),
             ObjectPartExpected(_) => f.write_str("Expected an Object part"),
+            InvalidValue(_, message) => f.write_str(message),
             ExpectedInt(_) => f.write_str("Expected integer value"),
             ExpectedDirPath(_) => f.write_str("Expected dir path"),
             ExpectedFilePath(_) => f.write_str("Expected file path"),

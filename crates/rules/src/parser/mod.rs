@@ -21,6 +21,7 @@ pub mod permission;
 pub mod rule;
 pub mod set;
 pub mod subject;
+pub(crate) mod value;
 
 #[cfg(test)]
 mod tests;

@@ -127,11 +127,11 @@ impl Display for Part {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Part::All => f.write_str("all"),
-            Part::Comm(cmd) => f.write_fmt(format_args!("comm={cmd}")),
+            Part::Comm(cmd) => write!(f, "comm={}", crate::parser::value::render(cmd)),
             Part::Uid(id) => f.write_fmt(format_args!("uid={id}")),
             Part::Gid(id) => f.write_fmt(format_args!("gid={id}")),
             Part::Pid(id) => f.write_fmt(format_args!("pid={id}")),
-            Part::Exe(id) => f.write_fmt(format_args!("exe={id}")),
+            Part::Exe(id) => write!(f, "exe={}", crate::parser::value::render(id)),
             Part::Pattern(id) => f.write_fmt(format_args!("pattern={id}")),
             Part::Trust(b) => f.write_fmt(format_args!("trust={}", bool_to_c(*b))),
         }

@@ -64,7 +64,7 @@ impl<'a> From<RuleParseError<StrTrace<'a>>> for ErrorAt<StrTrace<'a>> {
             MissingBothSubjObj(t) => t,
             UnknownSubjectPart(t) => t,
             SubjectPartExpected(t) => t,
-            ExpectedInt(t) => t,
+            InvalidValue(t, _) | ExpectedInt(t) => t,
 
             UnknownObjectPart(t) => t,
             ObjectPartExpected(t) => t,
