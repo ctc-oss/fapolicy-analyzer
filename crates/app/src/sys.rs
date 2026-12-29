@@ -90,11 +90,7 @@ impl Resource {
         match self {
             Self::Configuration => vec![(String::new(), state.daemon_config.text().to_owned())],
             Self::Filter => vec![(String::new(), state.trust_filter_config.text().to_owned())],
-            Self::Rules => state
-                .rules_db
-                .iter()
-                .map(|(_, (origin, entry))| (origin.clone(), entry.to_string()))
-                .collect(),
+            Self::Rules => state.rules_db.source_files().to_vec(),
             Self::Trust => {
                 let mut records: Model = state
                     .trust_db

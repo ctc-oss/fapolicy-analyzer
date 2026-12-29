@@ -77,7 +77,15 @@ impl State {
             Some(&PathBuf::from(&cfg.system.trust_file_path)),
             skip_temporary,
         )?;
-        let rules_db = load_rules_db(&cfg.system.rules_file_path)?;
+        let mut rules_db = load_rules_db(&cfg.system.rules_file_path)?;
+        if let Version::Release {
+            major,
+            minor,
+            patch,
+        } = daemon_version
+        {
+            rules_db.set_compiler_version((major, minor, patch));
+        }
         let state = State {
             history,
             config: cfg.clone(),
@@ -128,6 +136,7 @@ impl State {
     pub fn apply_rule_changes(&self, changes: RuleChanges) -> Self {
         let mut next = self.edit(Resource::Rules);
         next.rules_db = changes.apply().clone();
+        next.rules_db.inherit_target(&self.rules_db);
         next
     }
 
