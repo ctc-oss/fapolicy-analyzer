@@ -124,8 +124,13 @@ class TrustFilterChangeset(Changeset[str]):
 
 
 class RuleChangeset(Changeset[str]):
-    def __init__(self):
+    def __init__(self, system=None):
         self.__wrapped = fapolicy_analyzer.RuleChangeset()
+        if system is not None:
+            self.__wrapped.set_capabilities(system.rule_capabilities())
+
+    def validation_error(self):
+        return self.__wrapped.validation_error()
 
     def parse(self, change: str):
         self.__wrapped.parse(change)

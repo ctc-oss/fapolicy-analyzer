@@ -191,6 +191,15 @@ impl PySystem {
         Ok(PyEventLog::new(EventDB::from(xs), self.rs.trust_db.clone()))
     }
 
+    /// Reuse the target version observed at load time without running a
+    /// subprocess while the user types. No CLI options are inferred here.
+    fn rule_capabilities(&self) -> crate::features::PyDaemonCapabilities {
+        crate::features::PyDaemonCapabilities {
+            rs: fapolicy_daemon::version::Capabilities::offline(self.rs.daemon_version.clone()),
+            workers: None,
+        }
+    }
+
     fn rules(&self) -> Vec<PyRule> {
         log::debug!("rules");
         rules::to_vec(&self.rs.rules_db)

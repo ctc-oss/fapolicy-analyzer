@@ -13,166 +13,81 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use std::error::Error;
-use std::ops::Range;
-use std::path::PathBuf;
-
 use clap::Parser;
-
-use fapolicy_daemon::fapolicyd;
-use fapolicy_rules::parser::errat::{ErrorAt, StrErrorAt};
-use fapolicy_rules::parser::parse::StrTrace;
-use fapolicy_rules::parser::trace::Trace;
-use fapolicy_rules::{load, Rule};
-
-use crate::Line::{Blank, Comment, RuleDef, SetDec};
-use fapolicy_rules::parser::rule;
-use nom::IResult;
-use std::collections::BTreeMap;
-use std::fs::File;
-use std::io;
-use std::io::{BufRead, BufReader};
+use fapolicy_daemon::fapolicyd::{self, Version};
+use fapolicy_daemon::version::parse_version;
+use fapolicy_rules::read::load_rules_db;
+use fapolicy_rules::Target;
+use std::error::Error;
+use std::path::Path;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[clap(name = "Rule Checker", version = "1.5.1")]
+#[clap(name = "Rule Checker", version)]
 struct Opts {
-    /// path to *.rules or rules.d
+    /// Path to *.rules or rules.d
     #[clap(default_value=fapolicyd::RULES_FILE_PATH)]
     rules_path: String,
+
+    /// Validate for a specific fapolicyd release (for example, 1.6 or 2.0.3).
+    #[arg(long, value_parser = target)]
+    target_version: Option<Target>,
 }
 
-type RuleParse<'a> = Result<(StrTrace<'a>, Rule), ErrorAt<StrTrace<'a>>>;
-
-enum Line<'a> {
-    Blank,
-    Comment(()),
-    SetDec,
-    RuleDef(RuleParse<'a>),
+fn target(value: &str) -> Result<Target, String> {
+    match parse_version(value) {
+        Some(Version::Release {
+            major,
+            minor,
+            patch,
+        }) => Ok((major, minor, patch)),
+        _ => Err(format!("Invalid fapolicyd release: {value}")),
+    }
 }
 
 fn main() -> Result<ExitCode, Box<dyn Error>> {
     fapolicy_tools::setup_human_panic();
     env_logger::init();
 
-    let all_opts: Opts = Opts::parse();
-
-    let rules_path = &*all_opts.rules_path;
-    let contents: BTreeMap<PathBuf, Vec<String>> = load::rules_from_disk(rules_path)?
-        .into_iter()
-        .fold(BTreeMap::new(), |mut x, (p, t)| {
-            if !x.contains_key(&p) {
-                x.insert(p.clone(), vec![]);
-            }
-            x.get_mut(&p).unwrap().push(t);
-            x
-        });
-
-    let mut errors = 0;
-    for (file, _) in contents {
-        errors += report_for_file(file)?;
+    let opts = Opts::parse();
+    let mut db = load_rules_db(&opts.rules_path)?;
+    if let Some(version) = opts.target_version {
+        db = db.validate_for(version);
     }
 
-    Ok(ExitCode::from(if errors > 0 { 1 } else { 0 }))
-}
-
-fn report_for_file(path: PathBuf) -> Result<usize, Box<dyn Error>> {
-    let filename = path.display().to_string();
-    let buff = BufReader::new(File::open(&path)?);
-    let lines: Result<Vec<String>, io::Error> = buff.lines().collect();
-
-    let contents: Vec<String> = lines?.into_iter().collect();
-
-    let offsets = contents
-        .iter()
-        .fold(vec![], |mut a: Vec<Range<usize>>, curr| {
-            let prev = a.last().unwrap_or(&(0..0));
-            let start = match prev.end {
-                0 => 0,
-                v => v + 1,
-            };
-            let end = start + curr.len();
-            a.push(start..end);
-            a
-        });
-
-    let results: Vec<(usize, IResult<StrTrace, Rule, StrErrorAt>)> = contents
-        .iter()
-        .map(|s| {
-            if s.trim().is_empty() {
-                Blank
-            } else if s.starts_with('#') {
-                Comment(())
-            } else if s.starts_with('%') {
-                SetDec
-            } else {
-                let x = rule::parse(Trace::new(s)).map_err(|e| match e {
-                    nom::Err::Error(e) => ErrorAt::from(e),
-                    _ => panic!("unexpectd error state"),
-                });
-                RuleDef(x)
-            }
-        })
-        .enumerate()
-        .filter_map(|(i, r)| match r {
-            RuleDef(r) => Some((i, r.map_err(|e| nom::Err::Error(e.shift(offsets[i].start))))),
-            _ => None,
-        })
-        .collect();
-
-    let mut errors = 0;
-    for (lineno, result) in results {
-        if result.is_err() {
+    // Keep definitions available to subsequent fragments and report errors
+    // against the same snapshot used by the editor.
+    let root = Path::new(&opts.rules_path);
+    let mut errors = db.errors().peekable();
+    let mut status = ExitCode::SUCCESS;
+    for (name, _source) in db.source_files() {
+        let path = if root.is_dir() {
+            root.join(name)
+        } else {
+            root.to_owned()
+        };
+        let filename = path.display().to_string();
+        let mut valid = true;
+        while let Some((_, line, _, message)) = errors.next_if(|(file, ..)| *file == name) {
+            valid = false;
+            status = ExitCode::FAILURE;
+            #[cfg(not(feature = "pretty"))]
+            println!("[EE] {filename}:{line}: {message}");
             #[cfg(feature = "pretty")]
             {
-                use ariadne::Source;
-                use ariadne::{Report, ReportKind};
-
-                let r = to_ariadne_labels(&filename, result).into_iter().rfold(
-                    Report::build(ReportKind::Error, filename.as_str(), offsets[lineno].start),
-                    |r, l| r.with_label(l),
-                );
-
-                r.finish()
-                    .print((filename.as_str(), Source::from(contents.join("\n"))))
-                    .unwrap();
+                use ariadne::{Label, Report, ReportKind, Source};
+                let source = Source::from(_source.as_str());
+                let index = line.saturating_sub(1);
+                let span = source.line(index).map(|line| line.span()).unwrap_or(0..0);
+                Report::build(ReportKind::Error, filename.as_str(), span.start)
+                    .with_label(Label::new((filename.as_str(), span)).with_message(message))
+                    .finish()
+                    .print((filename.as_str(), source))?;
             }
-
-            #[cfg(not(feature = "pretty"))]
-            match result {
-                Ok(_) => {}
-                Err(nom::Err::Error(e)) => {
-                    println!("[EE] {filename}:{} {}", lineno + 1, e.0);
-                }
-                res => {
-                    log::warn!("unhandled err {res:?}");
-                }
-            }
-            errors += 1;
+        }
+        if valid {
+            println!("[OK] {filename}");
         }
     }
-    if errors == 0 {
-        println!("[OK] {}", path.display());
-    }
-
-    Ok(errors)
-}
-
-#[cfg(feature = "pretty")]
-fn to_ariadne_labels<'a>(
-    id: &'a str,
-    result: IResult<StrTrace, Rule, StrErrorAt>,
-) -> Option<ariadne::Label<(&'a str, Range<usize>)>> {
-    match result {
-        Ok(_) => None,
-        Err(nom::Err::Error(e)) => {
-            // eprintln!("- [!] {:?}", e);
-            // eprintln!("e: {:?}", e.1..e.2);
-            Some(ariadne::Label::new((id, e.1..e.2)).with_message(format!("{}", e.0)))
-        }
-        res => {
-            log::warn!("unhandled err {:?}", res);
-            None
-        }
-    }
+    Ok(status)
 }

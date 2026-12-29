@@ -9,11 +9,13 @@
 use pyo3::exceptions;
 use pyo3::prelude::*;
 
+use crate::features::PyDaemonCapabilities;
+use fapolicy_daemon::fapolicyd::Version;
 use fapolicy_rules::db::DB;
 use fapolicy_rules::error::Error::{MalformedFileMarker, ZeroRulesDefined};
 use fapolicy_rules::ops::Changeset;
-use fapolicy_rules::parser::parse::StrTrace;
-use fapolicy_rules::parser::rule::parse_with_error_message;
+use fapolicy_rules::read::deserialize_rules_db;
+use fapolicy_rules::{Target, DEFAULT_TARGET};
 
 #[pyclass(module = "rules", name = "Rule", skip_from_py_object)]
 #[derive(Clone)]
@@ -141,15 +143,30 @@ impl PyChangeset {
         to_vec(self.rs.get())
     }
 
+    pub fn set_capabilities(&mut self, capabilities: &PyDaemonCapabilities) {
+        self.rs.set_target(target(capabilities));
+    }
+
+    pub fn validation_error(&self) -> Option<String> {
+        self.rs.get().validation_error()
+    }
+
+    pub fn effective_set(&self, name: &str) -> Option<Vec<String>> {
+        self.rs
+            .get()
+            .effective_set(name)
+            .map(|set| set.values.clone())
+    }
+
     pub fn parse(&mut self, text: &str) -> PyResult<()> {
         match self.rs.set(text) {
             Ok(_) => Ok(()),
             Err(MalformedFileMarker(lnum, txt)) => Err(exceptions::PyRuntimeError::new_err(
                 format!("{lnum}:malformed-file-marker:{txt}"),
             )),
-            Err(ZeroRulesDefined) => Err(exceptions::PyRuntimeError::new_err(format!(
-                "{ZeroRulesDefined:?}"
-            ))),
+            Err(ZeroRulesDefined) => Err(exceptions::PyRuntimeError::new_err(
+                ZeroRulesDefined.to_string(),
+            )),
             Err(e) => Err(exceptions::PyRuntimeError::new_err(format!("{e:?}"))),
         }
     }
@@ -159,9 +176,28 @@ impl PyChangeset {
     }
 }
 
+fn target(capabilities: &PyDaemonCapabilities) -> Target {
+    match capabilities.rs.version {
+        Version::Release {
+            major,
+            minor,
+            patch,
+        } => (major, minor, patch),
+        Version::Unknown => DEFAULT_TARGET,
+    }
+}
+
+/// Check a rule, a set declaration or a whole editor document in policy order.
 #[pyfunction]
-fn rule_text_error_check(txt: &str) -> Option<String> {
-    parse_with_error_message(StrTrace::new(txt)).err()
+#[pyo3(signature = (txt, *, capabilities=None))]
+fn rule_text_error_check(txt: &str, capabilities: Option<&PyDaemonCapabilities>) -> Option<String> {
+    match deserialize_rules_db(txt) {
+        Ok(db) => match capabilities {
+            Some(c) => db.validate_for(target(c)).validation_error(),
+            None => db.validation_error(),
+        },
+        Err(error) => Some(error.to_string()),
+    }
 }
 
 pub(crate) fn to_vec(db: &DB) -> Vec<PyRule> {
@@ -197,4 +233,33 @@ pub fn init_module(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyChangeset>()?;
     m.add_function(wrap_pyfunction!(rule_text_error_check, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fapolicy_daemon::version::Capabilities;
+
+    #[test]
+    fn bindings_check_whole_policies_using_the_same_target() {
+        let text = "[base.rules]\n%languages=text/plain\n%languages+=text/x-ruby\nallow perm=any all : ftype=%languages";
+        let old = PyDaemonCapabilities {
+            rs: Capabilities::offline(Version::Release {
+                major: 1,
+                minor: 6,
+                patch: 0,
+            }),
+            workers: None,
+        };
+        assert_eq!(rule_text_error_check(text, None), None);
+        let mut editor = PyChangeset::new();
+        editor.set_capabilities(&old);
+        editor.parse(text).unwrap();
+        assert_eq!(
+            rule_text_error_check(text, Some(&old)),
+            editor.validation_error()
+        );
+        assert!(editor.validation_error().unwrap().contains("base.rules:2:"));
+        assert_eq!(editor.effective_set("languages").unwrap(), ["text/plain"]);
+    }
 }

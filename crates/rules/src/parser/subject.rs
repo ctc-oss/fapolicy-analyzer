@@ -25,6 +25,21 @@ fn subj_part(i: StrTrace) -> TraceResult<SubjPart> {
     let (ii, x) = alt((tag("all"), terminated(alpha1, tag("="))))(i)
         .map_err(|_: nom::Err<TraceError>| nom::Err::Error(SubjectPartExpected(i)))?;
 
+    if ii.current.starts_with('%') || ii.current.starts_with("\"%") {
+        match x.current {
+            "uid" | "gid" | "pid" | "exe" | "comm" => {
+                return super::set::reference(ii, x.current).map(|(r, v)| (r, SubjPart::SetRef(v)))
+            }
+            "trust" | "pattern" => {
+                return Err(nom::Err::Error(InvalidValue(
+                    ii,
+                    "Sets are not supported on trust or pattern",
+                )))
+            }
+            _ => {}
+        }
+    }
+
     match x.current {
         "all" if ii.current.is_empty() || ii.current.starts_with(char::is_whitespace) => {
             Ok((ii, SubjPart::All))

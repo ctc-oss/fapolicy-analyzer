@@ -26,6 +26,21 @@ fn obj_part(i: StrTrace) -> TraceResult<ObjPart> {
     let (ii, x) = alt((tag("all"), terminated(alpha1, tag("="))))(i)
         .map_err(|_: nom::Err<TraceError>| nom::Err::Error(ObjectPartExpected(i)))?;
 
+    if ii.current.starts_with('%') || ii.current.starts_with("\"%") {
+        match x.current {
+            "dir" | "path" | "device" | "ftype" => {
+                return super::set::reference(ii, x.current).map(|(r, v)| (r, ObjPart::SetRef(v)))
+            }
+            "trust" => {
+                return Err(nom::Err::Error(InvalidValue(
+                    ii,
+                    "Sets are not supported on trust or pattern",
+                )))
+            }
+            _ => {}
+        }
+    }
+
     match x.current {
         "all" if ii.current.is_empty() || ii.current.starts_with(char::is_whitespace) => {
             Ok((ii, ObjPart::All))

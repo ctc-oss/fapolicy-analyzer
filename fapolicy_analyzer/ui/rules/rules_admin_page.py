@@ -158,10 +158,7 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
         return not self.__rules_validated
 
     def __rules_dirty(self) -> bool:
-        return (
-            bool(self.__modified_rules_text)
-            and self.__modified_rules_text != self.__rules_text
-        )
+        return self.__modified_rules_text != self.__rules_text
 
     def __update_list_view(self, changeset: RuleChangeset):
         if self.__system:
@@ -177,8 +174,8 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
 
     def __build_and_validate_changeset(
         self, show_notifications=True
-    ) -> Tuple[RuleChangeset, bool]:
-        changeset = RuleChangeset()
+    ) -> Tuple[Optional[RuleChangeset], bool]:
+        changeset = RuleChangeset(self.__system)
         valid = True
 
         try:
@@ -187,21 +184,24 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
             logging.error("Error setting changeset rules: %s", e)
             dispatch(
                 add_notification(
-                    RULES_CHANGESET_PARSE_ERROR,
+                    f"{RULES_CHANGESET_PARSE_ERROR} {e}" if str(e) else RULES_CHANGESET_PARSE_ERROR,
                     NotificationType.ERROR,
                 )
             )
-            return changeset, False
+            return None, False
 
         self.__rules_validated = True
         self.__clear_validation_notifications()
         rules = changeset.rules()
 
-        if not all([r.is_valid for r in rules]):
-            if show_notifications:
+        # A broken set or fragment can have no rule row. Surface the
+        # document diagnostic and its original source location as well.
+        error = changeset.validation_error()
+        if error or not all(r.is_valid for r in rules):
+            if error or show_notifications:
                 dispatch(
                     add_notification(
-                        RULES_VALIDATION_ERROR,
+                        error or RULES_VALIDATION_ERROR,
                         NotificationType.ERROR,
                         category=VALIDATION_NOTE_CATEGORY,
                     )
@@ -226,6 +226,8 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
 
     def on_save_clicked(self, *args):
         changeset, valid = self.__build_and_validate_changeset(show_notifications=False)
+        if changeset is None:
+            return
         self.__update_list_view(changeset)
         if valid:
             self.__saving = True
@@ -244,6 +246,8 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
 
     def on_validate_clicked(self, *args):
         changeset, _ = self.__build_and_validate_changeset(show_notifications=False)
+        if changeset is None:
+            return
         self.__update_list_view(changeset)
         self.__status_info.render_rule_status(changeset.rules())
         self._list_view.restore_row_collapse()
