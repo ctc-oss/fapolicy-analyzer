@@ -11,7 +11,6 @@ use fapolicy_trust::db::Rec;
 use fapolicy_trust::filter;
 use fapolicy_trust::filter::load::with_error_message;
 use fapolicy_trust::filter::ops::Changeset as FilterChangeset;
-use fapolicy_trust::filter::Line;
 use fapolicy_trust::ops::{get_path_action_map, Changeset};
 use fapolicy_trust::stat::{Actual, Status};
 use pyo3::exceptions;
@@ -233,10 +232,7 @@ fn signal_rule_reload() -> PyResult<()> {
 }
 
 pub(crate) fn filter_to_text(db: &filter::DB) -> String {
-    db.iter()
-        .fold(String::new(), |acc, line| format!("{acc}\n{line}"))
-        .trim_start()
-        .to_owned()
+    db.text().to_owned()
 }
 
 #[pyclass(module = "trust", name = "FilterInfo", skip_from_py_object)]
@@ -260,24 +256,13 @@ impl PyFilterInfo {
 }
 
 pub(crate) fn filter_info(db: &filter::DB) -> Vec<PyFilterInfo> {
-    let e = "e";
-    let w = "w";
-    db.iter().fold(vec![], |mut acc, line| {
-        let info = match line {
-            Line::Invalid(s) => Some((e, format!("Invalid: {s}"))),
-            Line::Malformed(s) => Some((e, format!("Malformed: {s}"))),
-            Line::Duplicate(s) => Some((e, format!("Duplicated: {s}"))),
-            Line::ValidWithWarning(_, m) => Some((w, m.to_owned())),
-            _ => None,
-        };
-        if let Some((category, message)) = info {
-            acc.push(PyFilterInfo {
-                category: category.to_owned(),
-                message,
-            });
-        };
-        acc
-    })
+    db.diagnostics()
+        .iter()
+        .map(|d| PyFilterInfo {
+            category: if d.warning { "w" } else { "e" }.into(),
+            message: d.message.clone(),
+        })
+        .collect()
 }
 
 /// A mutable collection of trust filter changes
@@ -307,7 +292,7 @@ impl PyFilterChangeset {
     }
 
     fn parse(&mut self, text: &str) -> PyResult<()> {
-        match self.rs.set(text.trim()) {
+        match self.rs.set(text) {
             Ok(_) => Ok(()),
             Err(e) => Err(exceptions::PyRuntimeError::new_err(format!("{e:?}"))),
         }

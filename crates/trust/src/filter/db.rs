@@ -19,12 +19,51 @@ pub enum Line {
     BlankLine,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct DB {
     lines: Vec<Line>,
+    text: String,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Default for DB {
+    fn default() -> Self {
+        Self::from_text(String::new())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Diagnostic {
+    pub warning: bool,
+    pub message: String,
 }
 
 impl DB {
+    pub(super) fn from_text(text: String) -> Self {
+        let (lines, diagnostics) = super::parse::parse_lines(text.lines());
+        Self {
+            lines,
+            text,
+            diagnostics,
+        }
+    }
+
+    /// Original text, including invalid lines, comments and line endings.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    pub fn first_error(&self) -> Option<String> {
+        self.diagnostics
+            .iter()
+            .find(|d| !d.warning)
+            .map(|d| d.message.clone())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
@@ -34,17 +73,34 @@ impl DB {
     }
 
     pub fn is_valid(&self) -> bool {
-        use Line::*;
-        !self
-            .lines
-            .iter()
-            .any(|l| matches!(l, Invalid(_) | Malformed(_) | Duplicate(_)))
+        self.first_error().is_none()
     }
 }
 
 impl From<Vec<Line>> for DB {
     fn from(lines: Vec<Line>) -> Self {
-        Self { lines }
+        // Hand-built lines have no original delimiters. Validate their contents
+        // too, so callers cannot label arbitrary text as a valid filter.
+        let mut text = String::new();
+        for line in &lines {
+            text.push_str(&line.to_string());
+            text.push('\n');
+        }
+        let mut db = Self::from_text(text);
+        for (index, line) in lines.iter().enumerate() {
+            if matches!(
+                line,
+                Line::Invalid(_) | Line::Malformed(_) | Line::Duplicate(_)
+            ) && db.is_valid()
+            {
+                db.diagnostics.push(Diagnostic {
+                    warning: false,
+                    message: format!("Line {}: Invalid filter entry", index + 1),
+                });
+                break;
+            }
+        }
+        db
     }
 }
 

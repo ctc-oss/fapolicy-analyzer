@@ -199,6 +199,9 @@ class TrustFilterAdminPage(UIConnectedWidget):
         ):
             self.__loading_text = False
             self.__filter_text = text_state.filter_text
+            self.get_object("trustFilterStatusFrame").set_label(
+                str(system_state.system.trust_filter_path())
+            )
             self._text_view.render_text(self.__filter_text)
             self.__filter_validated = True
             self.__status_info.render_filter_status(

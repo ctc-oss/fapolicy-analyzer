@@ -591,3 +591,54 @@ fn unsafe_snapshot_is_reported_even_if_linked_primary_is_readable() {
     assert!(no_writes(&edit(&state, Resource::Trust)).is_err());
     assert!(dir.path().join("local.trust").is_symlink());
 }
+
+#[test]
+fn filter_source_precedence_and_explicit_override() {
+    let dir = tempdir().unwrap();
+    let current = dir.path().join("fapolicyd-filter.conf");
+    let current = current.to_str().unwrap();
+    let legacy = dir.path().join("rpm-filter.conf");
+    fs::write(current, "+ /\n").unwrap();
+    assert_eq!(preferred_filter_path(current), current);
+    fs::write(&legacy, " + /invalid\n").unwrap();
+    assert_eq!(Path::new(&preferred_filter_path(current)), legacy);
+    let db = fapolicy_trust::filter::read::file(&preferred_filter_path(current)).unwrap();
+    assert_eq!(db.text(), " + /invalid\n");
+    assert!(!db.is_valid());
+
+    let settings = dir.path().join("config.toml");
+    fs::write(&settings, format!("trust_filter_conf_path = '{current}'\n")).unwrap();
+    let cfg: Config = confy::load_path(&settings).unwrap();
+    assert_eq!(cfg.trust_filter_conf_path, current);
+    assert_eq!(
+        Resource::Filter.source(&cfg, false),
+        Source::File(current.into())
+    );
+    fs::remove_file(current).unwrap();
+    assert_eq!(Path::new(&preferred_filter_path(current)), legacy);
+}
+
+#[test]
+fn only_changed_filter_bytes_are_written_and_restored() {
+    let (dir, base) = fixture();
+    let change = |text| {
+        let mut filter = FilterChanges::default();
+        filter.set(text).unwrap();
+        base.apply_trust_filter_changes(filter)
+    };
+    no_writes(&change("+ /\n")).unwrap();
+    let error = no_writes(&change("+ /\n  - usr/")).unwrap_err();
+    assert!(error.to_string().contains("Line 2:"));
+    assert!(!dir.path().join("private").exists());
+    for text in ["+ /", "+ /\n\n", "  # keep\r\n+\t/\r\n - usr/"] {
+        let draft = change(text);
+        assert_eq!(deployment_plan(&draft).unwrap(), ["filter"]);
+        deploy_app_state(&draft).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("filter")).unwrap(), text);
+        rollback(&base).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("filter")).unwrap(),
+            "+ /\n"
+        );
+    }
+}

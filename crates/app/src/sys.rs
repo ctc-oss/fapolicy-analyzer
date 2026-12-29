@@ -42,7 +42,7 @@ pub enum Error {
     WriteRulesFail(io::Error),
     #[error("Failed to write fapolicyd.conf; {0}")]
     WriteConfFail(io::Error),
-    #[error("Failed to write fapolicyd-filter.conf; {0}")]
+    #[error("Failed to write trust filter: {0}")]
     WriteFilterFail(io::Error),
     #[error("{0}")]
     DaemonError(#[from] fapolicy_daemon::error::Error),
@@ -87,17 +87,9 @@ impl Resource {
     }
 
     fn model(self, state: &State) -> Model {
-        fn lines(src: impl Iterator<Item = impl ToString>) -> Model {
-            let mut lines: Model = src.map(|line| (String::new(), line.to_string())).collect();
-            // Reading from disk consumes the final newline. Text buffers may include it.
-            while lines.last().is_some_and(|(_, line)| line.is_empty()) {
-                lines.pop();
-            }
-            lines
-        }
         match self {
             Self::Configuration => vec![(String::new(), state.daemon_config.text().to_owned())],
-            Self::Filter => lines(state.trust_filter_config.iter()),
+            Self::Filter => vec![(String::new(), state.trust_filter_config.text().to_owned())],
             Self::Rules => state
                 .rules_db
                 .iter()
@@ -124,7 +116,6 @@ impl Resource {
 
     fn validate(self, state: &State, base: &Published) -> Result<(), Error> {
         use fapolicy_daemon::conf::Line as Conf;
-        use fapolicy_trust::filter::Line as Filter;
         let valid = match self {
             Self::Configuration => {
                 if let Some(error) = state.daemon_config.publication_error(state.config_target()) {
@@ -140,11 +131,14 @@ impl Resource {
                     .any(|line| matches!(line, Conf::Valid(_)))
             }
             Self::Filter => {
-                state.trust_filter_config.is_valid()
-                    && state
-                        .trust_filter_config
-                        .iter()
-                        .any(|line| matches!(line, Filter::Valid(_) | Filter::ValidWithWarning(..)))
+                if let Some(message) = state.trust_filter_config.first_error() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("Invalid filter. {message}"),
+                    )
+                    .into());
+                }
+                true
             }
             Self::Rules => {
                 !state.rules_db.is_empty_rules()
@@ -628,7 +622,7 @@ pub struct Config {
     #[serde(default = "daemon_conf_path")]
     pub config_file_path: String,
 
-    // fapolicyd.conf path
+    // Resolve only omitted paths. An explicit override always wins.
     #[serde(default = "trust_filter_conf_path")]
     pub trust_filter_conf_path: String,
 }
@@ -643,7 +637,7 @@ impl Default for Config {
             trust_file_path: TRUST_FILE_PATH.to_string(),
             syslog_file_path: RHEL_SYSLOG_LOG_FILE_PATH.to_string(),
             config_file_path: CONFIG_FILE_PATH.to_string(),
-            trust_filter_conf_path: TRUST_FILTER_FILE_PATH.to_string(),
+            trust_filter_conf_path: trust_filter_conf_path(),
         }
     }
 }
@@ -681,5 +675,23 @@ fn daemon_conf_path() -> String {
 }
 
 fn trust_filter_conf_path() -> String {
-    TRUST_FILTER_FILE_PATH.into()
+    preferred_filter_path(TRUST_FILTER_FILE_PATH)
+}
+
+// Match filter_load_file(NULL). Once selected, the same path is used for
+// reads, snapshots, deployment and rollback. A parse error in the legacy
+// file must remain visible, even when a valid modern file exists.
+fn preferred_filter_path(current: &str) -> String {
+    use std::os::unix::fs::OpenOptionsExt;
+    let legacy = Path::new(current).with_file_name("rpm-filter.conf");
+    if std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&legacy)
+        .is_ok()
+    {
+        legacy.to_string_lossy().into_owned()
+    } else {
+        current.into()
+    }
 }

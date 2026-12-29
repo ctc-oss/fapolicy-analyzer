@@ -15,6 +15,7 @@
 import gi
 
 from fapolicy_analyzer import System, trust_filter_difference
+from fapolicy_analyzer.ui.config.config_difference_dialog import changed_lines
 from fapolicy_analyzer.ui.ui_widget import UIBuilderWidget
 from fapolicy_analyzer.ui.searchable_list import SearchableList
 
@@ -23,17 +24,7 @@ from gi.repository import Gtk  # isort: skip
 
 
 def filter_trust_filter_diff(previous_system, current_system):
-    diffs = trust_filter_difference(previous_system, current_system).split("\n")
-    for d in diffs:
-        if (
-            d.startswith("+")
-            and d.split("+")[-1] + "\n" in previous_system.trust_filter_text()
-        ) or (
-            d.startswith("-")
-            and d.split("-")[-1].split("\n")[0] in current_system.trust_filter_text()
-        ):
-            diffs.remove(d)
-    return diffs
+    return changed_lines(trust_filter_difference(previous_system, current_system))
 
 
 class TrustFilterDifferenceDialog(UIBuilderWidget):
@@ -54,23 +45,9 @@ class TrustFilterDifferenceDialog(UIBuilderWidget):
         new_store = Gtk.ListStore(str)
         prev_store = Gtk.ListStore(str)
 
-        diffs = filter_trust_filter_diff(previous_system, current_system)
-        for d in diffs:
-            if (
-                d.startswith("+")
-                and d.split("+")[-1] in current_system.trust_filter_text()
-            ):
-                new_store.append([d])
-            elif (
-                d.startswith("-")
-                and d.split("-")[-1] in current_system.trust_filter_text()
-            ):
-                new_store.append([d])
-            elif (
-                d.startswith("-")
-                and d.split("-")[-1] in previous_system.trust_filter_text()
-            ):
-                prev_store.append([d])
+        for line in filter_trust_filter_diff(previous_system, current_system):
+            store = new_store if line.startswith("+") else prev_store
+            store.append([line])
 
         self.new_list.load_store(new_store)
         self.prev_list.load_store(prev_store)

@@ -7,15 +7,12 @@
  */
 
 use crate::filter::DB;
-use std::fs::File;
 use std::io;
-use std::io::Write;
 use std::path::Path;
 
 pub fn db(db: &DB, to: &Path) -> Result<(), io::Error> {
-    let mut conf_file = File::create(to)?;
-    for line in db.iter() {
-        conf_file.write_all(format!("{line}\n").as_bytes())?;
+    if let Some(message) = db.first_error() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }
-    Ok(())
+    std::fs::write(to, db.text())
 }

@@ -23,9 +23,13 @@ from gi.repository import Gtk  # isort: skip
 
 
 def filter_config_diff(previous_system, current_system):
+    return changed_lines(config_difference(previous_system, current_system))
+
+
+def changed_lines(diff):
     # Trust the diff tags. A repeated line can be present in both versions.
     diffs = []
-    for line in config_difference(previous_system, current_system).split("\n"):
+    for line in diff.split("\n"):
         if line.startswith(("+", "-")):
             diffs.append(line)
         elif line.startswith("\\ ") and diffs:
