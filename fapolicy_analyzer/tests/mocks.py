@@ -82,6 +82,12 @@ def mock_config():
 
 
 class mock_System:
+    def trust_fragments(self):
+        return []
+
+    def trust_directory(self):
+        return "/etc/fapolicyd/trust.d"
+
     def trust_source_errors(self):
         return []
 

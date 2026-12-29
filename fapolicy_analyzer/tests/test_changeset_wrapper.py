@@ -143,3 +143,12 @@ def test_ConfigChangeset_serialize():
     sut = ConfigChangeset()
     sut.parse("foo")
     assert sut.serialize() == {"type": "config", "data": "foo"}
+
+
+def test_trust_session_preserves_multiple_origins_and_order():
+    changes = TrustChangeset()
+    changes.add("/tmp/a b", "nested/file")
+    changes.delete("/tmp/a b", "")
+    restored = Changeset.load(changes.serialize())
+    assert restored.edits() == changes.edits()
+    assert restored.serialize() == changes.serialize()

@@ -120,7 +120,8 @@ impl State {
     /// Fallible editor entry point for trust operations that read local files.
     pub fn try_apply_trust_changes(&self, changes: TrustChanges) -> Result<Self, Error> {
         let mut next = self.edit(Resource::Trust);
-        next.trust_db = changes.try_apply(next.trust_db)?;
+        next.trust_db =
+            changes.try_apply_in(next.trust_db, Path::new(&self.config.system.trust_dir_path))?;
         Ok(next)
     }
 

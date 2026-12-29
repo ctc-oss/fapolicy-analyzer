@@ -85,6 +85,21 @@ impl PySystem {
             .collect()
     }
 
+    fn trust_directory(&self) -> &str {
+        &self.rs.config.system.trust_dir_path
+    }
+
+    /// Discovered fragment names, including empty files.
+    fn trust_fragments(&self) -> Vec<String> {
+        let dir = std::path::Path::new(&self.rs.config.system.trust_dir_path);
+        self.rs
+            .trust_db
+            .source_files()
+            .keys()
+            .filter_map(|path| path.strip_prefix(dir).ok()?.to_str().map(str::to_owned))
+            .collect()
+    }
+
     /// File and line diagnostics that make the ancillary view read-only.
     fn trust_source_errors(&self) -> Vec<String> {
         sys::trust_source_errors(&self.rs)

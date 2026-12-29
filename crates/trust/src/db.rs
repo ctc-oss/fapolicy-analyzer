@@ -34,6 +34,7 @@ pub struct DB {
     lookup: HashMap<String, Vec<Rec>>,
     pub(crate) sources: Arc<BTreeMap<PathBuf, TrustFile>>,
     pub(crate) source_errors: Vec<String>,
+    pub(crate) removed: Vec<(TrustSource, String)>,
 }
 
 impl From<HashMap<String, Rec>> for DB {
@@ -187,6 +188,10 @@ impl DB {
         let rows = self.lookup.get_mut(path)?;
         let index = rows.iter().position(|r| r.in_source(origin))?;
         let prior = rows.remove(index);
+        let deleted = (origin.clone(), path.to_owned());
+        if !self.removed.contains(&deleted) {
+            self.removed.push(deleted);
+        }
         if rows.is_empty() {
             self.lookup.remove(path);
         }

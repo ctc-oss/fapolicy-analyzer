@@ -76,10 +76,10 @@ class AncillaryTrustDatabaseAdmin(UIConnectedWidget):
         if not self._read_only:
             dispatch(apply_changesets(changeset))
 
-    def add_trusted_files(self, *files):
+    def add_trusted_files(self, *files, destination=None):
         changeset = TrustChangeset()
         for file in files:
-            changeset.add(file)
+            changeset.add(file, destination)
         self.__apply_changeset(changeset)
 
     def delete_trusted_files(self, *files):
@@ -97,6 +97,7 @@ class AncillaryTrustDatabaseAdmin(UIConnectedWidget):
             # unknowns (u) will no longer be an instance of Trust if already deleted
             return status == "t" or (status == "u" and isinstance(trust, Trust))
 
+        self._selection = [(t.path, self.trust_file_list.destination(t)) for t in trusts or []]
         self.selectedFiles = [t.path for t in trusts] if trusts else None
         trustBtn = self.get_object("trustBtn")
         untrustBtn = self.get_object("untrustBtn")
@@ -148,13 +149,16 @@ SHA256: {fs.sha(trust.path)}"""
         if files:
             self.delete_trusted_files(*files)
 
-    def on_files_added(self, files):
+    def on_files_added(self, files, destination=None):
         if files:
-            self.add_trusted_files(*files)
+            self.add_trusted_files(*files, destination=destination)
 
     def on_trustBtn_clicked(self, *args):
         if self.selectedFiles:
-            self.add_trusted_files(*self.selectedFiles)
+            changeset = TrustChangeset()
+            for path, destination in self._selection:
+                changeset.add(path, destination)
+            self.__apply_changeset(changeset)
 
     def on_untrustBtn_clicked(self, *args):
         if self.selectedFiles:
@@ -166,7 +170,10 @@ SHA256: {fs.sha(trust.path)}"""
                 if resp != Gtk.ResponseType.YES:
                     return
 
-            self.delete_trusted_files(*self.selectedFiles)
+            changeset = TrustChangeset()
+            for path, destination in self._selection:
+                changeset.delete(path, destination)
+            self.__apply_changeset(changeset)
 
     def _show_source_errors(self, errors):
         self._read_only = bool(errors)
@@ -212,6 +219,8 @@ SHA256: {fs.sha(trust.path)}"""
         current = getattr(system.get("system"), "system", None)
         if current is not None:
             self._show_source_errors(list(current.trust_source_errors()))
+            self.trust_file_list.directory = current.trust_directory()
+            self.trust_file_list.add_button.fragments = list(current.trust_fragments())
 
         changeset_state = system.get("changesets")
         trust_state = system.get("ancillary_trust")

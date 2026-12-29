@@ -173,16 +173,19 @@ impl Resource {
         source: &Source,
         state: &State,
     ) -> Result<Vec<PathBuf>, Error> {
-        if let Source::Trust {
-            directory, primary, ..
-        } = source
-        {
-            fapolicy_trust::write::check_sources(&state.trust_db, directory, Some(primary))?;
-        }
         let mut files = BTreeSet::new();
-        for (origin, _) in model {
-            match source {
-                Source::Rules(dir) => {
+        match source {
+            Source::Trust {
+                directory, primary, ..
+            } => {
+                return Ok(fapolicy_trust::write::destinations(
+                    &state.trust_db,
+                    directory,
+                    Some(primary),
+                )?);
+            }
+            Source::Rules(dir) => {
+                for (origin, _) in model {
                     if Path::new(origin).file_name() != Some(origin.as_ref())
                         || !origin.ends_with(".rules")
                     {
@@ -190,15 +193,8 @@ impl Resource {
                     }
                     files.insert(dir.join(origin));
                 }
-                Source::Trust { directory, .. } if !origin.is_empty() => {
-                    let path = directory.join(origin);
-                    if path.parent() != Some(directory.as_path()) || !origin.ends_with(".trust") {
-                        return Err(Error::Invalid("trust file name"));
-                    }
-                    files.insert(path);
-                }
-                _ => {}
             }
+            Source::File(_) => (),
         }
         Ok(files.into_iter().collect())
     }
@@ -220,7 +216,7 @@ impl Resource {
                 fapolicy_rules::write::db(&state.rules_db, Path::new(&cfg.rules_file_path))
                     .map_err(Error::WriteRulesFail)
             }
-            Self::Trust => fapolicy_trust::write::db(
+            Self::Trust => fapolicy_trust::write::publish(
                 &state.trust_db,
                 Path::new(&cfg.trust_dir_path),
                 Some(Path::new(&cfg.trust_file_path)),
@@ -237,22 +233,14 @@ fn valid_record(record: &fapolicy_trust::Trust) -> bool {
         && record.hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-// The legacy writer can only serialize plain, distinct records. A source
-// with headers, comments or duplicates requires a line-preserving writer.
+// Recheck the captured inputs even for hand-built application states.
 fn complete_trust(base: &Published) -> bool {
     let mut count = 0;
     for bytes in base.files.inputs() {
         let Ok(file) = fapolicy_trust::read::TrustFile::parse(bytes) else {
             return false;
         };
-        if file
-            .lines
-            .iter()
-            .any(|line| line.record.is_none() || line.duplicate)
-        {
-            return false;
-        }
-        count += file.lines.len();
+        count += file.records().count();
     }
     count == base.model.len()
 }
