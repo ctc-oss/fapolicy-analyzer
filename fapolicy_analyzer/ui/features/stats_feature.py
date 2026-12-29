@@ -15,83 +15,82 @@
 
 from typing import Callable
 
-import gi
-from reactivex import of
-from reactivex.operators import catch, map
+from gi.repository import GLib
+from reactivex import operators as ops
 
-from fapolicy_analyzer import (start_stat_stream, StatStream)
-from fapolicy_analyzer.redux import (
-    Action,
-    ReduxFeatureModule,
-        combine_epics,
-        of_type, create_feature_module, Epic,
+from fapolicy_analyzer import start_stat_stream
+from fapolicy_analyzer.redux import Action, ReduxFeatureModule, create_feature_module
+from fapolicy_analyzer.ui.actions import (
+    START_STATS_REQUEST,
+    STATS_KILL_REQUEST,
+    stats_initialization_error,
+    stats_started,
+    stats_termination_error,
+    stats_update,
+    terminating_stats,
 )
-from fapolicy_analyzer.ui.actions import  stats_started, terminating_stats, START_STATS_REQUEST, stats_initialization_error, STATS_KILL_REQUEST, stats_termination_error, stats_update
 from fapolicy_analyzer.ui.reducers import stats_reducer
 
-
-gi.require_version("Gtk", "3.0")
-from gi.repository import GLib  # isort: skip
-
 STATS_FEATURE = "stats"
-_handle: StatStream # this needs to become stats handle
+STATE_PATH = "/run/fapolicyd/fapolicyd.state"
+METRICS_PATH = "/run/fapolicyd/fapolicyd.metrics"
+
 
 def create_stats_feature(dispatch: Callable) -> ReduxFeatureModule:
-    stream_active: bool = False
+    # Navigation creates the new page before disposing the previous one.
+    # Share a single native watcher until the last page has closed.
+    owners = set()
+    handle = None
+    generation = None
 
-    def _idle_dispatch(action: Action):
-        GLib.idle_add(dispatch, action)
+    def deliver(source, payload):
+        if generation is source:
+            rec, ts = payload
+            dispatch(stats_update(rec.summary(), rec, ts))
+        return GLib.SOURCE_REMOVE
 
-    def _on_recv(payload):
-        (rec, ts) = payload
-        _idle_dispatch(stats_update(rec.summary(), rec, ts))
+    def close():
+        nonlocal handle, generation
+        owners.clear()
+        old, handle = handle, None
+        generation = None
+        if old is not None:
+            old.kill()
 
-    def _start_stat_stream(action: Action) -> Action:
-        nonlocal stream_active
-        global _handle
+    def request(action: Action):
+        nonlocal handle, generation
+        if action.type == START_STATS_REQUEST:
+            if handle is None:
+                source = object()
 
-        f = "/var/run/fapolicyd/fapolicyd.state"
+                def receive(payload):
+                    # Check the source on the GTK thread. A queued callback may
+                    # run after the page is closed and another stream started.
+                    GLib.idle_add(deliver, source, payload)
 
-        if stream_active:
-            return stats_started(f)
+                try:
+                    handle = start_stat_stream(STATE_PATH, receive, METRICS_PATH)
+                except (OSError, RuntimeError) as error:
+                    return stats_initialization_error(str(error))
+                generation = source
+            owners.add(action.payload)
+            return stats_started(STATE_PATH)
 
-        stream_active = True
-
-        _handle = start_stat_stream(f, _on_recv)
-
-        return stats_started(f)
-
-    def _kill_stat_stream(action: Action) -> Action:
-        nonlocal stream_active
-        global _handle
-
-        if not stream_active:
-            return action
-
-        _handle.kill()
-        stream_active = False
-
+        owners.discard(action.payload)
+        if action.payload is not None and owners:
+            return None
+        try:
+            close()
+        except (OSError, RuntimeError) as error:
+            return stats_termination_error(str(error))
         return terminating_stats()
 
-    def request_start_stats_epic(actions) -> Epic:
+    def epic(actions):
         return actions.pipe(
-            of_type(START_STATS_REQUEST),
-            map(_start_stat_stream),
-            catch(lambda e, source: of(stats_initialization_error(str(e)))),
+            ops.filter(lambda action: action.type in (START_STATS_REQUEST, STATS_KILL_REQUEST)),
+            ops.map(request),
+            ops.filter(lambda action: action is not None),
+            ops.finally_action(close),
         )
 
-    def request_kill_stats_epic(actions) -> Epic:
-        return actions.pipe(
-            of_type(STATS_KILL_REQUEST),
-            map(_kill_stat_stream),
-            catch(lambda e, source: of(stats_termination_error(str(e)))),
-        )
-
-    stats_epic = combine_epics(
-        request_start_stats_epic,
-        request_kill_stats_epic,
-    )
-
-    return create_feature_module(
-        STATS_FEATURE, stats_reducer, epic=stats_epic
-    )
+    return create_feature_module(STATS_FEATURE, stats_reducer, epic=epic)
