@@ -71,7 +71,17 @@ fn inventory(path: Option<&str>, db: &TrustDB) -> (&'static str, &'static str) {
 }
 
 pub fn analyze(db: &EventDB, from: Perspective, trust: &TrustDB) -> Vec<Analysis> {
-    let events = db.iter().filter(|e| from.fit(e));
+    analyze_filtered(db, from, trust, |_| true)
+}
+
+/// Apply the time window before computing aggregate subject outcomes.
+pub fn analyze_filtered(
+    db: &EventDB,
+    from: Perspective,
+    trust: &TrustDB,
+    include: impl Fn(&Event) -> bool,
+) -> Vec<Analysis> {
+    let events = db.iter().filter(|e| include(e) && from.fit(e));
     let mut outcomes = HashMap::new();
     for e in events.clone() {
         if let Some(exe) = e.exe() {
@@ -80,7 +90,11 @@ pub fn analyze(db: &EventDB, from: Perspective, trust: &TrustDB) -> Vec<Analysis
                 .entry(exe)
                 .and_modify(|old| {
                     if *old != code {
-                        *old = "P";
+                        *old = if matches!(*old, "?" | "F") || matches!(code, "?" | "F") {
+                            "?"
+                        } else {
+                            "P"
+                        };
                     }
                 })
                 .or_insert(code);

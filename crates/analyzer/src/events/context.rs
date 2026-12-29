@@ -50,3 +50,37 @@ impl Context {
         self.awaiting_update = false;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_hash_does_not_establish_the_active_policy() {
+        let digest = "fe".repeat(32);
+        let mut context = Context::default();
+        let mut event = Event::default();
+        context.observe("# profiler permissive session started active-policy=unknown");
+        context.observe(&format!("Ruleset identity: {digest}"));
+        context.observe("Daemon rules updated");
+        context.apply(&mut event);
+        assert_eq!(event.policy_identity.as_ref(), Some(&digest));
+        assert_eq!(event.permissive, Some(true));
+        context.observe(&format!(
+            "# profiler reload requested candidate-sha256={digest} active-policy=unknown"
+        ));
+        context.apply(&mut event);
+        assert_eq!(event.policy_identity, None);
+        context.observe("Ruleset identity: invalid");
+        context.apply(&mut event);
+        assert_eq!(event.policy_identity, None);
+        context.observe(&format!("Ruleset identity: {digest}"));
+        context.observe("Daemon rules updated");
+        context.observe("Daemon rules updated");
+        context.apply(&mut event);
+        assert_eq!(event.policy_identity, None);
+        context.observe("shutting down...");
+        context.apply(&mut event);
+        assert_eq!(event.permissive, None);
+    }
+}

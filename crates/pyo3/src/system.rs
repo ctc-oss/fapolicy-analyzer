@@ -58,6 +58,22 @@ impl PySystem {
         sys::deploy_app_state(&self.rs)
             .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
     }
+    fn event_log(&self, report: Import) -> PyEventLog {
+        let linkable = report.events.iter().any(|e| e.policy_identity.is_some());
+        let log = PyEventLog::new(report, self.rs.trust_db.clone());
+        if !linkable || self.rs.rules_db.validation_error().is_some() {
+            return log;
+        }
+        // The editor shows the in-memory rules. Link only ordinals mapped
+        // to real rules in those exact bytes. A set or comment has no ID.
+        match (rule_identity(self), self.rs.rules_db.locations()) {
+            (Ok(digest), Ok(map)) => log.with_policy(
+                digest,
+                map.into_iter().filter_map(|(_, _, _, id)| id).collect(),
+            ),
+            _ => log,
+        }
+    }
 }
 
 #[pymethods]
@@ -202,7 +218,7 @@ impl PySystem {
         log::debug!("load_debuglog");
         let xs = events::read::import_debug(log)
             .map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
-        Ok(PyEventLog::new(xs, self.rs.trust_db.clone()))
+        Ok(self.event_log(xs))
     }
 
     /// Parse events from syslog at the specified path
@@ -212,7 +228,7 @@ impl PySystem {
         let xs =
             events::read::import_syslog(path.unwrap_or(&self.rs.config.system.syslog_file_path))
                 .map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
-        Ok(PyEventLog::new(xs, self.rs.trust_db.clone()))
+        Ok(self.event_log(xs))
     }
 
     /// Parse events from the kernel audit log
