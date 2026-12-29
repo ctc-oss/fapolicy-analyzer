@@ -19,7 +19,14 @@ import subprocess
 
 
 def stat(path):
-    return subprocess.getoutput(f"stat '{path}'")
+    # A log path is data, even if it contains quotes or command characters.
+    try:
+        return subprocess.run(
+            ["stat", "--", path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace", check=False,
+        ).stdout.rstrip("\n")
+    except (OSError, ValueError) as error:
+        return str(error)
 
 
 def sha(path):

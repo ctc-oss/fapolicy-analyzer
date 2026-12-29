@@ -15,7 +15,7 @@ use fapolicy_auparse::audit;
 use fapolicy_auparse::logs::Logs;
 use fapolicy_auparse::record::Type;
 use fapolicy_auparse::record::Type::Fanotify;
-use fapolicy_rules::{Decision, Object, Permission, Subject};
+use fapolicy_rules::{Decision, Permission};
 use std::path::PathBuf;
 
 pub fn events(path: Option<String>) -> Result<Vec<Event>, Error> {
@@ -36,15 +36,24 @@ impl Parser<Event> for Parse {
 
     fn parse(&self, e: &audit::Event) -> Result<Event, Self::Error> {
         Ok(Event {
-            rule_id: e.int("fan_info")?,
-            dec: dec_from_i32(e.int("resp")?)?,
-            uid: e.int("uid")?,
-            gid: vec![e.int("gid")?],
-            pid: e.int("pid")?,
-            subj: Subject::from_exe(&e.str("exe").map(strip_outer_quotes)?),
-            perm: perm_from_i32(e.int("syscall")?)?,
-            obj: Object::from_path(&e.str("name").map(strip_outer_quotes)?),
+            subject: vec![
+                ("rule".into(), e.int("fan_info")?.to_string()),
+                ("dec".into(), dec_from_i32(e.int("resp")?)?.to_string()),
+                ("uid".into(), e.int("uid")?.to_string()),
+                ("gid".into(), e.int("gid")?.to_string()),
+                ("pid".into(), e.int("pid")?.to_string()),
+                ("exe".into(), strip_outer_quotes(e.str("exe")?)),
+                (
+                    "perm".into(),
+                    perm_from_i32(e.int("syscall")?)?
+                        .to_string()
+                        .trim_start_matches("perm=")
+                        .into(),
+                ),
+            ],
+            object: vec![("path".into(), strip_outer_quotes(e.str("name")?))],
             when: DateTime::from_timestamp(e.ts(), 0),
+            ..Default::default()
         })
     }
 

@@ -6,25 +6,12 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use fapolicy_trust::db::DB as TrustDB;
-use std::collections::hash_map::Entry;
-use std::collections::HashMap;
-
-use crate::error::Error;
-use crate::error::Error::AnalyzerError;
-use crate::events::db::DB as EventDB;
-use crate::events::event::{Event, Perspective};
-use fapolicy_rules::Decision::*;
-use fapolicy_rules::Permission;
-use fapolicy_trust::stat::Status::{Discrepancy, Missing, Trusted};
-
 #[derive(Clone, Debug)]
 pub struct Analysis {
     pub event: Event,
     pub subject: SubjAnalysis,
     pub object: ObjAnalysis,
 }
-
 #[derive(Clone, Debug)]
 pub struct SubjAnalysis {
     pub file: String,
@@ -32,7 +19,6 @@ pub struct SubjAnalysis {
     pub status: String,
     pub access: String,
 }
-
 #[derive(Clone, Debug)]
 pub struct ObjAnalysis {
     pub file: String,
@@ -41,93 +27,89 @@ pub struct ObjAnalysis {
     pub access: String,
     pub perm: String,
 }
+use std::collections::HashMap;
+
+use super::{
+    db::DB as EventDB,
+    event::{Event, Perspective},
+};
+use fapolicy_trust::{db::DB as TrustDB, stat::Status};
+
+/// An access code describes the logged outcome, not the action eventually
+/// taken by the kernel (in particular when the daemon was permissive).
+fn access(event: &Event) -> &'static str {
+    match event.field("dec") {
+        Some("allow" | "allow_log" | "allow_audit" | "allow_syslog") => "A",
+        Some("deny" | "deny_log" | "deny_audit" | "deny_syslog") => "D",
+        Some("no-opinion") => "F",
+        _ => "?",
+    }
+}
+
+/// Current inventory is independent of the two logged trust fields.
+fn inventory(path: Option<&str>, db: &TrustDB) -> (&'static str, &'static str) {
+    let Some(path) = path.filter(|p| p.starts_with('/')) else {
+        return ("?", "?");
+    };
+    let Some(r) = db.get(path) else {
+        return ("U", "U");
+    };
+    let source = if r.is_system() {
+        "ST"
+    } else if r.is_ancillary() {
+        "AT"
+    } else {
+        "?"
+    };
+    let status = match &r.status {
+        Some(Status::Trusted(..)) => "T",
+        Some(Status::Discrepancy(..)) => "D",
+        Some(Status::Missing(..)) => "U",
+        None => "?",
+    };
+    (source, status)
+}
 
 pub fn analyze(db: &EventDB, from: Perspective, trust: &TrustDB) -> Vec<Analysis> {
-    let fit_events: Vec<Event> = db.events.iter().filter(|&e| from.fit(e)).cloned().collect();
-    let mut access_map: HashMap<String, String> = HashMap::new();
-
-    fit_events
-        .iter()
+    let events = db.iter().filter(|e| from.fit(e));
+    let mut outcomes = HashMap::new();
+    for e in events.clone() {
+        if let Some(exe) = e.exe() {
+            let code = access(e);
+            outcomes
+                .entry(exe)
+                .and_modify(|old| {
+                    if *old != code {
+                        *old = "P";
+                    }
+                })
+                .or_insert(code);
+        }
+    }
+    events
         .map(|e| {
-            let sp = e.subj.exe().unwrap();
-            let op = e.obj.path().unwrap();
-
-            let ed = match e.dec {
-                Allow | AllowLog | AllowSyslog | AllowAudit => "A".to_string(),
-                Deny | DenyLog | DenySyslog | DenyAudit => "D".to_string(),
-            };
-
-            let sa = match access_map.entry(sp.clone()) {
-                Entry::Occupied(e) => e.get().clone(),
-                Entry::Vacant(e) => {
-                    let sa = match (
-                        any_allows_for_subject(&sp, &fit_events),
-                        any_denials_for_subject(&sp, &fit_events),
-                    ) {
-                        (true, false) => "A".to_string(),
-                        (false, true) => "D".to_string(),
-                        _ => "P".to_string(),
-                    };
-                    e.insert(sa.clone());
-                    sa
-                }
-            };
-
+            let (source, status) = inventory(e.exe(), trust);
+            let (obj_source, obj_status) = inventory(e.path(), trust);
             Analysis {
                 event: e.clone(),
                 subject: SubjAnalysis {
-                    trust: trust_source(&sp, trust).unwrap(),
-                    status: trust_status(&sp, trust).unwrap(),
-                    access: sa,
-                    file: sp,
+                    file: e.exe().unwrap_or_default().into(),
+                    trust: source.into(),
+                    status: status.into(),
+                    access: e
+                        .exe()
+                        .and_then(|s| outcomes.get(s).copied())
+                        .unwrap_or_else(|| access(e))
+                        .into(),
                 },
                 object: ObjAnalysis {
-                    trust: trust_source(&op, trust).unwrap(),
-                    status: trust_status(&op, trust).unwrap(),
-                    access: ed,
-                    perm: perm_to_display(&e.perm),
-                    file: op,
+                    file: e.path().unwrap_or_default().into(),
+                    trust: obj_source.into(),
+                    status: obj_status.into(),
+                    access: access(e).into(),
+                    perm: e.field("perm").unwrap_or("?").into(),
                 },
             }
         })
         .collect()
-}
-
-const PERM_SPLIT: usize = "perm=".len();
-fn perm_to_display(p: &Permission) -> String {
-    p.to_string().split_at(PERM_SPLIT).1.to_string()
-}
-
-fn trust_source(path: &str, db: &TrustDB) -> Result<String, Error> {
-    match db.get(path) {
-        Some(r) if r.is_system() => Ok("ST".into()),
-        Some(r) if r.is_ancillary() => Ok("AT".into()),
-        None => Ok("U".into()),
-        _ => Err(AnalyzerError("unexpected trust check state".into())),
-    }
-}
-
-fn trust_status(path: &str, db: &TrustDB) -> Result<String, Error> {
-    match db.get(path) {
-        Some(r) if r.status.as_ref().is_some() => match r.status.as_ref().unwrap() {
-            Trusted(_, _) => Ok("T".into()),
-            Discrepancy(_, _) => Ok("D".into()),
-            Missing(_) => Ok("U".into()),
-        },
-        _ => Ok("U".into()),
-    }
-}
-
-fn any_denials_for_subject(p: &str, events: &[Event]) -> bool {
-    events
-        .iter()
-        .filter(|e| matches!( e.subj.exe(), Some(exe) if exe == p))
-        .any(|e| matches!(e.dec, Deny | DenyLog | DenySyslog | DenyAudit))
-}
-
-fn any_allows_for_subject(p: &str, events: &[Event]) -> bool {
-    events
-        .iter()
-        .filter(|e| matches!(e.subj.exe(), Some(exe) if exe == p))
-        .any(|e| matches!(e.dec, Allow | AllowLog | AllowSyslog | AllowAudit))
 }

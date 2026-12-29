@@ -6,81 +6,135 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::fmt::Display;
-use std::iter::Iterator;
+use std::fmt::{self, Display};
 use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 
-use fapolicy_rules::*;
+use super::parse;
 
-use crate::events::parse::parse_event;
-
-#[derive(Clone, Debug, PartialEq)]
+/// One observation, before any expansion into user or group perspectives.
+/// The two ordered field lists retain unknown keys and both trust values.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Event {
-    pub rule_id: i32,
-    pub dec: Decision,
-    pub perm: Permission,
-    pub uid: i32,
-    pub gid: Vec<i32>,
-    pub pid: i32,
-    pub subj: Subject,
-    pub obj: Object,
+    pub subject: Vec<(String, String)>,
+    pub object: Vec<(String, String)>,
+    /// Absolute time when the source supplies the timezone.
     pub when: Option<DateTime<Utc>>,
+    /// Original timestamp (including ambiguous locale dates).
+    pub timestamp: Option<String>,
+    /// Original input text or linked audit records. Empty for synthetic events.
+    pub raw: String,
+    pub policy_identity: Option<String>,
+    pub permissive: Option<bool>,
+}
+
+impl Event {
+    /// Decision metadata is allowed on either side of the log separator.
+    pub fn field(&self, key: &str) -> Option<&str> {
+        lookup(&self.subject, key).or_else(|| match key {
+            "rule" | "dec" | "perm" => self.object_field(key),
+            _ => None,
+        })
+    }
+
+    pub fn object_field(&self, key: &str) -> Option<&str> {
+        lookup(&self.object, key)
+    }
+
+    pub fn raw_field(&self, key: &str) -> Option<&str> {
+        parse::raw_field(&self.raw, key, false)
+    }
+
+    pub fn raw_object_field(&self, key: &str) -> Option<&str> {
+        parse::raw_field(&self.raw, key, true)
+    }
+
+    pub fn exe(&self) -> Option<&str> {
+        self.field("exe").filter(available)
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        self.object_field("path").filter(available)
+    }
+
+    pub fn rule_id(&self) -> Option<u32> {
+        self.field("rule")?.parse().ok()
+    }
+
+    pub fn uids(&self) -> Vec<u32> {
+        self.ids("uid").collect()
+    }
+
+    pub fn gids(&self) -> Vec<u32> {
+        self.ids("gid").collect()
+    }
+
+    // The unset sentinel is evidence, not a user or group to select.
+    fn ids<'a>(&'a self, key: &str) -> impl Iterator<Item = u32> + 'a {
+        self.field(key)
+            .into_iter()
+            .flat_map(|s| s.split(','))
+            .filter_map(|s| s.parse().ok())
+            .filter(|&n| n != u32::MAX)
+    }
+}
+
+fn available(value: &&str) -> bool {
+    !matches!(*value, "" | "?" | "??")
+}
+
+fn lookup<'a>(fields: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, value)| value.as_str())
 }
 
 impl FromStr for Event {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match parse_event(s) {
-            Ok((_, s)) => Ok(s),
-            Err(_) => Err("Failed to parse Event from string".into()),
-        }
+        parse::record(s, parse::message(s), &mut false)?
+            .ok_or_else(|| "Not a fapolicyd event".into())
     }
 }
 
 impl Display for Event {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_fmt(format_args!("rule={} ", self.rule_id))?;
-        f.write_fmt(format_args!("dec={} ", self.dec))?;
-        f.write_fmt(format_args!("{} ", self.perm))?;
-        f.write_fmt(format_args!("uid={} ", self.uid))?;
-        f.write_fmt(format_args!(
-            "gid={} ",
-            self.gid
-                .iter()
-                .map(|v| format!("{v}"))
-                .collect::<Vec<String>>()
-                .join(",")
-        ))?;
-        f.write_fmt(format_args!("pid={} ", self.pid))?;
-        f.write_fmt(format_args!("exe={} ", self.subj.exe().unwrap()))?;
-        f.write_str(": ")?;
-        let o = self
-            .obj
-            .parts
-            .iter()
-            .fold(String::new(), |x, p| format!("{x} {p}"));
-        f.write_fmt(format_args!("{o} "))?;
-
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.raw.is_empty() {
+            return f.write_str(&self.raw);
+        }
+        for (i, fields) in [&self.subject, &self.object].iter().enumerate() {
+            if i == 1 && !fields.is_empty() {
+                f.write_str(" : ")?;
+            }
+            for (n, (key, value)) in fields.iter().enumerate() {
+                if n != 0 {
+                    f.write_str(" ")?;
+                }
+                write!(f, "{key}={value}")?;
+            }
+        }
         Ok(())
     }
 }
 
 #[derive(Clone)]
 pub enum Perspective {
-    User(i32),
-    Group(i32),
+    User(u32),
+    Group(u32),
     Subject(String),
+    All,
 }
 
 impl Perspective {
     pub fn fit(&self, e: &Event) -> bool {
         match self {
-            Perspective::User(uid) => *uid == e.uid,
-            Perspective::Group(gid) => e.gid.contains(gid),
-            Perspective::Subject(subj) => &e.subj.exe().unwrap() == subj,
+            Perspective::User(uid) => e.ids("uid").any(|id| id == *uid),
+            Perspective::Group(gid) => e.ids("gid").any(|id| id == *gid),
+            Perspective::Subject(subj) => e.exe() == Some(subj.as_str()),
+            Perspective::All => true,
         }
     }
 }

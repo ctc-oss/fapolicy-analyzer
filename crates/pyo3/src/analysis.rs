@@ -6,13 +6,14 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap};
 
 use pyo3::prelude::*;
 
 use fapolicy_analyzer::events::analysis::{analyze, Analysis, ObjAnalysis, SubjAnalysis};
 use fapolicy_analyzer::events::db::DB as EventDB;
 use fapolicy_analyzer::events::event::{Event, Perspective};
+use fapolicy_analyzer::events::read::Import;
 use fapolicy_trust::db::DB as TrustDB;
 
 /// An Event parsed from a fapolicyd log
@@ -20,10 +21,16 @@ use fapolicy_trust::db::DB as TrustDB;
 #[derive(Clone, Debug)]
 pub struct PyEvent {
     rs: Analysis,
+    selected_uid: Option<u32>,
+    selected_gid: Option<u32>,
 }
 impl From<Analysis> for PyEvent {
     fn from(rs: Analysis) -> Self {
-        Self { rs }
+        Self {
+            rs,
+            selected_uid: None,
+            selected_gid: None,
+        }
     }
 }
 impl From<PyEvent> for Analysis {
@@ -32,36 +39,82 @@ impl From<PyEvent> for Analysis {
     }
 }
 
-pub(crate) fn expand_on_gid(rs: &Analysis) -> Vec<PyEvent> {
-    let mut r = vec![];
-    for gid in &rs.event.gid {
-        let e = rs.clone().event;
-        r.push(PyEvent {
-            rs: Analysis {
-                event: Event {
-                    gid: vec![*gid],
-                    ..e
-                },
-                subject: rs.subject.clone(),
-                object: rs.object.clone(),
-            },
-        })
-    }
-    r
+fn partial(event: &Event) -> bool {
+    event.field("incomplete").is_some()
+        || event.field("dec").is_none()
+        || event.field("perm").is_none_or(|p| p == "?")
+        || event.exe().is_none()
+        || event.path().is_none()
+        || event.rule_id().is_none()
 }
 
 #[pymethods]
 impl PyEvent {
-    /// The user id parsed from the log event
+    /// Selected credential or first observed UID. A login ID is independent.
     #[getter]
-    fn uid(&self) -> i32 {
-        self.rs.event.uid
+    fn uid(&self) -> Option<u32> {
+        self.selected_uid.or_else(|| self.uids().first().copied())
     }
 
-    /// The group id parsed from the log event
     #[getter]
-    fn gid(&self) -> i32 {
-        *self.rs.event.gid.first().unwrap_or(&-1)
+    fn uids(&self) -> Vec<u32> {
+        self.rs.event.uids()
+    }
+
+    #[getter]
+    fn gid(&self) -> Option<u32> {
+        self.selected_gid.or_else(|| self.gids().first().copied())
+    }
+
+    #[getter]
+    fn gids(&self) -> Vec<u32> {
+        self.rs.event.gids()
+    }
+
+    /// Includes the unset login ID 4294967295 if supplied.
+    #[getter]
+    fn auid(&self) -> Option<u32> {
+        self.rs.event.field("auid")?.parse().ok()
+    }
+
+    #[getter]
+    fn sessionid(&self) -> Option<u32> {
+        self.rs.event.field("sessionid")?.parse().ok()
+    }
+
+    #[getter]
+    fn pid(&self) -> Option<i32> {
+        self.rs.event.field("pid")?.parse().ok()
+    }
+
+    #[getter]
+    fn decision(&self) -> Option<&str> {
+        self.rs.event.field("dec")
+    }
+
+    #[getter]
+    fn fields(&self) -> HashMap<String, String> {
+        self.rs.event.subject.iter().cloned().collect()
+    }
+
+    #[getter]
+    fn object_fields(&self) -> HashMap<String, String> {
+        self.rs.event.object.iter().cloned().collect()
+    }
+
+    #[getter]
+    fn raw(&self) -> &str {
+        &self.rs.event.raw
+    }
+
+    #[getter]
+    fn timestamp(&self) -> Option<&str> {
+        self.rs.event.timestamp.as_deref()
+    }
+
+    #[getter]
+    fn partial(&self) -> bool {
+        partial(&self.rs.event)
     }
 
     /// The fapolicyd subject parsed from the log event
@@ -78,8 +131,8 @@ impl PyEvent {
 
     /// The fapolicyd rule_id parsed from the log event
     #[getter]
-    fn rule_id(&self) -> i32 {
-        self.rs.event.rule_id
+    fn rule_id(&self) -> Option<u32> {
+        self.rs.event.rule_id()
     }
 
     fn when(&self) -> Option<i64> {
@@ -188,14 +241,23 @@ impl PyObject {
 pub struct PyEventLog {
     pub(crate) rs: EventDB,
     pub(crate) rs_trust: TrustDB,
+    #[pyo3(get)]
+    rejected: usize,
+    #[pyo3(get)]
+    ignored: usize,
+    #[pyo3(get)]
+    diagnostics: Vec<(usize, String)>,
     start: Option<i64>,
     stop: Option<i64>,
 }
 
 impl PyEventLog {
-    pub(crate) fn new(rs: EventDB, trust: TrustDB) -> Self {
+    pub(crate) fn new(report: Import, trust: TrustDB) -> Self {
         Self {
-            rs,
+            rs: EventDB::from(report.events),
+            rejected: report.rejected,
+            ignored: report.ignored,
+            diagnostics: report.diagnostics,
             rs_trust: trust,
             start: None,
             stop: None,
@@ -216,8 +278,13 @@ impl PyEventLog {
 impl PyEventLog {
     /// Get all subjects from the event log
     fn subjects(&self) -> Vec<String> {
-        let m: HashSet<String> = self.rs.iter().filter_map(|e| e.subj.exe()).collect();
-        m.into_iter().collect()
+        self.rs
+            .iter()
+            .filter_map(Event::exe)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(String::from)
+            .collect()
     }
 
     fn begin(&mut self, start: Option<i64>) {
@@ -228,33 +295,49 @@ impl PyEventLog {
         self.stop = stop;
     }
 
-    /// Get events that fit the given subject perspective perspective
+    /// Number of imported observations before any filters.
+    #[getter]
+    fn imported(&self) -> usize {
+        self.rs.len()
+    }
+
+    #[getter]
+    fn partial(&self) -> usize {
+        self.rs.iter().filter(|e| partial(e)).count()
+    }
+
+    /// The original record order, including events without any grouping key.
+    fn all_events(&self) -> Vec<PyEvent> {
+        self.select(Perspective::All)
+    }
+
     fn by_subject(&self, path: &str) -> Vec<PyEvent> {
-        analyze(
-            &self.rs,
-            Perspective::Subject(path.to_string()),
-            &self.rs_trust,
-        )
-        .iter()
-        .flat_map(expand_on_gid)
-        .filter(|e| self.temporal_filter(e))
-        .collect()
+        self.select(Perspective::Subject(path.to_string()))
     }
 
-    /// Get events that fit the given user perspective
-    fn by_user(&self, uid: i32) -> Vec<PyEvent> {
-        analyze(&self.rs, Perspective::User(uid), &self.rs_trust)
-            .iter()
-            .flat_map(|e| expand_on_gid(e).into_iter().filter(|e| e.uid() == uid))
-            .filter(|e| self.temporal_filter(e))
-            .collect()
+    fn by_user(&self, uid: u32) -> Vec<PyEvent> {
+        self.select(Perspective::User(uid))
     }
 
-    /// Get events that fit the given group perspective
-    fn by_group(&self, gid: i32) -> Vec<PyEvent> {
-        analyze(&self.rs, Perspective::Group(gid), &self.rs_trust)
-            .iter()
-            .flat_map(|e| expand_on_gid(e).into_iter().filter(|e| e.gid() == gid))
+    fn by_group(&self, gid: u32) -> Vec<PyEvent> {
+        self.select(Perspective::Group(gid))
+    }
+}
+
+impl PyEventLog {
+    fn select(&self, from: Perspective) -> Vec<PyEvent> {
+        let (selected_uid, selected_gid) = match from {
+            Perspective::User(id) => (Some(id), None),
+            Perspective::Group(id) => (None, Some(id)),
+            _ => (None, None),
+        };
+        analyze(&self.rs, from, &self.rs_trust)
+            .into_iter()
+            .map(|rs| PyEvent {
+                rs,
+                selected_uid,
+                selected_gid,
+            })
             .filter(|e| self.temporal_filter(e))
             .collect()
     }
@@ -272,42 +355,49 @@ pub fn init_module(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
 mod tests {
     use super::*;
     use chrono::DateTime;
-    use fapolicy_rules::{Decision, Object, Permission, Subject};
-
     const TEST_PATH: &str = "/bin/bash";
 
-    fn events() -> EventDB {
-        let t = Event {
-            rule_id: 0,
-            dec: Decision::AllowAudit,
-            perm: Permission::Any,
-            uid: 0,
-            gid: vec![0],
-            pid: 0,
-            subj: Subject::from_exe(TEST_PATH),
-            obj: Object::from_path(TEST_PATH),
-            when: None,
+    fn log(text: &str) -> PyEventLog {
+        let report = Import {
+            events: text.lines().map(|s| s.parse().unwrap()).collect(),
+            ..Default::default()
         };
-        let events = (0..=5)
-            .map(|i| Event {
-                rule_id: i,
-                when: DateTime::from_timestamp(i as i64, 0),
-                ..t.clone()
-            })
-            .collect();
-        EventDB::from(events)
+        PyEventLog::new(report, Default::default())
+    }
+
+    #[test]
+    fn count_once_before_and_after_selection() {
+        let log = log("rule=4 dec=allow perm=open uid=8,19 gid=23,42 exe=/bin/sh : path=/a\nrule=0 dec=deny perm=open auid=4294967295 exe=/bin/sh : path=/b");
+        assert_eq!(log.imported(), 2);
+        assert_eq!(log.by_subject("/bin/sh").len(), 2);
+        assert_eq!(log.all_events()[1].uid(), None);
+        assert_eq!(log.all_events()[1].auid(), Some(u32::MAX));
+        assert_eq!(log.by_user(19)[0].uid(), Some(19));
+        assert_eq!(log.by_group(42)[0].gid(), Some(42));
+        assert_eq!(log.by_user(8)[0].gids(), [23, 42]);
+        assert_eq!(log.by_group(23)[0].uids(), [8, 19]);
+        assert!(log.by_user(u32::MAX).is_empty());
     }
 
     #[test]
     fn temporal_filtering() {
-        let e = events();
-        let all = e.len();
-        let mut log = PyEventLog {
-            rs: e,
-            rs_trust: Default::default(),
-            start: Some(0),
-            stop: Some(5),
-        };
+        let events = (0..=5)
+            .map(|i| Event {
+                subject: vec![("exe".into(), TEST_PATH.into())],
+                when: DateTime::from_timestamp(i, 0),
+                ..Default::default()
+            })
+            .collect();
+        let mut log = PyEventLog::new(
+            Import {
+                events,
+                ..Default::default()
+            },
+            Default::default(),
+        );
+        let all = log.imported();
+        log.begin(Some(0));
+        log.until(Some(5));
         assert_eq!(all, log.by_subject(TEST_PATH).len());
 
         log.begin(Some(1));

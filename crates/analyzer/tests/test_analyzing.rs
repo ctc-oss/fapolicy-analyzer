@@ -9,7 +9,7 @@
 use fapolicy_analyzer::events::analysis::Analysis;
 use fapolicy_analyzer::events::db::DB as EventDB;
 use fapolicy_analyzer::events::event::{Event, Perspective};
-use fapolicy_rules::{Decision, Object, Permission, Subject};
+use fapolicy_rules::Decision;
 use fapolicy_trust::db::{Rec, DB as TrustDB};
 use fapolicy_trust::source::TrustSource::{Ancillary, System};
 use fapolicy_trust::Trust;
@@ -24,40 +24,41 @@ fn make_trust(path: &str) -> Trust {
     }
 }
 
-fn bash_allowed(o: &str, uid: i32, gid: i32) -> Event {
+fn bash_allowed(o: &str, uid: u32, gid: u32) -> Event {
     bash_event(Decision::Allow, o, uid, gid)
 }
 
-fn bash_denied(o: &str, uid: i32, gid: i32) -> Event {
+fn bash_denied(o: &str, uid: u32, gid: u32) -> Event {
     bash_event(Decision::Deny, o, uid, gid)
 }
 
-fn bash_event(dec: Decision, o: &str, uid: i32, gid: i32) -> Event {
+fn bash_event(dec: Decision, o: &str, uid: u32, gid: u32) -> Event {
     event(BASH_PATH, dec, o, uid, gid)
 }
 
-fn event(s: &str, dec: Decision, o: &str, uid: i32, gid: i32) -> Event {
+fn event(s: &str, dec: Decision, o: &str, uid: u32, gid: u32) -> Event {
     Event {
-        rule_id: 1,
-        dec,
-        perm: Permission::Any,
-        uid,
-        gid: vec![gid],
-        pid: 1,
-        subj: Subject::from_exe(s),
-        obj: Object::from_path(o),
-        when: None,
+        subject: vec![
+            ("rule".into(), "1".into()),
+            ("dec".into(), dec.to_string()),
+            ("perm".into(), "any".into()),
+            ("uid".into(), uid.to_string()),
+            ("gid".into(), gid.to_string()),
+            ("exe".into(), s.into()),
+        ],
+        object: vec![("path".into(), o.into())],
+        ..Default::default()
     }
 }
 
-fn analyze_from_user(es: &[Event], uid: i32, t: &TrustDB) -> Analysis {
+fn analyze_from_user(es: &[Event], uid: u32, t: &TrustDB) -> Analysis {
     analyze(Vec::from(es), Perspective::User(uid), t)
         .first()
         .unwrap()
         .clone()
 }
 
-fn analyze_from_group(es: &[Event], gid: i32, t: &TrustDB) -> Analysis {
+fn analyze_from_group(es: &[Event], gid: u32, t: &TrustDB) -> Analysis {
     analyze(Vec::from(es), Perspective::Group(gid), t)
         .first()
         .unwrap()

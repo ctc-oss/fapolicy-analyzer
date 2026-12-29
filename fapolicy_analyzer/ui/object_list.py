@@ -44,12 +44,12 @@ class ObjectList(SubjectList, Events):
         columns = super()._columns()
 
         rule_cell = Gtk.CellRendererText(background=Colors.LIGHT_GRAY)
-        rule_column = Gtk.TreeViewColumn(FILE_LIST_RULE_ID_HEADER, rule_cell, markup=7)
+        rule_column = Gtk.TreeViewColumn(FILE_LIST_RULE_ID_HEADER, rule_cell, text=7)
         rule_column.set_sort_column_id(7)
         columns.insert(0, rule_column)
 
         perm_cell = Gtk.CellRendererText(background=Colors.LIGHT_GRAY, xalign=0.5)
-        perm_column = Gtk.TreeViewColumn(FILE_LIST_PERM_HEADER, perm_cell, markup=6)
+        perm_column = Gtk.TreeViewColumn(FILE_LIST_PERM_HEADER, perm_cell, text=6)
         perm_column.set_sort_column_id(6)
         columns.insert(2, perm_column)
         return columns
@@ -83,13 +83,17 @@ class ObjectList(SubjectList, Events):
 
     def on_rule_menu_activate(self, *args):
         model, path = self.get_object("treeView").get_selection().get_selected_rows()
-        rule_id = model[0][7]
-        self.rule_view_activate(rule_id=rule_id)
+        if self._verified and len(path) == 1:
+            rule = model[path[0]][7]
+            if rule and int(rule) > 0:
+                self.rule_view_activate(rule_id=int(rule))
 
     def load_store(self, objects, **kwargs):
         self._systemTrust = kwargs.get("systemTrust", [])
         self._ancillaryTrust = kwargs.get("ancillaryTrust", [])
-        store = Gtk.ListStore(str, str, str, object, str, str, str, int, str)
+        self._verified = kwargs.get("verified", True)
+        self.reconcileContextMenu.get_children()[-1].set_sensitive(self._verified)
+        store = Gtk.ListStore(str, str, str, object, str, str, str, str, str)
         for ob in objects:
             i, o = next(iter(ob.items()))
             status, status_tooltip = self._trust_markup(o)
@@ -103,7 +107,7 @@ class ObjectList(SubjectList, Events):
             )
             tooltip = status_tooltip + "\n" + access_tooltip
             store.append(
-                [status, access, o.file, o, bg_color, txt_color, perm, i, tooltip]
+                [status, access, o.file, o, bg_color, txt_color, perm, str(i) if i is not None else None, tooltip]
             )
 
         # call grandfather SearchableList's load_store method
