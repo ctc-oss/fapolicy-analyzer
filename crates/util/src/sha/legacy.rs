@@ -6,15 +6,14 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-//! Check historical package digests through the configured OpenSSL 3
+//! Check historical package digests through the configured OpenSSL
 //! providers. Never enable a provider or relax the system crypto policy.
 use super::Error;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::io::{self, Read, Write};
 use std::ptr::{null, null_mut};
 
-// Link the runtime soname so building requires no development symlink.
-#[link(name = "libcrypto.so.3", kind = "dylib", modifiers = "+verbatim")]
+#[link(name = "crypto")]
 unsafe extern "C" {
     fn EVP_MD_fetch(lib: *mut c_void, name: *const c_char, props: *const c_char) -> *mut c_void;
     fn EVP_MD_free(md: *mut c_void);

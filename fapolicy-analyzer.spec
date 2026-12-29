@@ -59,6 +59,7 @@ BuildRequires: pkgconfig
 BuildRequires: audit-libs-devel
 BuildRequires: dbus-devel
 BuildRequires: lmdb-devel
+BuildRequires: openssl-devel
 
 BuildRequires: cargo-rpm-macros
 # Maturin enables this feature outside the workspace manifests.

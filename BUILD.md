@@ -139,6 +139,7 @@ branch or a release tag. The optional Coverity scan on `master` uses
 - clang
 - audit-libs-devel
 - lmdb-devel
+- openssl-devel
 
 ### Run tests
 

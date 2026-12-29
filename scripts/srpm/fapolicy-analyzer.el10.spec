@@ -62,6 +62,7 @@ BuildRequires: pkgconfig
 BuildRequires: audit-libs-devel
 BuildRequires: dbus-devel
 BuildRequires: lmdb-devel
+BuildRequires: openssl-devel
 
 # Cargo resolves all workspace members, including optional and test dependencies.
 # Include the RPM dependencies of the crates in Source2.
