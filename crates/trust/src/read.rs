@@ -7,21 +7,18 @@
  */
 
 mod file;
+mod rpm;
 pub use file::{TrustFile, TrustFormat, TrustLine};
+pub use rpm::{rpm_trust, rpm_trust_with_filter};
 
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::{fs, io};
 
-use fapolicy_util::rpm::ensure_rpm_exists;
-use fapolicy_util::rpm::Error::{ReadRpmDumpFailed, RpmDumpFailed};
-
-use crate::error::Error;
 use crate::source::TrustSourceEntry;
-use crate::{parse, Trust};
+use crate::Trust;
 
 fn context(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
@@ -151,23 +148,6 @@ pub fn from_file(from: &Path) -> io::Result<Vec<TrustSourceEntry>> {
 
 pub fn from_dir(from: &Path) -> io::Result<Vec<TrustSourceEntry>> {
     directory_records(from).map(strings)
-}
-
-/// directly load the rpm database
-/// used to analyze the fapolicyd trust db for out of sync issues
-pub fn rpm_trust(rpmdb: &Path) -> Result<Vec<Trust>, Error> {
-    ensure_rpm_exists()?;
-
-    let args = vec!["-qa", "--dump", "--dbpath", rpmdb.to_str().unwrap()];
-    let res = Command::new("rpm")
-        .args(args)
-        .output()
-        .map_err(RpmDumpFailed)?;
-
-    match String::from_utf8(res.stdout) {
-        Ok(data) => Ok(parse::rpm_db_entry(&data)),
-        Err(_) => Err(ReadRpmDumpFailed.into()),
-    }
 }
 
 #[cfg(test)]

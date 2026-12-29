@@ -26,7 +26,7 @@ use thiserror::Error;
 
 use fapolicy_app::cfg;
 use fapolicy_daemon::fapolicyd::{TRUST_LMDB_NAME, TRUST_LMDB_PATH};
-use fapolicy_trust::read::rpm_trust;
+use fapolicy_trust::filter::{self, parse::Decider};
 use fapolicy_trust::stat::Status::{Discrepancy, Missing, Trusted};
 use fapolicy_trust::{check, load, read, Trust};
 use fapolicy_util::sha::sha256_digest;
@@ -58,6 +58,9 @@ pub enum Error {
 
     #[error("{0}")]
     AppError(#[from] fapolicy_app::error::Error),
+
+    #[error("{0}")]
+    Package(String),
 
     #[error("cant trust a directory")]
     DirTrustError,
@@ -299,63 +302,90 @@ fn clear(env: &Environment) -> Result<(), Error> {
     Ok(())
 }
 
+fn package_filter(cfg: &cfg::All) -> Result<Decider, Error> {
+    let path = &cfg.system.trust_filter_conf_path;
+    let db = filter::read::file(path).map_err(|e| Error::Package(e.to_string()))?;
+    if let Some(message) = db.first_error() {
+        return Err(Error::Package(format!("{path}: {message}")));
+    }
+    filter::parse::decider(&db.text().lines().collect::<Vec<_>>())
+        .map_err(|e| Error::Package(format!("{path}: {e}")))
+}
+
+fn rpm_records(cfg: &cfg::All) -> Result<Vec<Trust>, Error> {
+    let filter = package_filter(cfg)?;
+    let path = &cfg.system.config_file_path;
+    let db = fapolicy_daemon::conf::from_file(path)
+        .map_err(|e| Error::Package(format!("{path}: {e}")))?;
+    if let Some(error) = db.first_error(fapolicy_daemon::conf::ValidationTarget {
+        rpm: Some(true),
+        ..Default::default()
+    }) {
+        return Err(Error::Package(format!("{path}: {error}")));
+    }
+    let settings = fapolicy_daemon::Config::from(&db);
+    let sha256_only = settings.rpm_sha256_only.get() == Some(&true);
+    Ok(read::rpm_trust_with_filter(
+        Path::new(&cfg.system.system_trust_path),
+        &filter,
+        sha256_only,
+    )?)
+}
+
 fn init(opts: InitOpts, verbose: bool, cfg: &cfg::All, env: &Environment) -> Result<(), Error> {
-    let db = env.create_db(Some(TRUST_LMDB_NAME), DatabaseFlags::DUP_SORT)?;
-    if opts.force {
-        clear(env)?;
-    }
-
     if opts.empty {
-        return Ok(());
+        return initialize(env, opts.force, 1, &[]);
     }
 
-    let t = SystemTime::now();
-
+    let start = std::time::Instant::now();
     #[cfg(feature = "deb")]
-    let sys = if opts.dpkg {
+    let mut records = if opts.dpkg {
         dpkg_trust(opts.count)?
     } else {
-        rpm_trust(&PathBuf::from(&cfg.system.system_trust_path))?
+        rpm_records(cfg)?
     };
-
     #[cfg(not(feature = "deb"))]
-    let sys = rpm_trust(&PathBuf::from(&cfg.system.system_trust_path))?;
+    let mut records = rpm_records(cfg)?;
 
-    let sys = if let Some(c) = opts.count {
-        let mut m = sys;
-        m.truncate(c);
-        m
-    } else {
-        sys
-    };
+    if let Some(count) = opts.count {
+        records.truncate(count);
+    }
+    initialize(env, opts.force, 1, &records)?;
+    if verbose {
+        println!(
+            "imported {} package records in {} seconds",
+            records.len(),
+            start.elapsed().as_secs()
+        );
+    }
+    Ok(())
+}
 
+// Stage all package input before clearing anything. Even with --force, a
+// failed query, match or LMDB insertion must leave prior rows available.
+fn initialize(env: &Environment, force: bool, source: u8, records: &[Trust]) -> Result<(), Error> {
+    let db = env.create_db(Some(TRUST_LMDB_NAME), DatabaseFlags::DUP_SORT)?;
     let mut tx = env.begin_rw_txn()?;
-    let mut skipped = 0;
-    for trust in &sys {
-        let v = format!("{} {} {}", 1, trust.size, trust.hash);
-        match tx.put(db, &trust.path, &v, WriteFlags::APPEND_DUP) {
-            Ok(_) => {}
-            Err(e) => {
-                skipped += 1;
-                if verbose {
-                    println!("skipped {} {:?}", trust.path, e);
-                }
+    if force {
+        tx.clear_db(db)?;
+    }
+    for record in records {
+        let value = format!("{} {} {}", source, record.size, record.hash);
+        // Package queries are not sorted. DUP_SORT keeps distinct values
+        // for the same path and coalesces exact duplicates.
+        match tx.put(db, &record.path, &value, WriteFlags::empty()) {
+            Err(lmdb::Error::BadValSize)
+                if record.path.starts_with('/') && record.path.len() > 511 =>
+            {
+                let mut key =
+                    fapolicy_util::sha::sha512_digest(record.path.as_bytes())?.into_bytes();
+                key.push(0);
+                tx.put(db, &key, &value, WriteFlags::empty())?;
             }
+            result => result?,
         }
     }
     tx.commit()?;
-
-    let duration = t.elapsed().expect("timer failure");
-
-    if verbose {
-        println!(
-            "initialized db with {} entries in {} seconds ({} skipped)",
-            sys.len() - skipped,
-            duration.as_secs(),
-            skipped
-        );
-    }
-
     Ok(())
 }
 

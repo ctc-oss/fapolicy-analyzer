@@ -177,7 +177,8 @@ const USR_SHARE_ALLOWED_EXTS: [&str; 15] = [
     "elc",
 ];
 
-/// filtering logic as implemented by fapolicyd rpm backend
+/// Legacy path heuristic retained for callers without a selected filter.
+/// Use Decider::try_check for daemon-compatible package imports.
 pub fn keep_entry(p: &str) -> bool {
     match p {
         s if s.starts_with("/usr/share") => {
