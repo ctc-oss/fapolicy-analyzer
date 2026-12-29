@@ -250,7 +250,7 @@ class MainWindow(UIConnectedWidget):
         if self.__system is None:
             return True
         try:
-            return bool(self.__system.deployment_plan())
+            return bool(self.__system.pending_resources())
         except RuntimeError:
             # Keep the draft protected and let Deploy report the planning error.
             return True

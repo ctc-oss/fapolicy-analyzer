@@ -11,6 +11,8 @@ use crate::load::read_sorted_d_files;
 use std::path::Path;
 use std::{fs, io};
 
+/// Export a rules database. Only the deployment coordinator, with a
+/// reviewed source snapshot, may remove fragments from an existing policy.
 pub fn db(db: &DB, to: &Path) -> io::Result<()> {
     if !to.is_dir() {
         if to.is_symlink() || db.source_files().len() != 1 || db.is_empty_rules() {
@@ -37,6 +39,11 @@ pub fn db(db: &DB, to: &Path) -> io::Result<()> {
             .find(|(name, _)| Some(name.as_ref()) == p.file_name())
     };
     for path in &files {
+        if retained(path).is_none() {
+            return Err(io::Error::other(
+                "Unreviewed rule fragment in export directory",
+            ));
+        }
         if path.is_symlink()
             && !retained(path).is_some_and(|(_, text)| {
                 fs::read(path).is_ok_and(|on_disk| on_disk == text.as_bytes())
@@ -49,11 +56,6 @@ pub fn db(db: &DB, to: &Path) -> io::Result<()> {
         let path = to.join(name);
         if !fs::read(&path).is_ok_and(|bytes| bytes == body.as_bytes()) {
             fs::write(&path, body)?;
-        }
-    }
-    for path in files {
-        if retained(&path).is_none() {
-            fs::remove_file(path)?;
         }
     }
     fs::write(compiled, bytes)

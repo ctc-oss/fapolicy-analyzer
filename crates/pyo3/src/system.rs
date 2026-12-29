@@ -45,6 +45,21 @@ impl From<PySystem> for State {
     }
 }
 
+impl PySystem {
+    /// Publish changed resources and resume the daemon if it was active.
+    pub fn deploy(&self) -> PyResult<()> {
+        log::debug!("deploy");
+        daemon::deploy(self, false)
+    }
+
+    /// Update the host system with this state of this System
+    pub fn deploy_only(&self) -> PyResult<()> {
+        log::debug!("deploy_only");
+        sys::deploy_app_state(&self.rs)
+            .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
+    }
+}
+
 #[pymethods]
 impl PySystem {
     /// Create a new uninitialized System
@@ -131,23 +146,38 @@ impl PySystem {
         self.rs.apply_trust_filter_changes(change.into()).into()
     }
 
+    fn pending_resources(&self) -> PyResult<Vec<&'static str>> {
+        sys::pending_resources(&self.rs)
+            .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
+    }
+
+    fn rules_publication_warning(&self) -> PyResult<Option<String>> {
+        sys::rules_publication_warning(&self.rs)
+            .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
+    }
+
     /// Validate editor changes and list only resources that would be written.
-    fn deployment_plan(&self) -> PyResult<Vec<&'static str>> {
-        sys::deployment_plan(&self.rs)
+    fn deployment_plan(slf: Py<Self>, py: Python<'_>) -> PyResult<Vec<&'static str>> {
+        // The GTK thread can merge trust checks while the worker waits.
+        // Release the PyO3 borrow before detaching. A snapshot keeps the
+        // same publication journal but has its own verification statuses.
+        let snapshot = slf.borrow(py).rs.clone();
+        py.detach(|| sys::deployment_plan(&snapshot))
             .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
     }
 
     /// Publish changed resources and resume the daemon if it was active.
-    pub fn deploy(&self) -> PyResult<()> {
-        log::debug!("deploy");
-        daemon::deploy(self, false)
+    #[pyo3(name = "deploy")]
+    fn py_deploy(slf: Py<Self>, py: Python<'_>) -> PyResult<()> {
+        let snapshot = slf.borrow(py).clone();
+        py.detach(|| snapshot.deploy())
     }
 
-    /// Update the host system with this state of this System
-    pub fn deploy_only(&self) -> PyResult<()> {
-        log::debug!("deploy_only");
-        sys::deploy_app_state(&self.rs)
-            .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))
+    /// Publish without restarting the service.
+    #[pyo3(name = "deploy_only")]
+    fn py_deploy_only(slf: Py<Self>, py: Python<'_>) -> PyResult<()> {
+        let snapshot = slf.borrow(py).clone();
+        py.detach(|| snapshot.deploy_only())
     }
 
     /// Check policy files against their last observed or published snapshots.

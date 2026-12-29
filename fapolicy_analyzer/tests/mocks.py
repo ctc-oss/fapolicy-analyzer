@@ -131,6 +131,12 @@ class mock_System:
     def system_trust(self):
         return [mock_trust()]
 
+    def rules_publication_warning(self):
+        return None
+
+    def pending_resources(self):
+        return ["trust"]
+
     def deployment_plan(self):
         return ["trust"]
 

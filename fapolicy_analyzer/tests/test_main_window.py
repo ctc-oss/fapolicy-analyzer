@@ -649,7 +649,7 @@ def test_reverted_edits_keep_history_without_prompting_on_exit(mainWindow, mocke
     dialog = mocker.patch("fapolicy_analyzer.ui.main_window.UnappliedChangesDialog")
     mocker.patch("fapolicy_analyzer.ui.main_window.Gtk.main_quit")
     draft = MagicMock()
-    draft.deployment_plan.return_value = []
+    draft.pending_resources.return_value = []
     history = [test_changeset, test_changeset]
     state = {
         "changesets": mock_changesets_state(history),
@@ -663,7 +663,7 @@ def test_reverted_edits_keep_history_without_prompting_on_exit(mainWindow, mocke
     assert not mainWindow.on_delete_event(None)
     mainWindow.get_object("quitMenu").activate()
     dialog.assert_not_called()
-    draft.deployment_plan.assert_called_once_with()
+    draft.pending_resources.assert_called_once_with()
     assert mainWindow._MainWindow__changesets is history
 
 
@@ -673,10 +673,10 @@ def test_pending_edits_survive_draft_replacement(mainWindow, mocker, plan):
     dialog.return_value.get_ref.return_value.run.return_value = Gtk.ResponseType.CANCEL
     history = mock_changesets_state([test_changeset])
     original = MagicMock()
-    original.deployment_plan.return_value = []
+    original.pending_resources.return_value = []
     mainWindow.on_next_system({"changesets": history, "system": MagicMock(system=original)})
     draft = MagicMock()
-    draft.deployment_plan.side_effect = [plan]
+    draft.pending_resources.side_effect = [plan]
     state = MagicMock(system=draft)
     mainWindow.on_next_system({"changesets": history, "system": state})
     deploy = mainWindow.get_object("appArea").get_children()[1].get_nth_item(0)
@@ -688,7 +688,7 @@ def test_pending_edits_survive_draft_replacement(mainWindow, mocker, plan):
     mainWindow.on_next_system({"changesets": mock_changesets_state([]), "system": state})
     assert not deploy.get_sensitive()
     assert not mainWindow.get_ref().get_title().startswith("*")
-    draft.deployment_plan.assert_called_once_with()
+    draft.pending_resources.assert_called_once_with()
 
 
 def test_unsaved_editor_still_prompts_when_deployment_plan_is_empty(mainWindow, mocker):

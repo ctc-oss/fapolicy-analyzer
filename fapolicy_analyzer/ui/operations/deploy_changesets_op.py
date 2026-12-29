@@ -31,6 +31,7 @@ from fapolicy_analyzer.ui.actions import (
 from fapolicy_analyzer.ui.changeset_wrapper import Changeset
 from fapolicy_analyzer.ui.confirm_deployment_dialog import ConfirmDeploymentDialog
 from fapolicy_analyzer.ui.deploy_revert_dialog import DeployRevertDialog
+from fapolicy_analyzer.ui.deployment_task import deployment_task
 from fapolicy_analyzer.ui.file_chooser_dialog import FileChooserDialog
 from fapolicy_analyzer.ui.operations.ui_operation import UIOperation
 from fapolicy_analyzer.ui.store import dispatch, get_system_feature
@@ -105,7 +106,11 @@ class DeployChangesetsOp(UIOperation):
         if revert_resp == Gtk.ResponseType.YES:
             dispatch(set_system_checkpoint())
             dispatch(clear_changesets())
-            dispatch(add_notification(DEPLOY_SYSTEM_SUCCESSFUL_MSG, NotificationType.SUCCESS))
+            warning = deployed.rules_publication_warning()
+            if isinstance(warning, str) and warning:
+                dispatch(add_notification(warning, NotificationType.WARN))
+            else:
+                dispatch(add_notification(DEPLOY_SYSTEM_SUCCESSFUL_MSG, NotificationType.SUCCESS))
         else:
             self.__reverting_from = deployed
             dispatch(restore_system_checkpoint(*pending))
@@ -160,7 +165,7 @@ class DeployChangesetsOp(UIOperation):
         """
 
         try:
-            plan = system.deployment_plan()
+            plan = deployment_task(system.deployment_plan)
         except RuntimeError as error:
             # The translated notification already identifies the failed operation.
             detail = str(error).removeprefix("Deployment failed: ")

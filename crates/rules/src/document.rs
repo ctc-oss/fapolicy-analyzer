@@ -10,7 +10,7 @@ use crate::db::DB;
 use std::io;
 use std::path::{Path, PathBuf};
 
-type Version = (u8, u8, u8);
+use crate::Target;
 
 /// Compiled line, fragment name, physical line, optional rule ordinal.
 /// All three numbers are one-based. The generated header has no source.
@@ -22,7 +22,7 @@ pub(crate) struct Document {
     pub lines: Vec<usize>,
     pub dir: PathBuf,
     pub single: Option<PathBuf>,
-    pub version: Version,
+    pub version: Target,
 }
 
 impl Default for Document {
@@ -32,7 +32,7 @@ impl Default for Document {
             lines: vec![],
             dir: "/etc/fapolicyd/rules.d".into(),
             single: None,
-            version: (2, 0, 0),
+            version: crate::DEFAULT_TARGET,
         }
     }
 }
@@ -69,7 +69,7 @@ impl DB {
             .unwrap_or_else(|| self.document.dir.with_file_name("compiled.rules"))
     }
 
-    pub fn set_compiler_version(&mut self, version: Version) {
+    pub fn set_compiler_version(&mut self, version: Target) {
         self.document.version = version;
     }
 
@@ -84,8 +84,28 @@ impl DB {
         self.compiled_for(&self.document.dir, self.document.version)
     }
 
-    pub fn compiled_for(&self, dir: &Path, version: Version) -> io::Result<Vec<u8>> {
+    pub fn compiled_for(&self, dir: &Path, version: Target) -> io::Result<Vec<u8>> {
         self.compile(dir, version).map(|(bytes, _)| bytes)
+    }
+
+    /// Validate the source model and the exact generated policy. These can
+    /// differ on releases that join fragments without a boundary newline.
+    pub fn checked_candidate(&self, target: Target) -> io::Result<Vec<u8>> {
+        let check = |db: DB| -> io::Result<()> {
+            let rules = db.validate_for(target);
+            if let Some(error) = rules.validation_error() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+            }
+            if rules.is_empty_rules() {
+                return Err(io::Error::other("No policy rules defined"));
+            }
+            Ok(())
+        };
+        check(self.clone())?;
+        let bytes = self.compiled_for(&self.document.dir, target)?;
+        let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
+        check(crate::read::deserialize_rules_db(text).map_err(io::Error::other)?)?;
+        Ok(bytes)
     }
 
     pub fn locations(&self) -> io::Result<Vec<Location>> {
@@ -93,7 +113,7 @@ impl DB {
             .map(|(_, map)| map)
     }
 
-    fn compile(&self, dir: &Path, version: Version) -> io::Result<(Vec<u8>, Vec<Location>)> {
+    fn compile(&self, dir: &Path, version: Target) -> io::Result<(Vec<u8>, Vec<Location>)> {
         let single = self.document.single.is_some();
         if self.is_empty_rules() || self.source_files().is_empty() {
             return Err(io::Error::other("No policy rules defined"));
