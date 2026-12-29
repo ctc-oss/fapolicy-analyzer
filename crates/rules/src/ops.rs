@@ -16,6 +16,7 @@ use crate::read::deserialize_rules_db;
 #[derive(Default, Clone, Debug)]
 pub struct Changeset {
     db: DB,
+    target: Option<crate::Target>,
     src: Option<String>,
 }
 
@@ -28,11 +29,19 @@ impl Changeset {
         self.src.as_ref()
     }
 
+    pub fn set_target(&mut self, target: crate::Target) {
+        self.target = Some(target);
+        self.db = std::mem::take(&mut self.db).validate_for(target);
+    }
+
     pub fn set(&mut self, text: &str) -> Result<&DB, Error> {
         match deserialize_rules_db(text) {
             Ok(r) if r.is_empty_rules() => Err(ZeroRulesDefined),
             Ok(r) => {
-                self.db = r;
+                self.db = match self.target {
+                    Some(target) => r.validate_for(target),
+                    None => r,
+                };
                 self.src = Some(text.to_string());
                 Ok(&self.db)
             }

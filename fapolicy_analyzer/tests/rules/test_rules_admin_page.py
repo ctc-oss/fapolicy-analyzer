@@ -83,6 +83,11 @@ def mock_notifications_feature(mocker):
 
 @pytest.fixture
 def widget(mock_dispatch, mock_system_feature, mock_notifications_feature):
+    import fapolicy_analyzer as fa
+
+    initial_system["system"].system.rule_capabilities.return_value = (
+        fa.fapolicyd_capabilities(offline=True, version="2.0.3")
+    )
     init_store(mock_System())
     return RulesAdminPage()
 
@@ -448,3 +453,35 @@ def test_preserve_list_row_collapse(widget):
     widget.on_validate_clicked()
     iter = model.get_iter_first()
     assert widget._list_view.treeView.row_expanded(model.get_path(iter)) is False
+
+
+def test_validation_reports_set_error_alongside_valid_rule(widget, mock_dispatch):
+    widget._text_view.rules_changed(
+        "[10-site.rules]\n%ids=0\n%ids=1\nallow perm=open all : all\n"
+    )
+    widget.on_validate_clicked()
+    errors = [
+        c.args[0].payload.text
+        for c in mock_dispatch.call_args_list
+        if c.args and c.args[0].type == ADD_NOTIFICATION
+    ]
+    assert any("10-site.rules:2:" in text and "%ids" in text for text in errors)
+
+
+def test_rule_document_uses_cached_version_and_preserves_sources():
+    import fapolicy_analyzer as fa
+
+    system = MagicMock()
+    system.rule_capabilities.return_value = fa.fapolicyd_capabilities(
+        offline=True, version="2.0.3"
+    )
+    changes = RuleChangeset(system)
+    text = (
+        "[2-site.rules]\n%ids=0,1\n%languages=text/plain\n"
+        "[10-extra.rules]\n%languages+=text/x-example\n"
+        "allow perm=open uid=%ids : ftype=%languages"
+    )
+    changes.parse(text)
+    assert changes.validation_error() is None
+    assert changes.serialize()["data"] == text
+    system.rule_capabilities.assert_called_once_with()

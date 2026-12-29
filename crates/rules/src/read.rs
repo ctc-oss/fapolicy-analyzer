@@ -67,7 +67,7 @@ fn read_rules_db(mut document: Document) -> DB {
     }
     let mut db = lint_db(DB::from_sources(lookup));
     db.attach(document);
-    db
+    db.validate_for(crate::DEFAULT_TARGET)
 }
 
 #[cfg(test)]

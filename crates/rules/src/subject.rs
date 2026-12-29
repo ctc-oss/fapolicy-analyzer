@@ -88,6 +88,7 @@ impl Subject {
 ///
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Part {
+    SetRef(crate::SetReference),
     /// This matches against any subject. When used, this must be the only subject in the rule.
     All,
     /// This is the shortened command name. When an interpreter starts a program, it usually renames the program to the script rather than the interpreter.
@@ -126,6 +127,7 @@ impl Display for Subject {
 impl Display for Part {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            Part::SetRef(reference) => reference.fmt(f),
             Part::All => f.write_str("all"),
             Part::Comm(cmd) => write!(f, "comm={}", crate::parser::value::render(cmd)),
             Part::Uid(id) => f.write_fmt(format_args!("uid={id}")),

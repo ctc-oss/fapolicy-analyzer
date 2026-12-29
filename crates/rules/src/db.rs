@@ -14,7 +14,8 @@ use Entry::*;
 
 use crate::document::Document;
 pub use crate::document::Location;
-use crate::{Rule, Set};
+use crate::validation::Registry;
+use crate::{Rule, Set, Target};
 
 #[derive(Clone, Debug)]
 pub struct RuleEntry {
@@ -111,6 +112,9 @@ type DbEntry = (Origin, Entry);
 pub struct DB {
     pub(crate) document: Document,
     model: BTreeMap<usize, DbEntry>,
+    registry: Registry,
+    // Retain parsed entries only where a target-specific diagnostic replaced one.
+    original: BTreeMap<usize, Entry>,
     rules: BTreeMap<usize, RuleEntry>,
     sets: BTreeMap<usize, SetEntry>,
     comments: BTreeMap<usize, CommentEntry>,
@@ -151,8 +155,10 @@ impl DB {
                 (
                     *id,
                     SetEntry {
-                        // todo;; extract the set name
-                        name: "_".to_string(),
+                        name: match e {
+                            ValidSet(set) | SetWithWarning(set, _) => set.name.clone(),
+                            _ => String::new(),
+                        },
                         text: e.to_string(),
                         origin: o.clone(),
                         valid: is_valid(e),
@@ -183,6 +189,8 @@ impl DB {
         Self {
             document: Document::default(),
             model,
+            registry: Registry::default(),
+            original: BTreeMap::new(),
             rules,
             sets,
             comments,
@@ -214,6 +222,57 @@ impl DB {
 
     pub fn inherit_sources(&mut self, prior: &DB) {
         self.attach(prior.document.clone());
+    }
+
+    /// Run again when the selected target changes. Keep source text, syntax
+    /// errors, locations and the results of ordinary linting intact.
+    pub fn validate_for(mut self, target: Target) -> Self {
+        let mut registry = Registry::default();
+        let mut rules = self.rules.values_mut();
+        for (&fk, (_, entry)) in &mut self.model {
+            if let Some(original) = self.original.remove(&fk) {
+                *entry = original;
+            }
+            let (text, valid, msg) = if is_rule(entry) {
+                let row = rules.next().expect("each rule has a row");
+                (&row.text, &mut row.valid, &mut row.msg)
+            } else if let Some(row) = self.sets.get_mut(&fk) {
+                (&row.text, &mut row.valid, &mut row.msg)
+            } else {
+                continue;
+            };
+            if let Some(updated) = registry.validate(entry, text, target) {
+                self.original.insert(fk, std::mem::replace(entry, updated));
+            }
+            *valid = is_valid(entry);
+            *msg = entry.diagnostic_messages();
+        }
+        self.registry = registry;
+        self
+    }
+
+    pub fn effective_set(&self, name: &str) -> Option<&Set> {
+        self.registry.sets.get(name)
+    }
+
+    /// Source name, physical line, text and message in policy order.
+    pub fn errors(&self) -> impl Iterator<Item = (&str, usize, &str, &str)> {
+        self.iter()
+            .filter_map(|(&fk, (origin, entry))| match entry {
+                Invalid { text, error } | InvalidSet { text, error } => Some((
+                    origin.as_str(),
+                    self.line(fk),
+                    text.as_str(),
+                    error.as_str(),
+                )),
+                _ => None,
+            })
+    }
+
+    pub fn validation_error(&self) -> Option<String> {
+        self.errors()
+            .next()
+            .map(|(origin, line, _, error)| format!("{origin}:{line}: {error}"))
     }
 
     /// Get the number of RuleDefs

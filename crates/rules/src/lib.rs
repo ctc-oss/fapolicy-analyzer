@@ -12,9 +12,10 @@ pub use self::object::Object;
 pub use self::object::Part as ObjPart;
 pub use self::permission::Permission;
 pub use self::rule::Rule;
-pub use self::set::Set;
+pub use self::set::{Set, SetReference};
 pub use self::subject::Part as SubjPart;
 pub use self::subject::Subject;
+pub use self::validation::{Target, DEFAULT_TARGET};
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -36,6 +37,7 @@ mod permission;
 mod rule;
 mod set;
 mod subject;
+mod validation;
 
 pub mod read;
 pub mod write;

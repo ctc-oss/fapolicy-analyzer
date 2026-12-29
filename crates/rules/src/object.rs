@@ -55,6 +55,7 @@ impl Object {
 ///
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Part {
+    SetRef(crate::SetReference),
     /// This matches against any subject. When used, this must be the only subject in the rule.
     All,
     /// This option will match against the device that the file being accessed resides on. To use it, start with `/dev/` and add the target device name.
@@ -97,6 +98,7 @@ impl Display for Object {
 impl Display for Part {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            Part::SetRef(reference) => reference.fmt(f),
             Part::All => f.write_str("all"),
             Part::Device(p) => write!(f, "device={}", crate::parser::value::render(p)),
             Part::Dir(p) => f.write_fmt(format_args!("dir={p}")),
