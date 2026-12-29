@@ -200,11 +200,11 @@ def test_adds_object_tabs(widget):
 def test_switches_acl_subject_columns(widget, activeSwitcherButton):
     aclColumn = widget.get_object("userPanel")
     subjectColumn = widget.get_object("subjectPanel")
-    children = widget.get_ref().get_children()[1].get_children()[0].get_children()
+    children = widget.get_object("leftPane").get_children()
     assert children[0].get_children()[0] == aclColumn
     assert children[1].get_children()[0] == subjectColumn
     activeSwitcherButton.clicked()
-    children = widget.get_ref().get_children()[1].get_children()[0].get_children()
+    children = widget.get_object("leftPane").get_children()
     assert children[0].get_children()[0] == subjectColumn
     assert children[1].get_children()[0] == aclColumn
 
@@ -421,6 +421,12 @@ def test_handles_data_changed_after_refresh(
         MagicMock(
             uid=0,
             gid=0,
+            uids=[0],
+            gids=[0],
+            fields={"uid": "0", "gid": "0"},
+            object_fields={},
+            linked_rule_id=None,
+            policy_identity=None,
             subject=MagicMock(file="newFooSubject", trust="ST", access="A"),
             object=MagicMock(file="fooObject", trust="ST", access="A", mode="R"),
         )
@@ -429,6 +435,12 @@ def test_handles_data_changed_after_refresh(
         _build_state(
             events={
                 "log": MagicMock(
+                    all_events=lambda: new_events,
+                    imported=1,
+                    rejected=0,
+                    partial=0,
+                    ignored=0,
+                    diagnostics=[],
                     subjects=lambda: [e.subject.file for e in new_events],
                     by_subject=lambda f: [e for e in new_events if e.subject.file == f],
                     by_user=lambda id: [e for e in new_events if e.uid == id],
@@ -708,6 +720,17 @@ def test_time_select_button_clicked(mocker):
     time_click()
     mockDialog.run.assert_called()
     assert page._time_delay == 3600
+    assert page.limit_time.get_active()
+
+
+def test_syslog_includes_undated_events_by_default(mock_dispatch):
+    page = PolicyRulesAdminPage(which_log=LogType.syslog)
+    assert not page.limit_time.get_active()
+    mock_dispatch.reset_mock()
+    page.limit_time.set_active(True)
+    assert mock_dispatch.called
+    page.limit_time.set_active(False)
+    assert not page.limit_time.get_active()
 
 
 def test_open_file_button_clicked(widget, mock_dispatch, mocker):
@@ -731,3 +754,114 @@ def test_open_file_button_clicked(widget, mock_dispatch, mocker):
     mock_dispatch.assert_any_call(
         InstanceOf(Action) & Attrs(type=REQUEST_EVENTS, payload=(LogType.debug, "foo"))
     )
+
+
+def _record(**changes):
+    from types import SimpleNamespace
+
+    side = SimpleNamespace(logged_trust=None, trust="?", trust_status="?", file="", access="?", perm="?")
+    fields = dict(
+        fields={"dec": "deny", "reason": "event-build"},
+        object_fields={},
+        subject=side,
+        object=side,
+        uids=[],
+        gids=[],
+        raw="dec=deny reason=event-build",
+        decision="deny",
+        timestamp=None,
+        when=lambda: None,
+        partial=True,
+        permissive=None,
+        rule_id=None,
+        linked_rule_id=None,
+        policy_identity=None,
+    )
+    return SimpleNamespace(**{**fields, **changes})
+
+
+def _details(widget):
+    buffer = widget.events.details.get_buffer()
+    return buffer.get_text(*buffer.get_bounds(), True)
+
+
+def test_all_events_includes_missing_credentials_and_rejections(widget):
+    log = MagicMock(imported=2, rejected=1, partial=2, ignored=3, diagnostics=[(4, "Bad record")])
+    fallback = _record(
+        fields={"auid": "4294967295", "rule": "0", "trust": "9"},
+        decision="no-opinion",
+        rule_id=0,
+        raw="rule=0 dec=no-opinion",
+    )
+    widget.events.load(log, [_record(), fallback])
+    assert widget.tabs.get_current_page() == 0
+    assert "Showing 2 of 2" in widget.events.summary.get_text()
+    assert "1 rejected" in widget.events.summary.get_text()
+    assert "3 ignored" in widget.events.summary.get_text()
+    assert widget.events.diagnostics.get_text() == "Line 4 · Bad record"
+    assert "reason=event-build" in _details(widget)
+    assert not widget.events.go_to_rule.get_sensitive()
+    widget.events.login.set_active_id("4294967295")
+    assert len(widget.events.model) == 1
+    assert "Unset" in widget.events.model[0][4]
+    assert "fallback" in _details(widget)
+    assert "trust=9" in _details(widget)
+    assert not widget.events.go_to_rule.get_sensitive()
+
+
+def test_verified_rule_link_and_repeated_paths(widget):
+    obj = MagicMock(logged_trust=True, trust="U", trust_status="U", file="/tmp/a")
+    event = _record(
+        fields={"auid": "9999", "uid": "1,2", "gid": "1,2", "rule": "3"},
+        object_fields={"path": "/tmp/a"},
+        object=obj,
+        rule_id=3,
+        linked_rule_id=8,
+        policy_identity="verified",
+        permissive=True,
+    )
+    other = _record(rule_id=3, object=obj, object_fields={"path": "/tmp/a"}, decision="allow")
+    widget.events.load(mock_log(), [event, other])
+    assert len(widget.events.model) == 2
+    assert "logged trusted" in _details(widget)
+    assert "no match" in _details(widget)
+    assert "Permissive mode" in _details(widget)
+    go = MagicMock()
+    widget.object_list.rule_view_activate += go
+    widget.events.go_to_rule.clicked()
+    go.assert_called_once_with(rule_id=8, policy_identity="verified")
+    widget.events.tree.get_selection().select_path(1)
+    assert "could not be verified" in _details(widget)
+    assert not widget.events.go_to_rule.get_sensitive()
+    widget.events.search.set_text("absent")
+    widget.events.search.emit("search-changed")
+    assert len(widget.events.model) == 0
+    assert not _details(widget)
+
+
+def test_unknown_identities_and_missing_paths(widget, mock_system_features):
+    event = _record(
+        fields={"uid": "1,4000000000", "gid": "1,2"},
+        uids=[1, 4000000000],
+        gids=[1, 2],
+    )
+    log = mock_log()
+    log.all_events = lambda: [event]
+    log.by_user = lambda uid: [event]
+    widget.on_refresh_clicked()
+    mock_system_features.on_next(_build_state(events={"log": log}))
+    users = widget.user_list.get_object("treeView")
+    assert sorted(row[1] for row in users.get_model()) == [1, 4000000000]
+    users.get_selection().select_path(0)
+    assert len(widget.subject_list.get_object("treeView").get_model()) == 0
+    assert len(widget.events.model) == 1
+
+
+def test_log_paths_are_literal_arguments(mocker):
+    from fapolicy_analyzer.util import fs
+
+    execute = mocker.patch("fapolicy_analyzer.util.fs.subprocess.run")
+    filename = "/tmp/user's file"
+    fs.stat(filename)
+    assert execute.call_args.args == (["stat", "--", filename],)
+    assert not execute.call_args.kwargs.get("shell")

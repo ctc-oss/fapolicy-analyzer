@@ -18,7 +18,7 @@ import gi
 from fapolicy_analyzer.ui.searchable_list import SearchableList
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk  # isort: skip
+from gi.repository import Gtk, GObject  # isort: skip
 
 
 class ACLList(SearchableList):
@@ -38,7 +38,7 @@ class ACLList(SearchableList):
         self.treeCount.set_text(" ".join([str(count), lbl or ""]).strip())
 
     def load_store(self, acls, **kwargs):
-        store = Gtk.ListStore(str, int)
+        store = Gtk.ListStore(str, GObject.TYPE_UINT64)
 
         for acl in acls:
             store.append([acl.get("name"), acl.get("id")])

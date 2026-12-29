@@ -13,6 +13,8 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+from locale import gettext as _
+
 import gi
 from fapolicy_analyzer.events import Events
 
@@ -39,6 +41,7 @@ class ObjectList(SubjectList, Events):
         Events.__init__(self)
         self.reconcileContextMenu = self._build_reconcile_context_menu()
         self.get_object("treeView").set_tooltip_column(8)
+        self.selection_changed += self._rule_selection_changed
 
     def _columns(self):
         columns = super()._columns()
@@ -66,6 +69,8 @@ class ObjectList(SubjectList, Events):
         green = (Colors.LIGHT_GREEN, Colors.BLACK, ACCESS_ALLOWED_TOOLTIP)
         orange = (Colors.ORANGE, Colors.BLACK, ACCESS_ALLOWED_TOOLTIP)
         red = (Colors.LIGHT_RED, Colors.WHITE, ACCESS_DENIED_TOOLTIP)
+        if access in ("?", "F"):
+            return Colors.LIGHT_GRAY, Colors.BLACK, _("No allow or deny decision recorded")
         if access.upper() != "A":
             return red
         elif trust.lower() in ["at", "st"] and status.lower() == "t":
@@ -77,37 +82,50 @@ class ObjectList(SubjectList, Events):
         menu = super()._build_reconcile_context_menu()
         rulesItem = Gtk.MenuItem.new_with_label("Go To Rule")
         rulesItem.connect("activate", self.on_rule_menu_activate)
+        rulesItem.set_sensitive(False)
+        self.rule_item = rulesItem
         menu.append(rulesItem)
         menu.show_all()
         return menu
 
+    def _rule_selection_changed(self, rows):
+        self.rule_item.set_sensitive(bool(rows and len(rows) == 1 and rows[0][9] is not None))
+
     def on_rule_menu_activate(self, *args):
-        model, path = self.get_object("treeView").get_selection().get_selected_rows()
-        if self._verified and len(path) == 1:
-            rule = model[path[0]][7]
-            if rule and int(rule) > 0:
-                self.rule_view_activate(rule_id=int(rule))
+        model, paths = self.get_object("treeView").get_selection().get_selected_rows()
+        if len(paths) == 1:
+            row = model[paths[0]]
+            if row[9] is not None:
+                self.rule_view_activate(rule_id=row[9], policy_identity=row[10])
 
     def load_store(self, objects, **kwargs):
         self._systemTrust = kwargs.get("systemTrust", [])
         self._ancillaryTrust = kwargs.get("ancillaryTrust", [])
-        self._verified = kwargs.get("verified", True)
-        self.reconcileContextMenu.get_children()[-1].set_sensitive(self._verified)
-        store = Gtk.ListStore(str, str, str, object, str, str, str, str, str)
-        for ob in objects:
-            i, o = next(iter(ob.items()))
+        store = Gtk.ListStore(str, str, str, object, str, str, str, str, str, object, str)
+        for event in objects:
+            o = event.object
+            rule = str(event.rule_id) if event.rule_id is not None else "—"
             status, status_tooltip = self._trust_markup(o)
-            perm = self.__markup(
-                "",
-                [o.perm],
-            )
-            access = self.__markup(o.access.upper(), ["A", "D"])
-            bg_color, txt_color, access_tooltip = self.__colors(
-                o.access, o.trust_status, o.trust
-            )
+            if o.access in ("?", "F"):
+                access = _("Fallback") if o.access == "F" else "?"
+            else:
+                access = self.__markup(o.access.upper(), ["A", "D"])
+            bg_color, txt_color, access_tooltip = self.__colors(o.access, o.trust_status, o.trust)
             tooltip = status_tooltip + "\n" + access_tooltip
             store.append(
-                [status, access, o.file, o, bg_color, txt_color, perm, str(i) if i is not None else None, tooltip]
+                [
+                    status,
+                    access,
+                    o.file,
+                    o,
+                    bg_color,
+                    txt_color,
+                    o.perm,
+                    rule,
+                    tooltip,
+                    event.linked_rule_id,
+                    event.policy_identity,
+                ]
             )
 
         # call grandfather SearchableList's load_store method

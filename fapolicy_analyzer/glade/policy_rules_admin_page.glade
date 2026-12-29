@@ -29,11 +29,12 @@
           <placeholder/>
         </child>
         <child>
-          <object class="GtkLabel">
+          <object class="GtkCheckButton" id="limitTime">
             <property name="visible">True</property>
-            <property name="can_focus">False</property>
+            <property name="can_focus">True</property>
             <property name="margin_right">5</property>
-            <property name="label" translatable="yes">Showing events since </property>
+            <property name="label" translatable="yes">Limit to the last</property>
+            <property name="tooltip_text" translatable="yes">Clear this filter to include older events and records without an absolute timestamp.</property>
           </object>
           <packing>
             <property name="expand">False</property>

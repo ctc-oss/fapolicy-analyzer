@@ -13,6 +13,8 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+from locale import gettext as _
+
 import gi
 
 import fapolicy_analyzer.ui.strings as strings
@@ -99,7 +101,7 @@ class SubjectList(SearchableList):
 
         trustCell = Gtk.CellRendererText(background=Colors.LIGHT_GRAY, xalign=0.5)
         trustColumn = Gtk.TreeViewColumn(
-            strings.FILE_LIST_TRUST_HEADER, trustCell, markup=0
+            _("Current trust"), trustCell, markup=0
         )
         trustColumn.set_sort_column_id(0)
         accessCell = Gtk.CellRendererText(background=Colors.LIGHT_GRAY, xalign=0.5)
@@ -121,6 +123,8 @@ class SubjectList(SearchableList):
     def _trust_markup(self, subject):
         status = subject.trust_status.lower()
         trust = subject.trust.lower()
+        if status == "?":
+            return "?", UNKNOWN_TOOLTIP
         if not status == "t":
             at_str, at_tooltip = (
                 (
@@ -177,6 +181,8 @@ class SubjectList(SearchableList):
         )
 
     def __colors(self, access):
+        if access in ("?", "F"):
+            return Colors.LIGHT_GRAY, Colors.BLACK, _("No allow or deny decision recorded")
         a = access.upper()
         return (
             (Colors.LIGHT_GREEN, Colors.BLACK, ACCESS_ALLOWED_TOOLTIP)
@@ -253,6 +259,8 @@ class SubjectList(SearchableList):
         for s in subjects:
             status, status_tooltip = self._trust_markup(s)
             access = self.__markup(s.access.upper(), ["A", "P", "D"])
+            if s.access in ("F", "?"):
+                access = _("Fallback") if s.access == "F" else "?"
             bg_color, txt_color, access_tooltip = self.__colors(s.access)
             tooltip = status_tooltip + "\n" + access_tooltip
             store.append([status, access, s.file, s, bg_color, txt_color, tooltip])

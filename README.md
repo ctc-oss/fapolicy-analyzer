@@ -139,13 +139,23 @@ Compatible with v1.0+
 The [![fapolicyd-badge](https://img.shields.io/github/labels/ctc-oss/fapolicy-analyzer/fapolicyd-feature?style=flat)][2]
 label tracks support for specific [capability][3].
 
-### fapolicyd.conf
+### Analyzing events
 
-Analyzing from syslog requires the following `syslog_format` entry:
+The default fapolicyd syslog format works without changing `fapolicyd.conf`.
+Custom layouts can include `auid`, multiple `uid` and `gid` values, and separate
+subject and object trust fields. The **All Events** view counts each record
+once and includes decisions with missing identity or path fields. A partial
+record is included in the imported total. Diagnostics give a sample of
+reasons for rejected records. Audit counts cover events returned by libauparse.
 
-```
-syslog_format = rule,dec,perm,uid,gid,pid,exe,:,path,ftype,trust
-```
+RFC 3339 timestamps include an offset and support absolute time filters.
+Traditional syslog dates lack a year and time zone. Their original text is
+shown when browsing the entire log. Clear **Limit to the last** to include
+records whose absolute time is unknown.
+
+A recorded rule number is only a position within one policy. **Go To Rule**
+requires a matching ruleset identity and a mapped rule. A request to reload
+a policy alone cannot establish that the daemon used it.
 
 ## Getting Help
 
