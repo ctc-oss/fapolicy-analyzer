@@ -86,9 +86,79 @@ fn rules(runner: &impl Runner, bytes: &[u8]) -> io::Result<Option<String>> {
     Ok(None)
 }
 
+/// fapolicyd-cli --check-config accepts no path. Expose only the proposed
+/// bytes at its fixed path in the checker child. The parent and service keep
+/// their original mounts. A failed setup must never check the installed file.
+pub fn check_config_candidate(bytes: &[u8]) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::process::CommandExt;
+
+    if bytes.is_empty() || bytes.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Empty configuration or embedded NUL",
+        ));
+    }
+    let runner = SystemRunner::default();
+    if let Some(reason) = unavailable(&runner, "--check-config")? {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, reason));
+    }
+    let mut file = tempfile::NamedTempFile::new_in("/tmp")?;
+    file.write_all(bytes)?;
+    let from = CString::new(file.path().as_os_str().as_encoded_bytes())?;
+    let to = CString::new(crate::fapolicyd::CONFIG_FILE_PATH)?;
+    let op = Operation::CheckConfig;
+    let mut command = op.command()?;
+    // SAFETY: all strings and storage are prepared before fork. Only Linux
+    // syscalls and raw OS error capture are used between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            let null = std::ptr::null();
+            if libc::unshare(libc::CLONE_NEWNS) != 0
+                || libc::mount(
+                    null,
+                    c"/".as_ptr(),
+                    null,
+                    libc::MS_REC | libc::MS_PRIVATE,
+                    null.cast(),
+                ) != 0
+                || libc::mount(from.as_ptr(), to.as_ptr(), null, libc::MS_BIND, null.cast()) != 0
+                || libc::mount(
+                    null,
+                    to.as_ptr(),
+                    null,
+                    libc::MS_REMOUNT | libc::MS_BIND | libc::MS_RDONLY,
+                    null.cast(),
+                ) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let result = runner.execute(command, op).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("Cannot check the proposed configuration in a private mount namespace: {e}"),
+        )
+    })?;
+    verify(result, "--check-config")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_config_never_reaches_the_host_checker() {
+        for bytes in [b"".as_slice(), b"permissive = 0\0ignored"] {
+            assert_eq!(
+                check_config_candidate(bytes).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
     use std::cell::RefCell;
     use std::os::unix::{fs::PermissionsExt, process::ExitStatusExt};
 

@@ -46,7 +46,7 @@ pub struct State {
 
 // Match the path checks used during deployment, including redundant
 // separators and "." components. Other files may describe another host.
-fn is_local_config(path: &str) -> bool {
+pub(crate) fn is_local_config(path: &str) -> bool {
     std::path::absolute(path)
         .is_ok_and(|p| p == Path::new(fapolicy_daemon::fapolicyd::CONFIG_FILE_PATH))
 }
