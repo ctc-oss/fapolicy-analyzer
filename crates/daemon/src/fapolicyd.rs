@@ -10,13 +10,13 @@
 
 use crate::error::Error;
 use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::io;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
-use std::{io, thread};
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub const TRUST_LMDB_PATH: &str = "/var/lib/fapolicyd";
 pub const TRUST_LMDB_NAME: &str = "trust.db";
@@ -36,134 +36,92 @@ pub enum Version {
     Release { major: u8, minor: u8, patch: u8 },
 }
 
-/// A fapolicyd runner
-pub struct Daemon {
-    pub name: String,
-    alive: Arc<AtomicBool>,
-    term: Arc<AtomicBool>,
-}
+/// The profiling session owns this foreground child until it has been reaped.
+#[derive(Default)]
+pub(crate) struct Daemon(Option<Child>);
 
 impl Daemon {
-    pub fn new(name: &str) -> Self {
-        Self {
-            name: name.to_string(),
-            alive: Default::default(),
-            term: Default::default(),
+    pub fn active(&mut self) -> io::Result<bool> {
+        match &mut self.0 {
+            Some(child) => Ok(child.try_wait()?.is_none()),
+            None => Ok(false),
         }
     }
 
-    pub fn active(&self) -> bool {
-        self.alive.load(Ordering::Relaxed)
-    }
-
-    pub fn stop(&self) {
-        self.term.store(true, Ordering::Relaxed)
-    }
-
-    pub fn start(&self, events_log: Option<&PathBuf>) -> io::Result<()> {
-        let (mut cmd, _) = build(
-            "/usr/sbin/fapolicyd --debug --permissive --no-details",
-            events_log,
+    pub fn start(
+        &mut self,
+        program: &Path,
+        events: File,
+        cancelled: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<(), Error> {
+        self.0 = Some(
+            Command::new(program)
+                .args(["--debug", "--permissive", "--no-details"])
+                .stderr(events.try_clone()?)
+                .spawn()
+                .map_err(|e| {
+                    io::Error::new(e.kind(), format!("starting {}: {e}", program.display()))
+                })?,
         );
-        let alive: Arc<AtomicBool> = self.alive.clone();
-        let term: Arc<AtomicBool> = self.term.clone();
 
-        thread::spawn(move || {
-            let mut execd = Execd::new(cmd.spawn().unwrap());
-
-            // the process is now alive
-            alive.store(true, Ordering::Relaxed);
-
-            while let Ok(true) = execd.running() {
-                thread::sleep(Duration::from_secs(1));
-                if term.load(Ordering::Relaxed) {
-                    execd.kill().expect("kill daemon");
-                    break;
-                }
+        // Read at an explicit offset. The cloned descriptor shares its seek
+        // position with the daemon, and a line may straddle several writes.
+        let deadline = Instant::now() + timeout;
+        let mut offset = 0;
+        let mut tail = Vec::new();
+        let mut buf = [0; 4096];
+        let ready = START_POLLING_EVENTS_MESSAGE.as_bytes();
+        while Instant::now() < deadline {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(
+                    io::Error::new(io::ErrorKind::Interrupted, "profiling cancelled").into(),
+                );
             }
-
-            // we need to wait on the process to die, instead of just blocking
-            // this loop provides the ability to add a harder stop impl, abort
-            term.store(false, Ordering::Relaxed);
-            while let Ok(true) = execd.running() {
-                if term.load(Ordering::Relaxed) {
-                    execd.kill().expect("abort daemon");
-                    break;
-                }
-                thread::sleep(Duration::from_secs(1));
+            let n = events.read_at(&mut buf, offset)?;
+            offset += n as u64;
+            tail.extend_from_slice(&buf[..n]);
+            if !self.active()? {
+                self.0 = None;
+                return Err(Error::ServiceCheckFailure(format!(
+                    "Profiling daemon exited before readiness: {}",
+                    String::from_utf8_lossy(&tail).trim()
+                )));
             }
-
-            // no longer alive
-            alive.store(false, Ordering::Relaxed);
-        });
-
-        Ok(())
-    }
-}
-
-type CmdArgs = (Command, String);
-fn build(args: &str, out: Option<&PathBuf>) -> CmdArgs {
-    let opts: Vec<&str> = args.split(' ').collect();
-    let (target, opts) = opts.split_first().expect("invalid cmd string");
-
-    let mut cmd = Command::new(target);
-
-    if let Some(path) = out {
-        let f = File::create(path).unwrap();
-        cmd.stderr(Stdio::from(f));
-    }
-
-    cmd.args(opts);
-    (cmd, args.to_string())
-}
-
-/// Internal struct used to inspect a running process
-struct Execd {
-    proc: Option<Child>,
-}
-
-impl Execd {
-    fn new(proc: Child) -> Execd {
-        Execd { proc: Some(proc) }
-    }
-
-    /// Is process is still running?, never blocks
-    fn running(&mut self) -> io::Result<bool> {
-        match self.proc.as_mut().unwrap().try_wait() {
-            Ok(Some(_)) => Ok(false),
-            Ok(None) => Ok(true),
-            Err(e) => Err(e),
+            if tail.windows(ready.len()).any(|w| w == ready) {
+                return Ok(());
+            }
+            if tail.len() > 1024 {
+                tail.drain(..tail.len() - 1024);
+            }
+            if n == 0 {
+                thread::sleep(Duration::from_millis(50));
+            }
         }
+        Err(Error::NotReady)
     }
 
-    /// Cancel the process, without blocking
-    fn kill(&mut self) -> io::Result<()> {
-        self.proc.as_mut().unwrap().kill()
-    }
-}
-
-/// watch a fapolicyd log at the specified path for the
-/// message it prints when ready to start polling events
-pub fn wait_until_ready(path: &Path) -> Result<(), Error> {
-    let mut f = File::open(path)?;
-    for _ in 0..10 {
-        thread::sleep(Duration::from_secs(1));
-        let mut s = String::new();
-        f.read_to_string(&mut s)?;
-        if s.contains(START_POLLING_EVENTS_MESSAGE) {
+    pub fn stop(&mut self) -> Result<(), Error> {
+        let Some(mut child) = self.0.take() else {
             return Ok(());
+        };
+        if let Some(status) = child.try_wait()? {
+            return Err(Error::ServiceCheckFailure(format!(
+                "Profiling daemon exited unexpectedly ({status})"
+            )));
         }
-    }
-    Err(Error::NotReady)
-}
-
-/// wait for the daemon process to shutdown
-pub fn wait_until_shutdown(daemon: &Daemon) -> Result<(), Error> {
-    for _ in 0..10 {
-        thread::sleep(Duration::from_secs(1));
-        if !daemon.alive.load(Ordering::Relaxed) {
-            return Ok(());
+        // SAFETY: this is our unreaped child. Give it time to drain pending
+        // events and remove its PID file and sockets before restoring systemd.
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(50));
         }
+        child.kill()?;
+        child.wait()?;
+        Err(Error::NotStopped)
     }
-    Err(Error::NotStopped)
 }

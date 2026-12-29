@@ -15,14 +15,16 @@
 
 use clap::Parser;
 use fapolicy_daemon::fapolicyd::START_POLLING_EVENTS_MESSAGE;
-use fapolicy_daemon::profiler::Profiler;
+use fapolicy_daemon::profiler::{run_target, Profiler};
 use fapolicy_rules::read::load_rules_db;
 use std::error::Error;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::prelude::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use strip_ansi_escapes::strip_str;
 
 #[derive(Parser)]
@@ -58,7 +60,23 @@ struct Opts {
     target: Vec<String>,
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+static CANCELLED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn cancel(_: libc::c_int) {
+    CANCELLED.store(true, Ordering::Relaxed);
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Profiling failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
     fapolicy_tools::setup_human_panic();
     env_logger::init();
 
@@ -67,19 +85,29 @@ fn main() -> Result<(), Box<dyn Error>> {
     let target = opts.target.first().expect("target not specified");
     let args: Vec<&String> = opts.target.iter().skip(1).collect();
     let mut profiler = Profiler::new();
-    let db = opts
-        .rules
-        .map(|p| load_rules_db(&p).expect("failed to load rules"));
-    if let Some(path) = opts.dlog.as_ref().map(PathBuf::from) {
-        if path.exists() {
-            log::warn!("deleting existing log file from {}", path.display());
-            std::fs::remove_file(&path)?;
-        }
-        profiler.events_log = Some(path);
-    }
+    let db = opts.rules.as_deref().map(load_rules_db).transpose()?;
+    profiler.events_log = opts.dlog.as_ref().map(PathBuf::from);
 
-    let outfile = profiler.activate_with_rules(db.as_ref())?;
+    // The signal handler only sets a flag. Reap the children and restore
+    // the policy and systemd state on the normal worker path.
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        if unsafe { libc::signal(signal, cancel as *const () as libc::sighandler_t) }
+            == libc::SIG_ERR
+        {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
     let mut cmd = Command::new(target);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null());
+    if let Some(path) = opts.clog {
+        cmd.stdout(
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)?,
+        );
+    }
     if let Some(uid) = opts.uid {
         cmd.uid(uid);
     }
@@ -87,25 +115,27 @@ fn main() -> Result<(), Box<dyn Error>> {
         cmd.gid(gid);
     }
 
-    let out = cmd.args(args).output()?;
-    profiler.deactivate()?;
-
-    // write command output to file if specified
-    if let Some(path) = opts.clog.map(PathBuf::from) {
-        let mut f = File::create(&path)?;
-        f.write_all(&out.stdout)?;
-        log::info!("wrote cmd output to {}", path.display());
+    let outfile = profiler.activate_cancellable(db.as_ref(), &CANCELLED)?;
+    if !opts.quiet {
+        eprintln!("Profiling in permissive mode. Active policy is unconfirmed.");
+    }
+    let result = run_target(&mut cmd, &CANCELLED, || profiler.is_active(), |_, _| {});
+    profiler.finish(result)?;
+    if CANCELLED.load(Ordering::Relaxed) {
+        return Err("profiling cancelled".into());
     }
 
     // if the events file was not specified we will dump to the screen
     if !opts.quiet {
         let f = File::open(outfile)?;
         let bufrdr = BufReader::new(&f);
-        let lines = bufrdr.lines().map(|x| x.unwrap());
-        for line in lines
-            .skip_while(|l| !l.contains(START_POLLING_EVENTS_MESSAGE))
-            .skip(1)
-        {
+        let mut ready = false;
+        for line in bufrdr.lines() {
+            let line = line?;
+            if !ready {
+                ready = line.contains(START_POLLING_EVENTS_MESSAGE);
+                continue;
+            }
             if strip_str(&line).contains("[ INFO ]") {
                 if let Some((_, rhs)) = line.split_once("]: ") {
                     println!("{rhs}");

@@ -474,7 +474,18 @@ pub fn is_stale(state: &State) -> bool {
     })
 }
 
+fn policy_lock() -> io::Result<std::fs::File> {
+    let path = Path::new(fapolicy_daemon::fapolicyd::COMPILED_RULES_PATH);
+    fapolicy_daemon::profiler::lock_policy(path.parent().unwrap())
+}
+
 pub fn deploy_app_state(state: &State) -> Result<(), Error> {
+    // Direct publication can touch the live policy without restarting it.
+    // Offline paths must remain usable without a local installation.
+    let cfg = &state.config.system;
+    let live = crate::app::is_local_config(&cfg.config_file_path)
+        || std::path::absolute(&cfg.rules_file_path).is_ok_and(|p| p == Path::new(RULES_FILE_PATH));
+    let _lock = live.then(policy_lock).transpose()?;
     deploy(
         state,
         false,
@@ -486,6 +497,9 @@ pub fn deploy_app_state(state: &State) -> Result<(), Error> {
 }
 
 pub fn deploy_with_service(state: &State, rollback: bool) -> Result<(), Error> {
+    // A service restart can recompile the policy even for a trust-only edit.
+    // Keep this nonblocking guard through validation and any recovery.
+    let _lock = policy_lock()?;
     let handle = Handle::default();
     deploy(
         state,

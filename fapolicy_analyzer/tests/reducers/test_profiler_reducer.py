@@ -67,3 +67,11 @@ def test_handle_start_profiling_request():
         empty_profiler_state(), MagicMock(payload=args)
     )
     assert res == profiler_state(ProfilerState, uid="root", pwd="/")
+
+
+def test_start_clears_previous_output_before_readiness():
+    state = profiler_state(ProfilerState, events_log="/old", pid=1, error="failed")
+    new = handle_start_profiling_request(state, MagicMock(payload={"cmd": "next"}))
+    assert new.events_log is None
+    assert new.pid is None
+    assert new.error is None

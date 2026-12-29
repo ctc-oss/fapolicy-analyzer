@@ -7,27 +7,26 @@
  */
 
 use crate::system::PySystem;
-use chrono::Utc;
 use fapolicy_analyzer::users::read_users;
-use fapolicy_app::sys::Error::WriteRulesFail;
-use fapolicy_daemon::fapolicyd::wait_until_ready;
-use fapolicy_daemon::pipe;
-use fapolicy_daemon::profiler::Profiler;
+use fapolicy_daemon::error::Error;
+use fapolicy_daemon::profiler::{run_target, Profiler};
 use fapolicy_rules::read::load_rules_db;
 use fapolicy_util::tokenize;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::{exceptions, PyResult, Python};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Write;
 use std::os::unix::prelude::CommandExt;
-use std::path::PathBuf;
-use std::process::{Child, Command, Output, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
-use std::{io, thread};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use tempfile::Builder;
+
+// Keep module-level reload_profiler_rules compatible, without allowing it to
+// modify files independently of the session that must ultimately restore them.
+static ACTIVE: Mutex<Weak<Mutex<Profiler>>> = Mutex::new(Weak::new());
 
 type EnvVars = HashMap<String, String>;
 type CmdArgs = (Command, String);
@@ -44,6 +43,7 @@ pub struct PyProfiler {
     callback_exec: Option<Py<PyAny>>,
     callback_tick: Option<Py<PyAny>>,
     callback_done: Option<Py<PyAny>>,
+    callback_error: Option<Py<PyAny>>,
 }
 
 #[pymethods]
@@ -129,185 +129,152 @@ impl PyProfiler {
         self.callback_done = Some(f);
     }
 
+    #[setter]
+    fn set_error_callback(&mut self, f: Py<PyAny>) {
+        self.callback_error = Some(f);
+    }
+
     fn profile(&self, target: &str) -> PyResult<ProcHandle> {
         self.profile_all(vec![target.to_owned()])
     }
 
     // accept callback for exec control (eg kill), and done notification
     fn profile_all(&self, targets: Vec<String>) -> PyResult<ProcHandle> {
-        log::debug!("profile_all {}", targets.join(";"));
-        // the working dir must exist prior to execution
-        if let Some(pwd) = self.pwd.as_ref() {
-            // todo;; stable in 1.63
-            // pwd.try_exists()?;
-            if !pwd.exists() {
+        if let Some(pwd) = &self.pwd {
+            if !pwd.is_dir() {
                 return Err(PyRuntimeError::new_err(format!(
-                    "pwd does not exist {}",
+                    "Invalid working directory {}",
                     pwd.display()
                 )));
             }
         }
-
+        if targets.is_empty() {
+            return Err(PyRuntimeError::new_err("No profiling target"));
+        }
         let db = self
             .rules
-            .as_ref()
-            .map(|p| load_rules_db(p).expect("failed to load rules"));
-
-        let mut rs = Profiler::new();
-
-        // generate the daemon and target logs
-        let (events_log, mut stdout_log, mut stderr_log) = create_log_files(self.log_dir.as_ref())
-            .map_err(|e| PyRuntimeError::new_err(format!("{e:?}")))?;
-
-        // set the daemon stdout log, aka the events log
-        if let Some((_, path)) = events_log.as_ref() {
-            rs.events_log = Some(path.clone());
+            .as_deref()
+            .map(load_rules_db)
+            .transpose()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let targets = targets
+            .iter()
+            .map(|t| self.build(t))
+            .collect::<PyResult<Vec<_>>>()?;
+        let mut profiler = Profiler::new();
+        let (mut stdout, mut stderr) = (None, None);
+        if let Some(dir) = self.log_dir.as_deref() {
+            let (file, out) = log_file(dir, ".stdout")?;
+            stdout = Some((file, out));
+            stderr = Some(log_file(dir, ".stderr")?);
+            // Only the daemon creates this file, exclusively and mode 0600.
+            profiler.events_log = stdout
+                .as_ref()
+                .map(|(_, path)| path.with_extension("events"));
         }
 
-        // build the target commands
-        let targets: Vec<_> = targets.iter().map(|t| self.build(t)).collect();
-
-        // cloned handles to move into the exec thread
         let cb_exec = self.callback_exec.clone();
         let cb_tick = self.callback_tick.clone();
         let cb_done = self.callback_done.clone();
-
-        // python accessible kill flag from proc handle
+        let cb_error = self.callback_error.clone();
         let proc_handle = ProcHandle::default();
         let term = proc_handle.kill_flag.clone();
         let alive = proc_handle.alive_flag.clone();
+        let error = proc_handle.error.clone();
+        alive.store(true, Ordering::Release);
 
-        // outer thread is responsible for daemon control
-        thread::spawn(move || {
-            // start the daemon and wait until it is ready
-            let start_profiling_daemon = rs
-                .activate_with_rules(db.as_ref())
-                .and_then(|_| wait_until_ready(&events_log.as_ref().unwrap().1))
-                .map_err(|e| e.to_string());
-
-            // if profiling daemon is not ready do not spawn target threads
-            let profiling_res = if start_profiling_daemon.is_ok() {
-                // inner thread is responsible for target execution
-                let target_thread = thread::spawn(move || {
-                    for (mut cmd, args) in targets {
+        let worker = thread::Builder::new()
+            .name("profiling".into())
+            .spawn(move || {
+                let session = Arc::new(Mutex::new(profiler));
+                let profile = || -> Result<(), Error> {
+                    let path = session
+                        .lock()
+                        .unwrap()
+                        .activate_cancellable(db.as_ref(), &term)?;
+                    *ACTIVE.lock().unwrap() = Arc::downgrade(&session);
+                    for (mut command, args) in targets {
                         if term.load(Ordering::Relaxed) {
                             break;
                         }
-
-                        // start the process, wrapping in the execd helper
-                        let mut execd = Execd::new(cmd.spawn().unwrap());
-
-                        // the process is now alive
-                        alive.store(true, Ordering::Relaxed);
-
-                        let pid = execd.pid().expect("pid");
-                        let handle = ExecHandle::new(
-                            pid,
-                            args,
-                            term.clone(),
-                            // todo;; clean this up...
-                            events_log.as_ref().map(|x| x.1.display().to_string()),
-                            stdout_log.as_ref().map(|x| x.1.display().to_string()),
-                            stderr_log.as_ref().map(|x| x.1.display().to_string()),
-                        );
-                        let start = SystemTime::now();
-
-                        if let Some(cb) = cb_exec.as_ref() {
-                            Python::attach(|py| {
-                                if cb.call1(py, (handle.clone(),)).is_err() {
-                                    log::warn!("'exec' callback failed");
-                                }
-                            });
-                        }
-
-                        // loop on target completion status, providing opportunity to interrupt
-                        while let Ok(true) = execd.running() {
-                            thread::sleep(Duration::from_secs(1));
-                            if term.load(Ordering::Relaxed) {
-                                execd.kill().expect("kill fail (term)");
-                                break;
-                            }
-                            if let Some(cb) = cb_tick.as_ref() {
-                                let t = SystemTime::now()
-                                    .duration_since(start)
-                                    .expect("system time")
-                                    .as_secs();
-                                Python::attach(|py| {
-                                    if cb.call1(py, (handle.clone(), t)).is_err() {
-                                        log::warn!("'tick' callback failed");
+                        command
+                            .stdout(redirect(&stdout)?)
+                            .stderr(redirect(&stderr)?);
+                        run_target(
+                            &mut command,
+                            &term,
+                            || session.lock().unwrap().is_active(),
+                            |pid, elapsed| {
+                                let handle = ExecHandle::new(
+                                    pid,
+                                    args.clone(),
+                                    term.clone(),
+                                    stdout.as_ref().map(|_| path.display().to_string()),
+                                    log_name(&stdout),
+                                    log_name(&stderr),
+                                );
+                                if elapsed == 0 {
+                                    if let Some(cb) = &cb_exec {
+                                        if let Err(e) = Python::attach(|py| cb.call1(py, (handle,)))
+                                        {
+                                            log::warn!("Profiler exec callback: {e}");
+                                        }
                                     }
-                                });
-                            }
-                        }
-
-                        // we need to wait on the process to die, instead of just blocking
-                        // this loop provides the ability to add a harder stop impl, abort
-                        term.store(false, Ordering::Relaxed);
-                        while let Ok(true) = execd.running() {
-                            if term.load(Ordering::Relaxed) {
-                                execd.abort().expect("abort fail (term)");
-                                break;
-                            }
-                            thread::sleep(Duration::from_secs(1));
-                        }
-
-                        // no longer alive
-                        alive.store(false, Ordering::Relaxed);
-
-                        // write the target stdout/stderr if configured
-                        let output: Output = execd.into();
-                        if let Some((ref mut f, _)) = stdout_log {
-                            f.write_all(&output.stdout).unwrap();
-                        }
-                        if let Some((ref mut f, _)) = stderr_log {
-                            f.write_all(&output.stderr).unwrap();
+                                } else if let Some(cb) = &cb_tick {
+                                    if let Err(e) =
+                                        Python::attach(|py| cb.call1(py, (handle, elapsed)))
+                                    {
+                                        log::warn!("Profiler tick callback: {e}");
+                                    }
+                                }
+                            },
+                        )?;
+                    }
+                    Ok(())
+                };
+                let result = profile();
+                let result = session.lock().unwrap().finish(result);
+                if let Err(e) = result {
+                    let message = e.to_string();
+                    log::error!("Profiling failed: {message}");
+                    *error.lock().unwrap() = Some(message.clone());
+                    if let Some(cb) = cb_error {
+                        if let Err(e) = Python::attach(|py| cb.call1(py, (message,))) {
+                            log::warn!("Profiler error callback: {e}");
                         }
                     }
-                });
-
-                // outer thread waits on the target thread to complete
-                target_thread.join().map_err(|e| format!("{e:?}"))
-            } else {
-                start_profiling_daemon
-            };
-
-            // attempt to deactivate if active
-            if rs.is_active() && rs.deactivate().is_err() {
-                log::warn!("profiler deactivate failed");
-            }
-
-            // done; all targets are completed / cancelled / failed
-            if let Some(cb) = cb_done.as_ref() {
-                if Python::attach(|py| cb.call0(py)).is_err() {
-                    log::warn!("'done' callback failed");
                 }
-            }
-
-            profiling_res.expect("profiling failure");
-        });
-
+                alive.store(false, Ordering::Release);
+                if let Some(cb) = cb_done {
+                    if let Err(e) = Python::attach(|py| cb.call0(py)) {
+                        log::warn!("Profiler done callback: {e}");
+                    }
+                }
+            })?;
+        *proc_handle.worker.lock().unwrap() = Some(worker);
         Ok(proc_handle)
     }
 }
 
 type LogPath = Option<(File, PathBuf)>;
-type LogPaths = (LogPath, LogPath, LogPath);
-fn create_log_files(log_dir: Option<&String>) -> Result<LogPaths, io::Error> {
-    if let Some(log_dir) = log_dir {
-        let t = Utc::now().timestamp();
 
-        let event_log = make_log_path(log_dir, t, "events")?;
-        let target_stdout = make_log_path(log_dir, t, "stdout")?;
-        let target_stderr = make_log_path(log_dir, t, "stderr")?;
-        return Ok((event_log, target_stdout, target_stderr));
-    }
-    Ok((None, None, None))
+fn log_file(dir: &str, suffix: &str) -> PyResult<(File, PathBuf)> {
+    let file = Builder::new()
+        .prefix(".fapa")
+        .suffix(suffix)
+        .tempfile_in(Path::new(dir))?;
+    Ok(file.keep().map_err(|e| e.error)?)
 }
 
-fn make_log_path(log_dir: &str, t: i64, suffix: &str) -> Result<LogPath, io::Error> {
-    let path = PathBuf::from(format!("{log_dir}/.fapa{t}.{suffix}"));
-    let file = File::create(&path)?;
-    Ok(Some((file, path)))
+fn log_name(log: &LogPath) -> Option<String> {
+    log.as_ref().map(|(_, path)| path.display().to_string())
+}
+
+fn redirect(log: &LogPath) -> std::io::Result<Stdio> {
+    match log {
+        Some((file, _)) => Ok(file.try_clone()?.into()),
+        None => Ok(Stdio::null()),
+    }
 }
 
 /// Terminable process handle returned to python after starting profiling
@@ -316,13 +283,35 @@ fn make_log_path(log_dir: &str, t: i64, suffix: &str) -> Result<LogPath, io::Err
 struct ProcHandle {
     kill_flag: Arc<AtomicBool>,
     alive_flag: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
+    worker: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
 }
 
 #[pymethods]
 impl ProcHandle {
     #[getter]
     fn running(&self) -> bool {
-        self.alive_flag.load(Ordering::Relaxed)
+        self.alive_flag.load(Ordering::Acquire)
+    }
+
+    #[getter]
+    fn error(&self) -> Option<String> {
+        self.error.lock().unwrap().clone()
+    }
+
+    /// Wait for the service and rules to be restored before exiting Python.
+    fn wait(&self, py: Python<'_>) -> PyResult<()> {
+        let worker = self.worker.lock().unwrap().take();
+        if let Some(worker) = worker {
+            if worker.thread().id() != thread::current().id() {
+                py.detach(move || worker.join())
+                    .map_err(|_| PyRuntimeError::new_err("Profiling worker failed"))?;
+            }
+        }
+        if let Some(error) = self.error() {
+            return Err(PyRuntimeError::new_err(error));
+        }
+        Ok(())
     }
 
     fn kill(&self) {
@@ -393,68 +382,17 @@ impl ExecHandle {
     }
 }
 
-/// Internal struct used to inspect a running process
-struct Execd {
-    proc: Option<Child>,
-}
-
-/// Consume the [Execd] into an [Output], blocking until the process completes
-impl From<Execd> for Output {
-    fn from(mut value: Execd) -> Self {
-        value
-            .proc
-            .take()
-            .unwrap()
-            .wait_with_output()
-            .expect("failed to get output")
-    }
-}
-
-impl Execd {
-    fn new(proc: Child) -> Execd {
-        Execd { proc: Some(proc) }
-    }
-
-    /// Get the process id (pid), None if inactive
-    fn pid(&self) -> Option<u32> {
-        self.proc.as_ref().map(|p| p.id())
-    }
-
-    /// Is process is still running?, never blocks
-    fn running(&mut self) -> PyResult<bool> {
-        match self.proc.as_mut().unwrap().try_wait() {
-            Ok(Some(_)) => Ok(false),
-            Ok(None) => Ok(true),
-            Err(e) => Err(PyRuntimeError::new_err(format!("{e:?}"))),
-        }
-    }
-
-    /// Cancel the process, without blocking
-    fn kill(&mut self) -> PyResult<()> {
-        self.proc
-            .as_mut()
-            .unwrap()
-            .kill()
-            .map_err(|e| PyRuntimeError::new_err(format!("{e:?}")))
-    }
-
-    /// Kill more
-    fn abort(&mut self) -> PyResult<()> {
-        log::debug!("abort is not yet implemented");
-        Ok(())
-    }
-}
-
 impl PyProfiler {
     /// Creates a [Command] and configures it according to the [PyProfiler]
     /// Returns a tuple [CmdArgs] type to preserve the target command string
-    fn build(&self, args: &str) -> CmdArgs {
+    fn build(&self, args: &str) -> PyResult<CmdArgs> {
         let opts = tokenize(args);
-        let (target, opts) = opts.split_first().expect("invalid cmd string");
+        let (target, opts) = opts
+            .split_first()
+            .ok_or_else(|| PyRuntimeError::new_err("Empty profiling command"))?;
 
         let mut cmd = Command::new(target);
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
+        cmd.stdin(Stdio::null());
 
         if let Some(uid) = self.uid {
             cmd.uid(uid);
@@ -470,27 +408,21 @@ impl PyProfiler {
         }
 
         cmd.args(opts);
-        (cmd, args.to_string())
+        Ok((cmd, args.to_string()))
     }
 }
 
-/// Update the compiled.rules in place and send a signal to the fapolicyd pipe to reload
-/// Cleanup of the change here is handled in the normal shutdown flow by the profiler
+/// Submit a validated update to the locally owned profiling session only.
 #[pyfunction]
-fn reload_profiler_rules(system: &PySystem) -> PyResult<()> {
-    println!("writing rules update");
-
-    let compiled_rules_path = PathBuf::from(&system.rs.config.system.rules_file_path)
-        .parent()
-        .expect("invalid toml: rules_file_path")
-        .join("compiled.rules");
-
-    fapolicy_rules::write::compiled_rules(&system.rs.rules_db, &compiled_rules_path)
-        .map_err(WriteRulesFail)
-        .map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
-
-    pipe::reload_rules()
-        .map_err(|e| exceptions::PyRuntimeError::new_err(format!("Reload failed: {e:?}")))
+fn reload_profiler_rules(py: Python<'_>, system: &PySystem) -> PyResult<()> {
+    let session = ACTIVE
+        .lock()
+        .unwrap()
+        .upgrade()
+        .ok_or_else(|| PyRuntimeError::new_err("No active profiling session"))?;
+    let rules = system.rs.rules_db.clone();
+    py.detach(move || session.lock().unwrap().reload(&rules))
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
 pub fn init_module(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {

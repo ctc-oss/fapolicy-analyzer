@@ -364,3 +364,10 @@ def test_comma_delimited_kv_string_to_dict():
     dict_expected = {"A": "a", "B": "b", "C": "c"}
     dict_out = FaProfArgs.comma_delimited_kv_string_to_dict(str_in)
     assert dict_expected == dict_out
+
+
+def test_recovery_error_displayed(widget):
+    state = profiler_state(ProfilerState, cmd="ls", error="restart <failed>")
+    widget.handle_done(state)
+    assert "restart <failed>" in get_output_text(widget)
+    assert not widget.analyze_button_sensitivity()

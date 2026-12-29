@@ -15,6 +15,8 @@
 
 import gi
 import logging
+from threading import Thread
+from locale import gettext as _
 from typing import Any, Optional, Sequence, Tuple
 
 from fapolicy_analyzer.events import Events
@@ -54,7 +56,7 @@ from fapolicy_analyzer.ui.ui_page import UIAction, UIPage
 from fapolicy_analyzer.ui.ui_widget import UIConnectedWidget
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk  # isort: skip
+from gi.repository import GLib, Gtk  # isort: skip
 
 
 VALIDATION_NOTE_CATEGORY = "invalid rules"
@@ -336,7 +338,20 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
             self.refresh_toolbar()
 
     def on_load_in_profiler_clicked(self, *args):
-        reload_profiler_rules(self.__system)
+        system = self.__system
+
+        def submit():
+            try:
+                reload_profiler_rules(system)
+                notice = add_notification(
+                    _("Rules submitted. Active policy is unconfirmed."),
+                    NotificationType.WARN,
+                )
+            except (RuntimeError, OSError) as error:
+                notice = add_notification(str(error), NotificationType.ERROR)
+            GLib.idle_add(dispatch, notice)
+
+        Thread(target=submit, daemon=True).start()
 
     def __can_load_in_profiler(self):
         return self.__profiling_active and not self.__rules_dirty()

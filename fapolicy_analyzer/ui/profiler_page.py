@@ -23,6 +23,7 @@ import re
 import pathlib
 import shutil
 from enum import Enum
+from locale import gettext as _
 from typing import Optional
 import fapolicy_analyzer.ui.strings as s
 
@@ -151,9 +152,11 @@ class ProfilerPage(UIConnectedWidget, UIPage, Events):
             [
                 (f"`{state.cmd}` stdout", state.stdout_log),
                 (f"`{state.cmd}` stderr", state.stderr_log),
-                ("fapolicyd", state.events_log),
+                (_("fapolicyd (permissive, active policy unconfirmed)"), state.events_log),
             ]
         )
+        if state.error:
+            self.update_output_text(f"\n\n<b>{html.escape(state.error)}</b>")
         self.analysis_file = state.events_log
         self.terminating = False
 
@@ -301,12 +304,13 @@ class ProfilerPage(UIConnectedWidget, UIPage, Events):
             self.refresh_toolbar()
         else:
             self.input_error = False
+            self.analysis_file = None
             self.can_start = False
             self.terminating = False
             self.refresh_toolbar()
 
             self.set_output_text(
-                "<span size='large'><b>Profiler starting...</b></span>"
+                _("<span size='large'><b>Starting profiler in permissive mode...</b></span>")
             )
 
             profiling_args = self._make_profiling_args()

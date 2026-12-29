@@ -17,6 +17,8 @@ from typing import Any, Dict, NamedTuple, Optional
 
 from fapolicy_analyzer.redux import Action, Reducer, handle_actions
 from fapolicy_analyzer.ui.actions import (
+    ERROR_PROFILER_EXEC,
+    ERROR_PROFILER_INIT,
     PROFILER_CLEAR_STATE_CMD,
     PROFILER_SET_OUTPUT_CMD,
     START_PROFILING_REQUEST,
@@ -41,6 +43,7 @@ class ProfilerState(NamedTuple):
     events_log: Optional[str]
     stdout_log: Optional[str]
     stderr_log: Optional[str]
+    error: Optional[str] = None
 
 
 #
@@ -115,9 +118,8 @@ def handle_start_profiling_request(
     pwd = args.get("pwd", None)
     pwd_ui = args.get("pwd_ui", None)
     env = args.get("env", None)
-    return derive_profiler_state(
-        ProfilerState, state, uid=uid, pwd=pwd, pwd_ui=pwd_ui, env=env
-    )
+    # A failed launch must never display the preceding session's events.
+    return profiler_state(ProfilerState, uid=uid, pwd=pwd, pwd_ui=pwd_ui, env=env)
 
 
 def handle_start_profiling_response(
@@ -154,6 +156,10 @@ def handle_profiler_kill(state: ProfilerState, action: Action) -> ProfilerState:
     return derive_profiler_state(ProfilerKill, state, killing=True)
 
 
+def handle_profiler_error(state: ProfilerState, action: Action) -> ProfilerState:
+    return derive_profiler_state(ProfilerState, state, error=action.payload)
+
+
 def handle_profiler_done(state: ProfilerState, action: Action) -> ProfilerState:
     return derive_profiler_state(ProfilerDone, state, running=False)
 
@@ -166,6 +172,8 @@ profiler_reducer: Reducer = handle_actions(
         START_PROFILING_RESPONSE: handle_start_profiling_response,
         PROFILING_EXEC_EVENT: handle_profiler_exec,
         PROFILING_TICK_EVENT: handle_profiler_tick,
+        ERROR_PROFILER_EXEC: handle_profiler_error,
+        ERROR_PROFILER_INIT: handle_profiler_error,
         PROFILING_DONE_EVENT: handle_profiler_done,
         PROFILING_KILL_RESPONSE: handle_profiler_kill,
     },

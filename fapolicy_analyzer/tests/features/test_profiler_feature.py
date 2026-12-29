@@ -119,3 +119,25 @@ def test_kill_profiler(mock_dispatch, mocker):
     profiler.profile.assert_called()
     store.dispatch(stop_profiling())
     handle.kill.assert_called()
+
+
+def test_worker_failure_visible_and_retry_possible(mock_dispatch, mocker):
+    profiler = MagicMock()
+    mocker.patch(
+        "fapolicy_analyzer.ui.features.profiler_feature.Profiler",
+        return_value=profiler,
+    )
+    store = create_store()
+    store.add_feature_module(create_profiler_feature(mock_dispatch))
+    store.dispatch(start_profiling({"cmd": "first"}))
+    profiler.error_callback("Profiling daemon exited before readiness")
+    mock_dispatch.assert_called_with(
+        InstanceOf(Action)
+        & Attrs(
+            type=ERROR_PROFILER_EXEC,
+            payload="Profiling daemon exited before readiness",
+        )
+    )
+    profiler.done_callback()
+    store.dispatch(start_profiling({"cmd": "retry"}))
+    profiler.profile.assert_called_with("retry")

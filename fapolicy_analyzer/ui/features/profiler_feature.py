@@ -13,7 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 from functools import partial
-from typing import Callable, Dict
+from typing import Callable, Dict, Optional
 
 import gi
 import logging
@@ -31,6 +31,8 @@ from fapolicy_analyzer.redux import (
     of_type,
 )
 from fapolicy_analyzer.ui.actions import (
+    add_notification,
+    NotificationType,
     profiling_started,
     profiler_done,
     terminating_profiler,
@@ -50,7 +52,17 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import GLib  # isort: skip
 
 PROFILING_FEATURE = "profiling"
-_handle: ProcHandle
+_handle: Optional[ProcHandle] = None
+
+
+def shutdown_profiler():
+    """Keep Python alive until the worker restores policy and service state."""
+    if _handle and _handle.running:
+        _handle.kill()
+        try:
+            _handle.wait()
+        except RuntimeError as error:
+            logging.error("Profiler shutdown failed: %s", error)
 
 
 def create_profiler_feature(dispatch: Callable) -> ReduxFeatureModule:
@@ -65,6 +77,10 @@ def create_profiler_feature(dispatch: Callable) -> ReduxFeatureModule:
 
     def _on_tick(_: ExecHandle, duration: int, action_fn: Callable[[int], Action]):
         _idle_dispatch(action_fn(duration))
+
+    def _on_error(message: str):
+        _idle_dispatch(add_notification(message, NotificationType.ERROR))
+        _idle_dispatch(profiler_execution_error(message))
 
     def _on_done(action_fn: Callable[[], Action], flag_fn: Callable[[], None]):
         _idle_dispatch(action_fn())
@@ -115,22 +131,25 @@ def create_profiler_feature(dispatch: Callable) -> ReduxFeatureModule:
             p.exec_callback = exed
             p.tick_callback = tick
             p.done_callback = done
+            p.error_callback = _on_error
 
             # set user, pwd, envs
             p.user = args.get("uid", None)
             p.pwd = args.get("pwd", None)
             p.env = args.get("env_dict", None)
-        except RuntimeError as e:
+        except (RuntimeError, ValueError, OSError, TypeError) as e:
+            on_done()
             logging.error(f"profiler init failed {e}")
-            dispatch(profiler_initialization_error(PROFILER_INIT_ERROR))
+            dispatch(profiler_initialization_error(str(e) or PROFILER_INIT_ERROR))
             return profiler_done()
 
         # execute and dispatch
         try:
             _handle = p.profile(cmd)
-        except RuntimeError as e:
+        except (RuntimeError, ValueError, OSError, TypeError) as e:
+            on_done()
             logging.error(f"profiler exec failed {e}")
-            dispatch(profiler_execution_error(PROFILER_EXEC_ERROR))
+            dispatch(profiler_execution_error(str(e) or PROFILER_EXEC_ERROR))
             return profiler_done()
 
         return profiling_started(cmd)

@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "fapolicy-daemon"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "assert_matches",
  "dbus",
@@ -521,6 +521,7 @@ dependencies = [
  "fapolicy-trust",
  "fapolicy-util",
  "human-panic",
+ "libc",
  "lmdb",
  "log",
  "nom",
