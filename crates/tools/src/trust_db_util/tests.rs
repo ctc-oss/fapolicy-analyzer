@@ -317,3 +317,72 @@ fn check_reports_invalid_and_unreadable_entries_separately() {
     assert!(!check.contains("missing:"));
     assert!(check.contains("checked 2 active LMDB entries"));
 }
+
+#[test]
+fn package_init_respects_selected_filter_and_validates_before_force() {
+    let configured = tempdir().unwrap();
+    let scratch = tempdir().unwrap();
+    let dir = scratch.path().to_str().unwrap();
+    let mut cfg = config(configured.path());
+    let filter = configured.path().join("custom-filter.conf");
+    let conf = configured.path().join("fapolicyd.conf");
+    cfg.system.trust_filter_conf_path = filter.display().to_string();
+    cfg.system.config_file_path = conf.display().to_string();
+    cfg.system.system_trust_path = configured
+        .path()
+        .join("missing-rpmdb")
+        .display()
+        .to_string();
+    fixture(scratch.path(), false);
+    let before = invoke(&cfg, &[dir, "dump"]).unwrap();
+
+    let args = ["--scratch", dir, "init", "--force"];
+    assert!(invoke(&cfg, &args).is_err());
+    fs::write(&filter, "+ /\n  - missing-parent\n").unwrap();
+    let reason = invoke(&cfg, &args).unwrap_err().to_string();
+    assert!(
+        reason.contains("custom-filter.conf") && reason.contains("Line 2"),
+        "{reason}"
+    );
+    fs::write(&filter, "- /bin/tool\n+ /\n").unwrap();
+    let selected = package_filter(&cfg).unwrap();
+    assert!(!selected.try_check("/bin/tool").unwrap());
+    assert!(selected.try_check("/usr/share/allowed").unwrap());
+
+    fs::write(&conf, "rpm_sha256_only = invalid\n").unwrap();
+    let reason = invoke(&cfg, &args).unwrap_err().to_string();
+    assert!(reason.contains("fapolicyd.conf"), "{reason}");
+    fs::write(&conf, "rpm_sha256_only = 1\n").unwrap();
+    assert!(invoke(&cfg, &args)
+        .unwrap_err()
+        .to_string()
+        .contains("missing-rpmdb"));
+    assert_eq!(invoke(&cfg, &[dir, "dump"]).unwrap(), before);
+}
+
+#[test]
+fn package_writes_are_atomic_and_preserve_distinct_unsorted_values() {
+    let configured = tempdir().unwrap();
+    let scratch = tempdir().unwrap();
+    let dir = scratch.path();
+    let long = format!("/{}", "a".repeat(600));
+    let first = Trust::new("/tool", 1, &"a".repeat(64));
+    let other = Trust::new("/tool", 2, &"b".repeat(64));
+    let opaque = Trust::new(&long, 3, &"c".repeat(64));
+    {
+        let env = open_scratch(dir, configured.path()).unwrap();
+        initialize(
+            &env,
+            true,
+            1,
+            &[other, first.clone(), opaque, first.clone()],
+        )
+        .unwrap();
+        let invalid = Trust::new("", 1, &first.hash);
+        assert!(initialize(&env, true, 1, &[first, invalid]).is_err());
+    }
+    let rows = load::lookup(dir, b"/tool").unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.source_id() == Some(1)));
+    assert_eq!(load::lookup(dir, long.as_bytes()).unwrap().len(), 1);
+}

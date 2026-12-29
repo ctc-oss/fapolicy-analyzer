@@ -6,9 +6,10 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::collections::HashMap;
 use std::default::Default;
-use std::path::{Path, PathBuf};
+use std::ffi::CString;
+use std::io;
+use std::path::Path;
 
 use thiserror::Error;
 
@@ -50,94 +51,123 @@ impl Dec {
             Inc(_) => Inc(ln),
         }
     }
-
-    fn is_explicit(&self) -> bool {
-        matches!(self, Inc(_) | Exc(_))
-    }
 }
 
-/// Makes filter policy decisions against a path
-/// Built from a parse of a filter conf
+/// Filter nodes are siblings in file order. An earlier directory can decide
+/// the path before a later, more specific sibling is visited.
 #[derive(Debug, Default)]
-pub struct Decider(Node);
+pub struct Decider(Vec<Node>);
+
 impl Decider {
     pub fn check(&self, p: &str) -> bool {
-        matches!(self.0.check(p), Inc(_))
+        self.try_check(p).unwrap_or(false)
     }
 
     pub fn dec(&self, p: &str) -> Dec {
-        self.0.check(p)
+        self.decide(p).unwrap_or(Default)
+    }
+
+    /// Importers must abort a failed match instead of silently dropping files.
+    pub fn try_check(&self, path: &str) -> io::Result<bool> {
+        Ok(matches!(self.decide(path)?, Inc(_)))
+    }
+
+    fn decide(&self, path: &str) -> io::Result<Dec> {
+        if path.len() >= libc::PATH_MAX as usize || path.contains('\0') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid filter path",
+            ));
+        }
+        if path.split('/').any(|s| s == "..") {
+            return Ok(Default);
+        }
+        // Collapse repeated slashes only. Never resolve a package path on disk.
+        let mut normalized;
+        let path = if path.contains("//") {
+            normalized = path.to_owned();
+            let mut slash = false;
+            normalized.retain(|c| {
+                let keep = c != '/' || !slash;
+                slash = c == '/';
+                keep
+            });
+            &normalized
+        } else {
+            path
+        };
+        self.visit(path)
+    }
+
+    fn visit(&self, path: &str) -> io::Result<Dec> {
+        for node in &self.0 {
+            let wildcard = node.pattern.contains(['?', '*', '[']);
+            let remaining = if wildcard {
+                let Some(rest) = node.glob(path)? else {
+                    continue;
+                };
+                rest
+            } else if let Some(rest) = path.strip_prefix(&node.pattern) {
+                rest
+            } else {
+                continue;
+            };
+
+            if node.children.0.is_empty() && (wildcard || remaining.is_empty()) {
+                return Ok(node.decision);
+            }
+            let child = node.children.visit(remaining)?;
+            if child != Default {
+                return Ok(child);
+            }
+            if node.pattern.ends_with('/') {
+                return Ok(node.decision);
+            }
+        }
+        Ok(Default)
     }
 
     pub fn add<P: AsRef<Path>>(&mut self, k: P, d: Dec) {
-        self.0.add(k, d);
+        self.0.push(Node {
+            pattern: k.as_ref().display().to_string(),
+            decision: d,
+            children: Decider::default(),
+        });
     }
 }
 
-enum Wild {
-    // exactly once
-    Single,
-    // 1 or more
-    Glob,
-}
-
-// A trie structure that maps filter path chars to nodes
-// The end of word is marked by a decision being present
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Node {
-    children: HashMap<char, Node>,
-    decision: Option<Dec>,
+    pattern: String,
+    decision: Dec,
+    children: Decider,
 }
 
 impl Node {
-    pub fn add<P: AsRef<Path>>(&mut self, path: P, d: Dec) {
-        assert!(d.is_explicit());
-        let mut node = self;
-        for c in path.as_ref().display().to_string().chars() {
-            node = node.children.entry(c).or_default();
-        }
-        node.decision = Some(d);
-    }
-
-    /// Check a path against the filter
-    pub fn check<P: AsRef<Path>>(&self, path: P) -> Dec {
-        self.find(path.as_ref().display().to_string().as_ref(), 0, None)
-            .unwrap_or(Default)
-    }
-
-    // recurse the trie with wildcard support
-    fn find(&self, path: &str, idx: usize, wild: Option<Wild>) -> Option<Dec> {
-        if idx == path.len() {
-            return self.decision;
-        }
-        let c = path.chars().nth(idx).unwrap();
-
-        // try to find a node matching the char
-        if let Some(node) = self.children.get(&c) {
-            if let Some(d) = node.find(path, idx + 1, None) {
-                return Some(d);
-            }
-        }
-        // if no match check for a single wildcard char
-        else if let Some(wc) = self.children.get(&'?') {
-            if let Some(d) = wc.find(path, idx + 1, Some(Wild::Single)) {
-                return Some(d);
-            }
-        }
-        // or a glob: leaves provide the decision, a node needs traversed
-        else if let Some(star_node) = self.children.get(&'*') {
-            return match star_node.decision {
-                None => star_node
-                    .find(path, idx, Some(Wild::Glob))
-                    .or_else(|| self.find(path, idx + 1, wild)),
-                leaf_decision => leaf_decision,
+    /// Like filter_check, match directory globs against the same number of
+    /// slash-separated components. Other globs can span the entire suffix.
+    fn glob<'a>(&self, path: &'a str) -> io::Result<Option<&'a str>> {
+        let mut slash = path.match_indices('/');
+        let mut offset = 0;
+        for _ in self.pattern.matches('/') {
+            let Some((pos, _)) = slash.next() else {
+                return Ok(None);
             };
+            offset = pos + 1;
         }
-
-        // a match while wild defers decision to the parent
-        match wild {
-            Some(_) => None,
-            None => self.decision,
+        let subject = if self.pattern.ends_with('/') {
+            &path[..offset]
+        } else {
+            path
+        };
+        let pattern = CString::new(self.pattern.as_str())?;
+        let subject = CString::new(subject)?;
+        // SAFETY: both NUL-terminated strings live for the whole call.
+        // Flags zero matches the daemon, in particular '*' can cross '/'.
+        match unsafe { libc::fnmatch(pattern.as_ptr(), subject.as_ptr(), 0) } {
+            0 => Ok(Some(&path[offset..])),
+            libc::FNM_NOMATCH => Ok(None),
+            code => Err(io::Error::other(format!("filter match failed ({code})"))),
         }
     }
 }
@@ -205,14 +235,20 @@ fn parse_entry(line: &str, last_level: usize) -> Result<Option<Rule<'_>>, Error>
 /// Parse a Decider from the conf lines.
 pub fn decider(lines: &[&str]) -> Result<Decider, Error> {
     let mut decider = Decider::default();
-    let mut stack: Vec<PathBuf> = Vec::new();
+    let mut level = 0;
     for (ln, line) in lines.iter().enumerate() {
-        if let Some(rule) = parse_entry(line, stack.len())? {
-            stack.truncate(rule.level - 1);
-            let mut path = stack.last().cloned().unwrap_or_default();
-            path.push(rule.path);
-            decider.add(&path, rule.decision.with_line_num(ln));
-            stack.push(path);
+        if let Some(rule) = parse_entry(line, level)? {
+            level = rule.level;
+            let mut parent = &mut decider;
+            // parse_entry bounds the depth and rejects skipped levels.
+            for _ in 1..level {
+                parent = &mut parent
+                    .0
+                    .last_mut()
+                    .ok_or(Error::TooManyStartIndents)?
+                    .children;
+            }
+            parent.add(rule.path, rule.decision.with_line_num(ln));
         }
     }
     Ok(decider)
@@ -429,9 +465,10 @@ mod tests {
 
     #[test]
     fn indentation_basic() -> Result<(), Error> {
-        let d = decider(&["+ /", " - b", "  + baz"])?;
+        let d = decider(&["+ /", " - b/", "  + baz"])?;
         assert!(d.check("/a"));
-        assert!(!d.check("/b"));
+        assert!(d.check("/b"));
+        assert!(!d.check("/b/"));
         assert!(d.check("/b/baz"));
         assert!(!d.check("/b/bar"));
         Ok(())
@@ -440,21 +477,21 @@ mod tests {
     #[test]
     fn indentation_mix() -> Result<(), Error> {
         assert!(decider(&["+ /", "  - foo/bar", "   + baz"]).is_err());
-        let d = decider(&["+ /", " - foo/bar", "  + baz"])?;
+        let d = decider(&["+ /", " - foo/bar/", "  + baz"])?;
         assert!(d.check("/"));
         assert!(d.check("/foo"));
-        assert!(!d.check("/foo/bar"));
+        assert!(!d.check("/foo/bar/"));
         assert!(!d.check("/foo/bar/biz"));
         assert!(d.check("/foo/bar/baz"));
         Ok(())
     }
 
     #[test]
-    fn indentation_nested() -> Result<(), Error> {
-        let d = decider(&["+ /", "- /foo/bar", "+ /foo/bar/baz"])?;
+    fn top_level_rules_use_file_order() -> Result<(), Error> {
+        let d = decider(&["+ /foo/bar/baz", "- /foo/bar/", "+ /"])?;
         assert!(d.check("/"));
         assert!(d.check("/foo"));
-        assert!(!d.check("/foo/bar"));
+        assert!(!d.check("/foo/bar/"));
         assert!(!d.check("/foo/bar/biz"));
         assert!(d.check("/foo/bar/baz"));
         Ok(())
@@ -462,7 +499,7 @@ mod tests {
 
     #[test]
     fn basic() -> Result<(), Error> {
-        let d = decider(&["+ /", "- /foo"])?;
+        let d = decider(&["- /foo", "+ /"])?;
         assert!(d.check("/"));
         assert!(!d.check("/foo"));
         Ok(())
@@ -506,9 +543,9 @@ mod tests {
     fn parse_unnesting() {
         let al = r#"
         |+ /
-        | - usr/foo
+        | - usr/foo/
         |  + *.py
-        | - usr/bar
+        | - usr/bar/
         |  + *.py
         | "#
         .trim_to('|');
@@ -558,7 +595,7 @@ mod tests {
     fn simple_allow_list_wc3() {
         let al = r#"
         |+ /
-        | - usr/share
+        | - usr/share/
         |  + *.py
         |  + *.pl"#
             .trim_to('|');
@@ -573,20 +610,20 @@ mod tests {
     fn simple_allow_list_wc4() {
         let al = r#"
         |+ /
-        | - usr/share
+        | - usr/share/
         |  + *.py"#
             .trim_to('|');
 
         let d = decider(&al.split('\n').collect::<Vec<&str>>()).unwrap();
         assert!(!d.check("/usr/share/abc"));
-        // assert!(!d.check("/usr/share/abc.py"));
+        assert!(d.check("/usr/share/abc.py"));
     }
 
     #[test]
     fn simple_allow_list_wc5() {
         let al = r#"
         |+ /
-        | - usr/share
+        | - usr/share/
         |  + *.py"#
             .trim_to('|');
 
@@ -599,13 +636,13 @@ mod tests {
     #[test]
     fn from_nested_back_to_0() {
         let al = r#"
+        |- /tmp/x
+        |- /tmp/y
+        |- /z
         |+ /
         | - usr/share/
         |  + abc/def/
-        |   + *.py
-        |- /tmp/x
-        |- /tmp/y
-        |- /z"#
+        |   + *.py"#
             .trim_to('|');
 
         let d = decider(&al.split('\n').collect::<Vec<&str>>()).unwrap();

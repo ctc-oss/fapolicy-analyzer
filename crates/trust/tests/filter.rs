@@ -93,3 +93,59 @@ fn non_directory_parents_and_relative_roots_are_advisory() {
     write::db(&db, f.path()).unwrap();
     assert_eq!(fs::read_to_string(f.path()).unwrap(), text);
 }
+
+// Production fixtures from fapolicyd init/fapolicyd-filter.conf (comments
+// removed) and src/tests/fixtures/filter-cases.txt ("prod", spaces decoded).
+// The main-only cases and additional rules come from 512ab879b7.
+#[test]
+fn release_and_development_package_filters() {
+    for (name, text, count) in [
+        ("v2.0.3", include_str!("data/filter-v2.0.3.conf"), 78),
+        ("main", include_str!("data/filter-main.conf"), 107),
+    ] {
+        let filter = parse::decider(&text.lines().collect::<Vec<_>>()).unwrap();
+        let mut tested = 0;
+        for row in include_str!("data/filter-cases.txt").lines() {
+            let (scope, row) = row.split_once(' ').unwrap();
+            if scope == "both" || scope == name {
+                let (path, verdict) = row.rsplit_once(' ').unwrap();
+                assert_eq!(
+                    filter.try_check(path).unwrap(),
+                    verdict == "1",
+                    "{name}: {path}"
+                );
+                tested += 1;
+            }
+        }
+        assert_eq!(tested, count);
+        assert_eq!(filter.check("/etc/apparmor.d/example"), name == "v2.0.3");
+    }
+}
+
+#[test]
+fn file_order_directory_fallback_and_nested_globs() {
+    use parse::Dec::{Exc, Inc};
+    let rules = [
+        "- /special",
+        "+ /",
+        " - special",
+        " - data/",
+        "  + v[12]*/",
+        "   - */bad?",
+        "  + *.ok",
+        " - suffix*",
+        "  + unreachable",
+        "- /later",
+    ];
+    let filter = parse::decider(&rules).unwrap();
+    assert_eq!(filter.dec("/special"), Exc(0));
+    assert_eq!(filter.dec("/later"), Inc(1));
+    assert_eq!(filter.dec("/data/sub"), Exc(3));
+    assert_eq!(filter.dec("/data/v2/手稿"), Inc(4));
+    assert_eq!(filter.dec("/data/v1.1/nested/bad7"), Exc(5));
+    assert_eq!(filter.dec("/data/v3/file.ok"), Inc(6));
+    // A non-directory parent has no fallback, even for an exact match.
+    assert_eq!(filter.dec("/suffix"), Inc(1));
+    assert!(filter.try_check("/nul\0tail").is_err());
+    assert!(filter.try_check(&"x".repeat(4096)).is_err());
+}
