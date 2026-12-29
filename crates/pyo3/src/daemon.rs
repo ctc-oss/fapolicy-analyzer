@@ -131,8 +131,8 @@ pub(crate) fn deploy(system: &PySystem, rollback: bool) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn rollback_fapolicyd(to: PySystem) -> PyResult<()> {
-    deploy(&to, true)
+fn rollback_fapolicyd(py: Python<'_>, to: PySystem) -> PyResult<()> {
+    py.detach(|| deploy(&to, true))
 }
 
 #[pyfunction]

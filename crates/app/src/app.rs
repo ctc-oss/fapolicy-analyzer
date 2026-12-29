@@ -52,6 +52,10 @@ fn is_local_config(path: &str) -> bool {
 }
 
 impl State {
+    pub fn rules_target(&self) -> fapolicy_rules::Target {
+        self.daemon_version.rules_target()
+    }
+
     pub fn empty(cfg: &All) -> State {
         State {
             history: History::default(),
@@ -78,14 +82,9 @@ impl State {
             skip_temporary,
         )?;
         let mut rules_db = load_rules_db(&cfg.system.rules_file_path)?;
-        if let Version::Release {
-            major,
-            minor,
-            patch,
-        } = daemon_version
-        {
-            rules_db.set_compiler_version((major, minor, patch));
-        }
+        let target = daemon_version.rules_target();
+        rules_db.set_compiler_version(target);
+        let rules_db = rules_db.validate_for(target);
         let state = State {
             history,
             config: cfg.clone(),
@@ -135,8 +134,9 @@ impl State {
 
     pub fn apply_rule_changes(&self, changes: RuleChanges) -> Self {
         let mut next = self.edit(Resource::Rules);
-        next.rules_db = changes.apply().clone();
+        next.rules_db = changes.apply().clone().validate_for(self.rules_target());
         next.rules_db.inherit_target(&self.rules_db);
+        next.rules_db.set_compiler_version(self.rules_target());
         next
     }
 

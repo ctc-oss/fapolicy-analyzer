@@ -18,6 +18,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const CLI: &str = "/usr/sbin/fapolicyd-cli";
+mod candidate;
+pub use candidate::check_rules_candidate;
 
 /// Only the fixed programs and arguments below are available to callers.
 #[derive(Debug, Clone, PartialEq, Eq)]

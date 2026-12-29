@@ -22,6 +22,19 @@ pub enum Error {
     MalformedVersionString(String),
 }
 
+impl Version {
+    pub fn rules_target(&self) -> fapolicy_rules::Target {
+        match *self {
+            Version::Release {
+                major,
+                minor,
+                patch,
+            } => (major, minor, patch),
+            Version::Unknown => fapolicy_rules::DEFAULT_TARGET,
+        }
+    }
+}
+
 /// Parse two or three decimal components and an optional package suffix.
 /// A malformed or overflowing third component must not become a zero patch.
 pub fn parse_version(text: &str) -> Option<Version> {
@@ -196,7 +209,7 @@ pub fn fapolicyd_version() -> Version {
 
 // Accept only option declarations in the native help layout. For example,
 // "--lint" mentions "--check-rules" in prose, and is not evidence for it.
-fn options(help: &str) -> Option<BTreeSet<String>> {
+pub(crate) fn options(help: &str) -> Option<BTreeSet<String>> {
     let mut lines = help.lines();
     if lines.next()?.trim() != "Fapolicyd CLI Tool" {
         return None;

@@ -84,7 +84,7 @@ fn forbidden<T>() -> Result<T, Error> {
 }
 
 fn no_writes(state: &State) -> Result<(), Error> {
-    deploy(state, false, forbidden, forbidden, forbidden, |_, _| {
+    deploy(state, false, forbidden, forbidden, forbidden, |_, _, _| {
         panic!("unexpected write")
     })
 }
@@ -96,7 +96,7 @@ fn rollback(state: &State) -> Result<(), Error> {
         || Ok(false),
         forbidden,
         forbidden,
-        |_, _| panic!("rollback must restore original bytes"),
+        |_, _, _| panic!("rollback must restore original bytes"),
     )
 }
 
@@ -136,10 +136,10 @@ fn single_edits_only_dispatch_the_selected_writer_and_restore_clean_checkpoints(
                 assert!(stopped.replace(false));
                 Ok(())
             },
-            |r, state| {
+            |r, state, staged| {
                 assert!(stopped.get());
                 writes.push(r);
-                r.write(state)
+                r.write(state, staged)
             },
         )
         .unwrap();
@@ -296,7 +296,7 @@ fn backup_failure_prevents_writes_and_stop() {
         || Ok(true),
         forbidden,
         forbidden,
-        |_, _| panic!()
+        |_, _, _| panic!()
     )
     .is_err());
     assert_eq!(
@@ -323,7 +323,7 @@ fn conflict_after_stop_retains_private_recovery_evidence_and_resumes_service() {
             restarted.set(true);
             Ok(())
         },
-        |_, _| panic!(),
+        |_, _, _| panic!(),
     );
     let Err(Error::Recovery(_, recovery)) = result else {
         panic!("expected conflict")
@@ -452,7 +452,7 @@ fn guard_compiler_targets_before_stopping_for_an_unrelated_edit() {
         || Ok(true),
         forbidden,
         forbidden,
-        |_, _| panic!()
+        |_, _, _| panic!()
     )
     .is_err());
     assert!(!dir.path().join("private").exists());
@@ -496,11 +496,11 @@ fn partial_publications_leave_the_manifest_and_original_bytes_available() {
         || Ok(false),
         forbidden,
         forbidden,
-        |key, state| {
+        |key, state, staged| {
             if key == Resource::Filter {
                 return Err(io::Error::other("write failed").into());
             }
-            key.write(state)
+            key.write(state, staged)
         },
     );
     let Err(Error::Recovery(_, recovery)) = result else {
@@ -641,4 +641,242 @@ fn only_changed_filter_bytes_are_written_and_restored() {
             "+ /\n"
         );
     }
+}
+
+fn rules_edit(state: &State, text: &str) -> State {
+    let mut changes = RuleChanges::default();
+    changes.set(text).unwrap();
+    state.apply_rule_changes(changes)
+}
+
+fn reload_rules(state: &mut State) {
+    state.rules_db =
+        fapolicy_rules::read::load_rules_db(&state.config.system.rules_file_path).unwrap();
+    state.history = History::capture(&state.config.system, false);
+    state.history.initialize(state).unwrap();
+}
+
+#[test]
+fn native_errors_and_timeouts_precede_backups_and_service_stop() {
+    let (root, base) = fixture();
+    let draft = rules_edit(&base, "[local.rules]\n# header\n\ndeny perm=any all : all");
+    for kind in [io::ErrorKind::InvalidData, io::ErrorKind::TimedOut] {
+        let err = deploy_checked(
+            &draft,
+            false,
+            || Ok(true),
+            forbidden,
+            forbidden,
+            Resource::write,
+            |bytes| {
+                assert_eq!(bytes, draft.rules_db.compiled().unwrap());
+                Err(io::Error::new(kind, "rules: line:2: candidate rejected"))
+            },
+        )
+        .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("local.rules:3: rules: line:2: candidate rejected"));
+        assert!(!root.path().join("private").exists());
+        assert!(!is_stale(&base));
+    }
+}
+
+#[test]
+fn changed_input_or_legacy_shadow_invalidates_the_native_check() {
+    for path in ["rules.d/base.rules", "fapolicyd.rules"] {
+        let (root, base) = fixture();
+        let draft = edit(&base, Resource::Rules);
+        let error = deploy_checked(
+            &draft,
+            false,
+            || Ok(true),
+            forbidden,
+            forbidden,
+            Resource::write,
+            |_| {
+                fs::write(root.path().join(path), "updated elsewhere")?;
+                Ok(None)
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("conflict"));
+        assert!(!root.path().join("private").exists());
+        assert_eq!(
+            fs::read(root.path().join(path)).unwrap(),
+            b"updated elsewhere"
+        );
+    }
+}
+
+#[test]
+fn local_grammar_blocks_invalid_sets_and_unsupported_features() {
+    let (root, mut base) = fixture();
+    base.daemon_version = Version::Release {
+        major: 1,
+        minor: 4,
+        patch: 0,
+    };
+    for text in [
+        "%ids=0,\nallow perm=open all : all",
+        "%languages=text/plain\n%languages+=text/x-test\nallow perm=open all : all",
+    ] {
+        let draft = rules_edit(&base, text);
+        assert_eq!(pending_resources(&draft).unwrap(), ["rules"]);
+        assert!(deployment_plan(&draft).is_err());
+        assert!(no_writes(&draft).is_err());
+        assert!(!root.path().join("private").exists());
+    }
+}
+
+#[test]
+fn changed_fragments_are_staged_and_rollback_checks_original_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    let (root, mut base) = fixture();
+    let dir = root.path().join("rules.d");
+    let vendor = dir.join("base.rules");
+    let local = dir.join("local.rules");
+    fs::write(dir.join(".hidden.rules"), "private").unwrap();
+    fs::write(&local, "# header\nallow perm=any all : all").unwrap();
+    fs::set_permissions(&local, fs::Permissions::from_mode(0o640)).unwrap();
+    let inode = |p: &Path| fs::metadata(p).unwrap().ino();
+    let vendor_ino = inode(&vendor);
+    let old_ino = inode(&local);
+    reload_rules(&mut base);
+    let draft = rules_edit(
+        &base,
+        &base
+            .rules_db
+            .editor_text()
+            .replace("# header\nallow", "# header\ndeny"),
+    );
+    let expected = draft.rules_db.compiled().unwrap();
+    deploy_checked(
+        &draft,
+        false,
+        || Ok(false),
+        forbidden,
+        forbidden,
+        Resource::write,
+        |bytes| {
+            assert_eq!(bytes, expected);
+            Ok(Some("No --check-rules".into()))
+        },
+    )
+    .unwrap();
+    assert!(rules_publication_warning(&draft)
+        .unwrap()
+        .unwrap()
+        .contains("--check-rules"));
+    assert!(pending_resources(&draft).unwrap().is_empty());
+    assert_eq!(
+        fs::read(root.path().join("compiled.rules")).unwrap(),
+        expected
+    );
+    assert_eq!(
+        fs::read(&local).unwrap(),
+        b"# header\ndeny perm=any all : all"
+    );
+    assert_eq!(local.metadata().unwrap().mode() & 0o777, 0o640);
+    assert_ne!(inode(&local), old_ino);
+    assert_eq!(inode(&vendor), vendor_ino);
+    assert_eq!(fs::read(dir.join(".hidden.rules")).unwrap(), b"private");
+    deploy_checked(
+        &base,
+        true,
+        || Ok(false),
+        forbidden,
+        forbidden,
+        Resource::write,
+        |bytes| {
+            assert_eq!(bytes, base.rules_db.compiled().unwrap());
+            Ok(None)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(&local).unwrap(),
+        b"# header\nallow perm=any all : all"
+    );
+    assert!(!root.path().join("compiled.rules").exists());
+    assert_eq!(inode(&vendor), vendor_ino);
+    assert_eq!(rules_publication_warning(&base).unwrap(), None);
+}
+
+#[test]
+fn native_recompilation_must_match_the_entire_candidate() {
+    let (root, base) = fixture();
+    let draft = edit(&base, Resource::Rules);
+    let err = deploy_checked(
+        &draft,
+        false,
+        || Ok(true),
+        || Ok(()),
+        || {
+            fs::write(
+                root.path().join("compiled.rules"),
+                base.rules_db.compiled()?,
+            )?;
+            Ok(())
+        },
+        Resource::write,
+        |_| Ok(None),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("conflict"));
+    assert!(is_stale(&draft));
+}
+
+#[test]
+fn refuse_shadowed_fragments_but_support_standalone_legacy_file() {
+    let (root, mut base) = fixture();
+    let legacy = root.path().join("fapolicyd.rules");
+    fs::write(&legacy, "allow perm=any all : all").unwrap();
+    reload_rules(&mut base);
+    let text = "[fapolicyd.rules]\n# legacy\ndeny perm=any all : all";
+    assert!(no_writes(&rules_edit(&base, text))
+        .unwrap_err()
+        .to_string()
+        .contains("Conflicting"));
+    fs::remove_file(root.path().join("rules.d/base.rules")).unwrap();
+    reload_rules(&mut base);
+    let draft = rules_edit(&base, text);
+    deploy_checked(
+        &draft,
+        false,
+        || Ok(false),
+        forbidden,
+        forbidden,
+        Resource::write,
+        |bytes| {
+            assert_eq!(bytes, b"# legacy\ndeny perm=any all : all");
+            Ok(None)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(&legacy).unwrap(),
+        b"# legacy\ndeny perm=any all : all"
+    );
+    assert!(!root.path().join("compiled.rules").exists());
+    assert_eq!(
+        fs::read_dir(root.path().join("rules.d")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn no_fragments_leaves_compiled_output_untouched() {
+    let (root, mut base) = fixture();
+    let compiled = root.path().join("compiled.rules");
+    fs::write(&compiled, "allow perm=any all : all").unwrap();
+    fs::remove_file(root.path().join("rules.d/base.rules")).unwrap();
+    reload_rules(&mut base);
+    let draft = edit(&base, Resource::Rules);
+    assert!(no_writes(&draft)
+        .unwrap_err()
+        .to_string()
+        .contains("No source fragments"));
+    assert_eq!(fs::read(compiled).unwrap(), b"allow perm=any all : all");
+    assert!(!root.path().join("private").exists());
 }

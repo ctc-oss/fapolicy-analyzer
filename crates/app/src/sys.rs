@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use fapolicy_daemon::svc::{wait_for_service, Handle, State as ServiceState};
 use fapolicy_trust::source::TrustSource;
 
-use crate::snapshot::{backup, Snapshot, Source};
+use crate::snapshot::{backup, Snapshot, Source, StagedRules};
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -74,7 +74,12 @@ impl Resource {
         match self {
             Self::Configuration => Source::File(cfg.config_file_path.clone().into()),
             Self::Filter => Source::File(cfg.trust_filter_conf_path.clone().into()),
-            Self::Rules if Path::new(&cfg.rules_file_path).is_dir() => {
+            Self::Rules
+                if Path::new(&cfg.rules_file_path).is_dir()
+                    || Path::new(&cfg.rules_file_path)
+                        .file_name()
+                        .is_some_and(|n| n == "rules.d") =>
+            {
                 Source::Rules(cfg.rules_file_path.clone().into())
             }
             Self::Rules => Source::File(cfg.rules_file_path.clone().into()),
@@ -137,9 +142,12 @@ impl Resource {
                 true
             }
             Self::Rules => {
-                !state.rules_db.is_empty_rules()
-                    && state.rules_db.rules().iter().all(|r| r.valid)
-                    && state.rules_db.sets().iter().all(|s| s.valid)
+                base.files.rule_target(&state.rules_db)?;
+                if let Some(error) = state.rules_db.validation_error() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, error).into());
+                }
+                state.rules_db.compiled()?;
+                true
             }
             Self::Trust => {
                 state.trust_db.ensure_complete()?;
@@ -174,6 +182,7 @@ impl Resource {
                     Some(primary),
                 )?);
             }
+            Source::Rules(_) if state.rules_db.is_legacy() => (),
             Source::Rules(dir) => {
                 for (origin, _) in model {
                     if Path::new(origin).file_name() != Some(origin.as_ref())
@@ -189,7 +198,7 @@ impl Resource {
         Ok(files.into_iter().collect())
     }
 
-    fn write(self, state: &State) -> Result<(), Error> {
+    fn write(self, state: &State, staged: Option<StagedRules>) -> Result<(), Error> {
         let cfg = &state.config.system;
         match self {
             Self::Configuration => fapolicy_daemon::conf::write::db(
@@ -202,10 +211,10 @@ impl Resource {
                 Path::new(&cfg.trust_filter_conf_path),
             )
             .map_err(Error::WriteFilterFail),
-            Self::Rules => {
-                fapolicy_rules::write::db(&state.rules_db, Path::new(&cfg.rules_file_path))
-                    .map_err(Error::WriteRulesFail)
-            }
+            Self::Rules => staged
+                .ok_or(Error::Invalid("staged rules"))?
+                .publish()
+                .map_err(Error::WriteRulesFail),
             Self::Trust => fapolicy_trust::write::publish(
                 &state.trust_db,
                 Path::new(&cfg.trust_dir_path),
@@ -243,6 +252,7 @@ struct Published {
 #[derive(Default)]
 struct Journal {
     revision: u64,
+    rules_warning: Option<String>,
     current: BTreeMap<Resource, Published>,
     previous: BTreeMap<Resource, Published>,
     unavailable: BTreeMap<Resource, String>,
@@ -410,6 +420,28 @@ pub fn trust_source_errors(state: &State) -> Vec<String> {
     errors
 }
 
+/// Cheap edit intent for the toolbar. Publication independently validates
+/// each model against the selected target and the original disk snapshots.
+pub fn pending_resources(state: &State) -> Result<Vec<&'static str>, Error> {
+    let journal = state.history.lock()?;
+    Ok(state
+        .history
+        .edited
+        .iter()
+        .filter(|key| {
+            journal
+                .current
+                .get(key)
+                .is_none_or(|base| key.model(state) != base.model)
+        })
+        .map(|key| key.name())
+        .collect())
+}
+
+pub fn rules_publication_warning(state: &State) -> Result<Option<String>, Error> {
+    Ok(state.history.lock()?.rules_warning.clone())
+}
+
 pub fn deployment_plan(state: &State) -> Result<Vec<&'static str>, Error> {
     let journal = state.history.lock()?;
     Ok(plan(state, &journal, false)?
@@ -463,9 +495,52 @@ fn deploy(
     is_active: impl FnOnce() -> Result<bool, Error>,
     stop: impl FnOnce() -> Result<(), Error>,
     restart: impl FnOnce() -> Result<(), Error>,
-    mut write: impl FnMut(Resource, &State) -> Result<(), Error>,
+    write: impl FnMut(Resource, &State, Option<StagedRules>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    deploy_checked(
+        state,
+        rollback,
+        is_active,
+        stop,
+        restart,
+        write,
+        fapolicy_daemon::cli::check_rules_candidate,
+    )
+}
+
+fn rule_diagnostic(state: &State, error: io::Error) -> io::Error {
+    // Keep the complete native message even if its format is unfamiliar.
+    let detail = error.to_string();
+    let line = detail.split("line").skip(1).find_map(|tail| {
+        let digits = tail
+            .trim_start_matches([' ', ':'])
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?;
+        digits.parse::<usize>().ok()
+    });
+    if let Some(number) = line {
+        if let Ok(map) = state.rules_db.locations() {
+            if let Some((_, origin, line, _)) =
+                map.iter().find(|(compiled, ..)| *compiled == number)
+            {
+                return io::Error::new(error.kind(), format!("{origin}:{line}: {detail}"));
+            }
+        }
+    }
+    error
+}
+
+fn deploy_checked(
+    state: &State,
+    rollback: bool,
+    is_active: impl FnOnce() -> Result<bool, Error>,
+    stop: impl FnOnce() -> Result<(), Error>,
+    restart: impl FnOnce() -> Result<(), Error>,
+    mut write: impl FnMut(Resource, &State, Option<StagedRules>) -> Result<(), Error>,
+    native: impl FnOnce(&[u8]) -> io::Result<Option<String>>,
 ) -> Result<(), Error> {
     let mut journal = state.history.lock()?;
+    journal.rules_warning = None;
     let changes = plan(state, &journal, rollback)?;
     if changes.is_empty() {
         return Ok(());
@@ -474,7 +549,33 @@ fn deploy(
     // The packaged service runs fagenrules on every start. Also protect
     // those inputs when an unrelated edit requires a restart.
     let active = is_active()?;
-    let watch_rules = active && !changes.iter().any(|change| change.key == Resource::Rules);
+    let publish_rules = changes.iter().any(|change| change.key == Resource::Rules);
+    let watch_rules = active && !publish_rules;
+    let mut staged = None;
+    let checked = if publish_rules {
+        let before = &journal.current[&Resource::Rules];
+        if rollback {
+            Resource::Rules.validate(state, before)?;
+        }
+        let bytes = state.rules_db.checked_candidate(state.rules_target())?;
+        let warning = native(&bytes).map_err(|e| rule_diagnostic(state, e))?;
+        // The native check may have taken seconds. Do not back up or
+        // publish a policy whose inputs changed during that window.
+        before.files.check()?;
+        let prior = rollback.then(|| &journal.previous[&Resource::Rules].files);
+        staged = Some(
+            before
+                .files
+                .stage_rules(&state.rules_db, &bytes, prior, active)?,
+        );
+        journal.rules_warning =
+            warning.map(|reason| format!("{reason}. Rules checked with the local grammar only."));
+        Some(bytes)
+    } else if watch_rules {
+        state.rules_db.compiled().ok()
+    } else {
+        None
+    };
     let compilation = if watch_rules {
         let files = &journal
             .current
@@ -520,14 +621,26 @@ fn deploy(
             let key = change.key;
             let before = &journal.current[&key].files;
             before.check()?;
-            if rollback {
+            if key == Resource::Rules {
+                if rollback {
+                    staged
+                        .take()
+                        .ok_or(Error::Invalid("staged rules"))?
+                        .publish()?;
+                } else {
+                    write(key, state, staged.take())?;
+                }
+            } else if rollback {
                 journal.previous[&key].files.restore(before)?;
             } else {
-                write(key, state)?;
+                write(key, state, None)?;
             }
             let files = key
                 .source(&state.config.system, state.history.skip_temporary)
                 .read()?;
+            if key == Resource::Rules && (active || !rollback) {
+                files.verify_rules(&state.rules_db, checked.as_deref())?;
+            }
             published.insert(
                 key,
                 Published {
@@ -560,7 +673,7 @@ fn deploy(
         for updated in published.values_mut().chain(inputs) {
             updated
                 .files
-                .after_restart()
+                .after_restart(checked.as_deref())
                 .map_err(|e| Error::Recovery(Box::new(e.into()), recovery.clone()))?;
         }
     }

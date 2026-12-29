@@ -39,6 +39,7 @@ from fapolicy_analyzer.redux import (
     of_init_feature,
     of_type,
 )
+from fapolicy_analyzer.ui.deployment_task import deployment_task
 from fapolicy_analyzer.ui.actions import (
     APPLY_CHANGESETS,
     DEPLOY_SYSTEM,
@@ -238,14 +239,17 @@ def create_system_feature(
             logging.getLogger(__name__).exception("Request %s failed", action.type)
             return error_deploying_system(str(error))
 
-    def _deploy_system(_: Action) -> Action:
-        if not _system.deployment_plan():
-            return system_deployed()
+    def _publish(system: System) -> None:
+        if not system.deployment_plan():
+            return
         if not fapd_dbase_snapshot():
             logging.warning(
                 "Fapolicyd pre-deploy backup failed, continuing with deployment."
             )
-        _system.deploy()
+        system.deploy()
+
+    def _deploy_system(_: Action) -> Action:
+        deployment_task(partial(_publish, _system))
         return system_deployed()
 
     def _set_checkpoint(action: Action) -> Action:
@@ -254,7 +258,7 @@ def create_system_feature(
         return system_checkpoint_set(_checkpoint)
 
     def _restore_checkpoint(action: Action) -> Action:
-        rollback_fapolicyd(_checkpoint)
+        deployment_task(partial(rollback_fapolicyd, _checkpoint))
         # A pending trust edit can fail to read a file after rollback. Keep the
         # old draft and its edit queue intact until all changes replay.
         try:
