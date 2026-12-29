@@ -8,9 +8,9 @@
 
 use crate::error::Error;
 use crate::event::Event;
-use crate::util::{audit_get_int, audit_get_str};
 use crate::{
-    auparse_destroy, auparse_get_time, auparse_get_type, auparse_next_event, auparse_state_t,
+    auparse_destroy, auparse_first_record, auparse_get_type, auparse_next_event,
+    auparse_next_record, auparse_state_t,
 };
 use std::ptr::NonNull;
 
@@ -22,18 +22,45 @@ impl Cursor {
     pub fn new(au: NonNull<auparse_state_t>) -> Self {
         Cursor { au }
     }
+
+    /// Scan all records in each linked event before deciding to skip it.
+    /// Only copy matching groups, which are rare on a system audit log.
+    pub fn next_matching(
+        &mut self,
+        keep: impl Fn(u32) -> bool,
+        skipped: &mut usize,
+    ) -> Result<Option<Event>, Error> {
+        let au = self.au.as_ptr();
+        // SAFETY: this cursor owns the live auparse handle. No native
+        // references escape a call or survive a move to the next event.
+        unsafe {
+            loop {
+                match auparse_next_event(au) {
+                    1 => (),
+                    0 => return Ok(None),
+                    _ => return Err(Error::GeneralFail("Failed to read audit event".into())),
+                }
+                if auparse_first_record(au) == 1 {
+                    loop {
+                        if keep(auparse_get_type(au) as u32) {
+                            return Ok(Some(Event::new(self.au)));
+                        }
+                        if auparse_next_record(au) != 1 {
+                            break;
+                        }
+                    }
+                }
+                *skipped += 1;
+            }
+        }
+    }
 }
 
 impl Iterator for Cursor {
     type Item = Event;
 
     fn next(&mut self) -> Option<Self::Item> {
-        unsafe {
-            match auparse_next_event(self.au.as_ptr()) {
-                1 => Some(Event::new(self.au)),
-                _ => None,
-            }
-        }
+        self.next_matching(|_| true, &mut 0).ok().flatten()
     }
 }
 

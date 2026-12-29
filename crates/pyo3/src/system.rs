@@ -231,18 +231,13 @@ impl PySystem {
         Ok(self.event_log(xs))
     }
 
-    /// Parse events from the kernel audit log
-    fn load_auditlog(&self) -> PyResult<PyEventLog> {
+    /// Read linked FANOTIFY decisions from system logs or an audit file.
+    #[pyo3(signature = (path=None))]
+    fn load_auditlog(&self, path: Option<String>) -> PyResult<PyEventLog> {
         log::debug!("load_auditlog");
-        let xs = events::read::from_auditlog()
+        let report = events::audit::import(path)
             .map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
-        Ok(PyEventLog::new(
-            Import {
-                events: xs,
-                ..Default::default()
-            },
-            self.rs.trust_db.clone(),
-        ))
+        Ok(self.event_log(report))
     }
 
     /// Reuse the target version observed at load time without running a
