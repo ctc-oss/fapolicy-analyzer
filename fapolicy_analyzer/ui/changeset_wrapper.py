@@ -149,12 +149,24 @@ class RuleChangeset(Changeset[str]):
 class TrustChangeset(Changeset[Dict[str, str]]):
     def __init__(self):
         self.__wrapped = fapolicy_analyzer.Changeset()
+        self._edits = []
 
-    def add(self, change: str):
-        self.__wrapped.add_trust(change)
+    def add(self, change: str, destination=None):
+        if destination is None:
+            self.__wrapped.add_trust(change)
+        else:
+            self.__wrapped.add_trust(change, destination)
+        self._edits.append((change, "Add", destination))
 
-    def delete(self, change: str):
-        self.__wrapped.del_trust(change)
+    def delete(self, change: str, destination=None):
+        if destination is None:
+            self.__wrapped.del_trust(change)
+        else:
+            self.__wrapped.del_trust(change, destination)
+        self._edits.append((change, "Del", destination))
+
+    def edits(self):
+        return tuple(self._edits)
 
     def action_map(self) -> Dict[str, str]:
         return self.__wrapped.get_path_action_map()
@@ -163,20 +175,25 @@ class TrustChangeset(Changeset[Dict[str, str]]):
         return system.apply_changeset(self.__wrapped)
 
     def serialize(self) -> Dict[str, str]:
-        return {
-            "type": "trust",
-            "data": changeset_dict_to_json(self.__wrapped.get_path_action_map()),
-        }
+        data = self.action_map()
+        if any(dest is not None for _, _, dest in self._edits) or len(data) != len(self._edits):
+            data = {"version": 2, "edits": self._edits}
+        return {"type": "trust", "data": changeset_dict_to_json(data)}
 
     @staticmethod
     def deserialize(d) -> "TrustChangeset":
-        tcs = TrustChangeset()
         if isinstance(d, str):
             d = json.loads(d)
-        for path, action in d.items():
+        if d.get("version") == 2:
+            edits = d["edits"]
+        else:
+            edits = [(path, action, None) for path, action in d.items()]
+        tcs = TrustChangeset()
+        for path, action, destination in edits:
             if action == "Add":
-                tcs.add(path)
+                tcs.add(path, destination)
             elif action == "Del":
-                tcs.delete(path)
-
+                tcs.delete(path, destination)
+            else:
+                raise ValueError("Unsupported trust action")
         return tcs

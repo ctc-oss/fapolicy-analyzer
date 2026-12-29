@@ -161,6 +161,15 @@ impl Default for PyChangeset {
     }
 }
 
+impl PyChangeset {
+    pub fn add_trust(&mut self, path: &str) {
+        self.rs.add(path)
+    }
+    pub fn del_trust(&mut self, path: &str) {
+        self.rs.del(path)
+    }
+}
+
 #[pymethods]
 impl PyChangeset {
     #[new]
@@ -168,12 +177,20 @@ impl PyChangeset {
         PyChangeset::default()
     }
 
-    pub fn add_trust(&mut self, path: &str) {
-        self.rs.add(path)
+    #[pyo3(name = "add_trust", signature = (path, destination=None))]
+    fn py_add_trust(&mut self, path: &str, destination: Option<&str>) {
+        match destination {
+            Some(name) => self.rs.add_to(path, name),
+            None => self.add_trust(path),
+        }
     }
 
-    pub fn del_trust(&mut self, path: &str) {
-        self.rs.del(path)
+    #[pyo3(name = "del_trust", signature = (path, destination=None))]
+    fn py_del_trust(&mut self, path: &str, destination: Option<&str>) {
+        match destination {
+            Some(name) => self.rs.del_from(path, name),
+            None => self.del_trust(path),
+        }
     }
 
     pub fn len(&self) -> usize {

@@ -94,7 +94,9 @@ class ConfirmDeploymentDialog(UIBuilderWidget):
             actions = {"Add": CHANGESET_ACTION_ADD_TRUST, "Del": CHANGESET_ACTION_DEL_TRUST}
             for change in changesets:
                 if isinstance(change, TrustChangeset):
-                    for path, action in sorted(change.action_map().items()):
+                    for path, action, destination in change.edits():
+                        if destination:
+                            path = f"{path}  [trust.d/{destination}]"
                         store.append((actions.get(action, _("Edit Trust")), path))
             if not len(store):
                 store.append((_("Edit Trust"), _("File trust")))

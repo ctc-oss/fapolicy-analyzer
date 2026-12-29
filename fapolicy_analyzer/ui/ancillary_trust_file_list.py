@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os.path
+from locale import gettext as _
 from types import SimpleNamespace
 
 import gi
@@ -32,7 +33,9 @@ class AncillaryTrustFileList(TrustFileList):
     def __init__(self, trust_func):
         self.__changes_column: Gtk.TreeViewColumn = None
         self.__changeset_map = {}
-        addBtn = AddFileButton()
+        self.directory = None
+        self.add_button = addBtn = AddFileButton()
+        addBtn.fragments = []
         addBtn.files_added += self.on_addBtn_files_added
 
         super().__init__(trust_func, self.__status_markup, addBtn.get_ref())
@@ -54,38 +57,51 @@ class AncillaryTrustFileList(TrustFileList):
             text=6,
         )
         self.__changes_column.set_sort_column_id(6)
-        return [self.__changes_column, *super()._columns()]
+        origin = Gtk.TreeViewColumn(_("Source"), Gtk.CellRendererText(), text=7)
+        origin.set_sort_column_id(7)
+        return [self.__changes_column, *super()._columns(), origin]
+
+    def destination(self, record):
+        source = getattr(record, "source", None)
+        if source == "Primary":
+            return ""
+        if isinstance(source, str) and self.directory:
+            return os.path.relpath(source, self.directory)
+        return getattr(record, "destination", None) if isinstance(record, SimpleNamespace) else None
 
     def _row_data(self, data):
         base_data = super()._row_data(data)
+        name = self.destination(data)
+        action = self.__changeset_map.get((data.path, name), self.__changeset_map.get((data.path, None)))
         changes = (
             strings.CHANGESET_ACTION_ADD
-            if self.__changeset_map.get(data.path) == "Add"
+            if action == "Add"
             else ""
         )
-        return [*base_data, changes]
+        return [*base_data, changes, name or _("Primary")]
 
     def set_changesets(self, changesets):
         # The last queued trust action for each path wins.
         actions = {}
         for change in changesets or []:
             if isinstance(change, TrustChangeset):
-                actions.update(change.action_map())
+                for path, action, name in change.edits():
+                    actions[path, name] = action
         self.__changeset_map = actions
 
     def init_list(self, count_of_trust_entries):
-        store = Gtk.ListStore(str, str, str, object, str, str, str)
+        store = Gtk.ListStore(str, str, str, object, str, str, str, str)
         self.load_store(count_of_trust_entries, store)
 
     def load_store(self, count_of_trust_entries, store):
         self.__changes_column.set_visible(bool(self.__changeset_map))
 
-        for pth, action in self.__changeset_map.items():
+        for (pth, name), action in self.__changeset_map.items():
             if action != "Del":
                 continue
             file_exists = os.path.isfile(pth)
             status = "d" if file_exists else "u"
-            data = SimpleNamespace(path=pth, status=status)
+            data = SimpleNamespace(path=pth, status=status, destination=name)
             secs_epoch = int(os.path.getmtime(pth)) if file_exists else None
             date_time = epoch_to_string(secs_epoch)
             store.append(
@@ -97,12 +113,13 @@ class AncillaryTrustFileList(TrustFileList):
                     Colors.WHITE,
                     Colors.BLACK,
                     strings.CHANGESET_ACTION_DEL,
+                    _("Automatic") if name is None else name or _("Primary"),
                 ]
             )
 
         # The loader counts all rows, including deletions absent from the draft.
         super().load_store(count_of_trust_entries + len(store), store)
 
-    def on_addBtn_files_added(self, files):
+    def on_addBtn_files_added(self, files, *destination):
         if files:
-            self.files_added(files)
+            self.files_added(files, *destination)

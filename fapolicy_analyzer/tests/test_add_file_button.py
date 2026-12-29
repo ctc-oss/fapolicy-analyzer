@@ -43,7 +43,6 @@ def test_fires_files_added(widget, mocker):
         "fapolicy_analyzer.ui.add_file_button.FileChooserDialog.get_filenames",
         return_value=["foo"],
     )
-    mocker.patch("fapolicy_analyzer.ui.add_file_button.path.isfile", return_value=True)
     mockHandler = MagicMock()
     widget.files_added += mockHandler
     addBtn = widget.get_ref()
@@ -61,7 +60,6 @@ def test_fires_files_w_spaces_added(widget, mocker):
         "fapolicy_analyzer.ui.add_file_button.FileChooserDialog.get_filenames",
         return_value=["/tmp/a file name with spaces"],
     )
-    mocker.patch("fapolicy_analyzer.ui.add_file_button.path.isfile", return_value=True)
     mocker.patch(
         "fapolicy_analyzer.ui.add_file_button.Gtk.MessageDialog.run",
         return_value=Gtk.ResponseType.OK,
@@ -71,6 +69,20 @@ def test_fires_files_w_spaces_added(widget, mocker):
     addBtn = widget.get_ref()
     addBtn.set_parent(Gtk.Window())
     addBtn.clicked()
-    assert (
-        not mockHandler.called
-    ), "Callback should not be invoked; Filepath w/spaces should be filtered out"
+    mockHandler.assert_called_once_with(["/tmp/a file name with spaces"])
+
+
+def test_add_to_fragment(widget, mocker):
+    widget.fragments = ["nested/site"]
+    handler = MagicMock()
+    widget.files_added += handler
+
+    def choose(dialog):
+        choice = dialog.get_extra_widget().get_children()[1]
+        choice.set_active(1)
+        return ["/tmp/two words", "/tmp/unavailable"]
+
+    mocker.patch("fapolicy_analyzer.ui.add_file_button.FileChooserDialog.get_filenames", choose)
+    widget.get_ref().set_parent(Gtk.Window())
+    widget.get_ref().clicked()
+    handler.assert_called_once_with(["/tmp/two words", "/tmp/unavailable"], "nested/site")

@@ -13,9 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import logging
-import re
-from os import path
+from locale import gettext as _
 
 import gi
 from fapolicy_analyzer.events import Events
@@ -34,6 +32,7 @@ class AddFileButton(UIBuilderWidget, Events):
     def __init__(self):
         UIBuilderWidget.__init__(self)
         Events.__init__(self)
+        self.fragments = None
         self.dialog = self.get_object("fileChooserDialog")
 
     def addFileButton_clicked(self, *args):
@@ -42,36 +41,25 @@ class AddFileButton(UIBuilderWidget, Events):
             parent=self.get_ref().get_toplevel(),
             action_button=Gtk.STOCK_ADD,
         )
-        files = [f for f in fcd.get_filenames() if path.isfile(f)]
-
-        # -- Filter to address fapolicyd embedded whitespace in path issue
-        # fapolicyd issue 109:Files and Directories with spaces in the name
-        #
-        # Detect and remove file paths w/embedded spaces. Alert user w/dlg
-        logging.info("Filtering out paths with embedded whitespace")
-        listAccepted = [e for e in files if not re.search(r"\s", e)]
-        listRejected = [e for e in files if re.search(r"\s", e)]
-        if listRejected:
-            dlgWhitespaceInfo = Gtk.MessageDialog(
-                transient_for=self.get_ref().get_toplevel(),
-                flags=0,
-                message_type=Gtk.MessageType.INFO,
-                buttons=Gtk.ButtonsType.OK,
-                text=strings.WHITESPACE_WARNING_DIALOG_TITLE,
-            )
-
-            # Convert list of paths to a single string
-            strListRejected = "\n".join(listRejected)
-
-            dlgWhitespaceInfo.format_secondary_text(
-                strings.WHITESPACE_WARNING_DIALOG_TEXT + strListRejected
-            )
-            dlgWhitespaceInfo.run()
-            dlgWhitespaceInfo.destroy()
-        files = listAccepted
-        #     Remove this filter block if fapolicyd bug #TBD is fixed
-        # ----------------------------------------------------------------
-
+        if self.fragments is not None:
+            box = Gtk.Box(spacing=8)
+            box.pack_start(Gtk.Label(label=_("Trust destination")), False, False, 0)
+            choice = Gtk.ComboBoxText.new_with_entry()
+            choice.append_text(_("Primary trust file"))
+            for name in self.fragments:
+                choice.append_text(name)
+            choice.set_active(0)
+            choice.set_tooltip_text(_("Select a file or enter a new name in trust.d"))
+            box.pack_start(choice, True, True, 0)
+            box.show_all()
+            fcd.set_extra_widget(box)
+        # Validate the entire selection in the transactional Rust changeset.
+        files = fcd.get_filenames()
         if files:
-            self.files_added(files)
+            if self.fragments is None:
+                self.files_added(files)
+            else:
+                name = "" if choice.get_active() == 0 else choice.get_active_text()
+                if name or choice.get_active() == 0:
+                    self.files_added(files, name)
         fcd.destroy()

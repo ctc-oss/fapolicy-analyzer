@@ -38,7 +38,7 @@ pub enum Status {
 
 /// check status of trust against the filesystem
 pub fn check(t: &Trust) -> Result<Status, Error> {
-    match File::open(&t.path) {
+    match crate::read::open_regular(std::path::Path::new(&t.path), true) {
         Ok(f) => match collect_actual(&f) {
             Ok(act) if act.hash == t.hash && act.size == t.size => {
                 Ok(Status::Trusted(t.clone(), act))
@@ -64,4 +64,30 @@ fn collect_actual(file: &File) -> Result<Actual, Error> {
             .map_err(|_| MetaError("failed to convert to epoch seconds".into()))?
             .as_secs(),
     })
+}
+
+/// Reject a moving target, including a path that was replaced during a read.
+pub(crate) fn ensure_unchanged(
+    path: &str,
+    before: &std::fs::Metadata,
+    file: &File,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let id = |m: &std::fs::Metadata| {
+        (
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        )
+    };
+    if id(before) != id(&file.metadata()?) || id(before) != id(&std::fs::metadata(path)?) {
+        return Err(std::io::Error::other(format!(
+            "File changed while reading {path}"
+        )));
+    }
+    Ok(())
 }

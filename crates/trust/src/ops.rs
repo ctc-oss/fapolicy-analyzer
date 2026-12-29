@@ -8,13 +8,15 @@
 
 use fapolicy_util::sha::sha256_digest;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::BufReader;
+use std::io;
+use std::io::{BufReader, Read};
+use std::path::Path;
 
 use crate::db::{Rec, DB};
 use crate::error::Error;
 use crate::ops::TrustOp::{Add, Del, Ins};
 use crate::source::TrustSource;
+use crate::stat::{Actual, Status};
 use crate::Trust;
 
 #[derive(Clone, Debug)]
@@ -24,38 +26,59 @@ pub enum TrustOp {
     Ins(String, u64, String),
 }
 
+fn origin(
+    db: &DB,
+    path: &str,
+    choice: Option<&str>,
+    directory: &Path,
+) -> Result<TrustSource, Error> {
+    if let Some(name) = choice {
+        if name.is_empty() {
+            return Ok(TrustSource::Ancillary);
+        }
+        let dest = crate::write::fragment(db, directory, name)?;
+        return Ok(TrustSource::DFile(dest.to_string_lossy().into_owned()));
+    }
+    // Legacy changesets have only a path. Never guess between two files.
+    match db.editable_for(path) {
+        [] => {
+            let mut old = db.removed.iter().filter(|(_, p)| p == path);
+            let first = old.next().map(|(source, _)| source.clone());
+            if old.next().is_some() {
+                return Err(io::Error::other("Select the trust source to restore").into());
+            }
+            Ok(first.unwrap_or(TrustSource::Ancillary))
+        }
+        [record] => Ok(record.source.clone().unwrap_or(TrustSource::Ancillary)),
+        _ => {
+            Err(io::Error::other(format!("Multiple trust sources for {path}. Select one.")).into())
+        }
+    }
+}
+
 impl TrustOp {
-    fn run(&self, trust: &mut DB) -> Result<(), Error> {
-        let (Add(path) | Ins(path, _, _) | Del(path)) = self;
-        let origin = match trust.editable_for(path) {
-            [] => TrustSource::Ancillary,
-            [rec] => rec.source.clone().unwrap_or(TrustSource::Ancillary),
-            _ => {
-                return Err(
-                    std::io::Error::other(format!("Multiple trust sources for {path}")).into(),
-                )
+    fn run(&self, trust: &mut DB, choice: Option<&str>, directory: &Path) -> Result<(), Error> {
+        let path = match self {
+            Add(p) | Del(p) | Ins(p, ..) => p,
+        };
+        let source = origin(trust, path, choice, directory)?;
+        let t = match self {
+            Add(path) => {
+                // The observed metadata belongs to the same descriptor as the digest.
+                let (t, actual) = new_trust_record(path)?;
+                let mut rec = Rec::from_source(t.clone(), source);
+                rec.status = Some(Status::Trusted(t, actual));
+                trust.put_source(rec);
+                return Ok(());
+            }
+            Ins(path, size, hash) => Trust::new(path, *size, hash),
+            Del(path) => {
+                trust.remove_source(path, &source);
+                return Ok(());
             }
         };
-        match self {
-            Add(path) => {
-                let t = new_trust_record(path)?;
-                let r = Rec::from_source(t, origin);
-                let r = Rec::status_check(r)?;
-                trust.put_source(r);
-                Ok(())
-            }
-            Ins(path, size, hash) => {
-                let t = Trust::new(path, *size, hash);
-                let r = Rec::from_source(t, origin);
-                let r = Rec::status_check(r)?;
-                trust.put_source(r);
-                Ok(())
-            }
-            Del(path) => {
-                trust.remove_source(path, &origin);
-                Ok(())
-            }
-        }
+        trust.put_source(Rec::status_check(Rec::from_source(t, source))?);
+        Ok(())
     }
 }
 
@@ -74,7 +97,7 @@ pub enum ChangesetErr {
 /// mutable append-only container for change operations
 #[derive(Default, Clone, Debug)]
 pub struct Changeset {
-    changes: Vec<TrustOp>,
+    changes: Vec<(TrustOp, Option<String>)>,
 }
 
 impl Changeset {
@@ -88,22 +111,37 @@ impl Changeset {
     }
 
     /// Discard the draft if an input disappears or cannot be read.
-    pub fn try_apply(&self, mut trust: DB) -> Result<DB, Error> {
+    pub fn try_apply(&self, trust: DB) -> Result<DB, Error> {
+        self.try_apply_in(trust, Path::new(""))
+    }
+
+    pub fn try_apply_in(&self, mut trust: DB, directory: &Path) -> Result<DB, Error> {
         if !self.is_empty() {
             trust.ensure_complete()?;
         }
-        for change in &self.changes {
-            change.run(&mut trust)?;
+        for (change, choice) in &self.changes {
+            change.run(&mut trust, choice.as_deref(), directory)?;
         }
         Ok(trust)
     }
 
     pub fn add(&mut self, path: &str) {
-        self.changes.push(Add(path.to_string()))
+        self.changes.push((Add(path.to_string()), None))
     }
 
     pub fn del(&mut self, path: &str) {
-        self.changes.push(Del(path.to_string()))
+        self.changes.push((Del(path.to_string()), None))
+    }
+
+    /// An empty destination selects the primary file. Fragments are relative to trust.d.
+    pub fn add_to(&mut self, path: &str, destination: &str) {
+        self.changes
+            .push((Add(path.into()), Some(destination.into())))
+    }
+
+    pub fn del_from(&mut self, path: &str, destination: &str) {
+        self.changes
+            .push((Del(path.into()), Some(destination.into())))
     }
 
     pub fn len(&self) -> usize {
@@ -116,18 +154,35 @@ impl Changeset {
 }
 
 pub fn get_path_action_map(cs: &Changeset) -> HashMap<String, String> {
-    cs.changes.iter().map(to_pair).collect()
+    cs.changes.iter().map(|(op, _)| to_pair(op)).collect()
 }
 
-fn new_trust_record(path: &str) -> Result<Trust, Error> {
-    let f = File::open(path)?;
-    let sha = sha256_digest(BufReader::new(&f))?;
+fn new_trust_record(path: &str) -> Result<(Trust, Actual), Error> {
+    if !Path::new(path).is_absolute() || path.contains(['\r', '\n', '\0']) {
+        return Err(io::Error::other("Expected an absolute trust path on one line").into());
+    }
+    let f = crate::read::open_regular(Path::new(path), true)?;
+    let before = f.metadata()?;
+    let mut src = BufReader::new(&f).take(before.len().saturating_add(1));
+    let sha = sha256_digest(&mut src)?;
+    if src.limit() != 1 {
+        return Err(Error::MetaError("File size changed during hashing".into()));
+    }
 
-    Ok(Trust {
-        path: path.to_string(),
-        size: f.metadata()?.len(),
-        hash: sha,
-    })
+    crate::stat::ensure_unchanged(path, &before, &f)?;
+    let last_modified = before
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| Error::MetaError(e.to_string()))?
+        .as_secs();
+    Ok((
+        Trust::new(path, before.len(), &sha),
+        Actual {
+            size: before.len(),
+            hash: sha,
+            last_modified,
+        },
+    ))
 }
 
 pub trait InsChange {
@@ -137,7 +192,7 @@ pub trait InsChange {
 impl InsChange for Changeset {
     fn ins(&mut self, path: &str, size: u64, hash: &str) {
         self.changes
-            .push(Ins(path.to_string(), size, hash.to_string()))
+            .push((Ins(path.to_string(), size, hash.to_string()), None))
     }
 }
 
