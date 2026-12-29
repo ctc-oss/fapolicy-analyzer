@@ -112,6 +112,7 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
         self.__error_rules: Optional[str] = None
         self.__error_text: Optional[str] = None
         self.__loading_rules: bool = False
+        self.__pending_highlight = None
         self.__loading_text: bool = False
         self.__changesets: Sequence[Changeset] = []
         self.__saving: bool = False
@@ -265,6 +266,11 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
         dispatch(modify_rules_text(rules))
 
     def highlight_row_from_data(self, data: Any):
+        if self.__loading_rules:
+            self.__pending_highlight = data
+            return
+        self.__pending_highlight = None
+        self.get_object("ruleNotebook").set_current_page(1)
         self._list_view.highlight_row_from_data(data)
 
     def on_next_system(self, system: Any):
@@ -309,6 +315,8 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
             self.__rules = rules_state.rules
             self._list_view.render_rules(self.__rules)
             self.__status_info.render_rule_status(self.__rules)
+            if self.__pending_highlight is not None:
+                self.highlight_row_from_data(self.__pending_highlight)
 
         # Handle return from loading rule text
         if not text_state.loading and self.__error_text != text_state.error:

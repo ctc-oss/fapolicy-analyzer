@@ -26,7 +26,7 @@ from typing import Optional, Sequence
 import gi
 
 import fapolicy_analyzer.ui.strings as strings
-from fapolicy_analyzer import System, is_audit_available, is_stats_available
+from fapolicy_analyzer import System, is_audit_available, is_stats_available, rule_identity
 
 if is_stats_available():
    from fapolicy_analyzer.ui.stats import StatsViewPage
@@ -472,11 +472,13 @@ class MainWindow(UIConnectedWidget):
 
     def on_syslogMenu_activate(self, *args):
         page = router(PAGE_SELECTION.ANALYZE_SYSLOG, LogType.syslog)
+        page.object_list.rule_view_activate += self.on_rulesAdminMenu_activate
         self.resize_analysis_page(page)
         self.__pack_main_content(page)
 
     def on_auditlogMenu_activate(self, *args):
         page = router(PAGE_SELECTION.ANALYZE_AUDIT, LogType.audit)
+        page.object_list.rule_view_activate += self.on_rulesAdminMenu_activate
         self.resize_analysis_page(page)
         self.__pack_main_content(page)
 
@@ -514,6 +516,15 @@ class MainWindow(UIConnectedWidget):
         self.__pack_main_content(router(PAGE_SELECTION.STATS_VIEW))
 
     def on_rulesAdminMenu_activate(self, *args, **kwargs):
+        if kwargs.get("rule_id") is not None:
+            # The draft may have changed since we imported this log.
+            try:
+                same_policy = self.__system is not None and rule_identity(self.__system) == kwargs.get("policy_identity")
+            except (OSError, RuntimeError, ValueError):
+                same_policy = False
+            if not same_policy:
+                dispatch(add_notification(_("The event does not match the current policy."), NotificationType.WARN))
+                return
         rulesPage = router(PAGE_SELECTION.RULES_ADMIN)
         if kwargs.get("rule_id", None) is not None:
             rulesPage.highlight_row_from_data(kwargs["rule_id"])

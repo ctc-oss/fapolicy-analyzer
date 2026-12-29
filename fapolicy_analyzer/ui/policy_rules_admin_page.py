@@ -14,6 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from functools import partial
+from locale import gettext as _
 from os import path
 from typing import Optional, Sequence
 
@@ -29,6 +30,7 @@ from fapolicy_analyzer.ui.actions import (
     request_groups,
     request_users,
 )
+from fapolicy_analyzer.ui.event_list import EventList
 from fapolicy_analyzer.ui.file_chooser_dialog import FileChooserDialog
 from fapolicy_analyzer.ui.object_list import ObjectList
 from fapolicy_analyzer.ui.store import dispatch, get_system_feature
@@ -39,8 +41,6 @@ from fapolicy_analyzer.ui.strings import (
     GROUPS_LABEL,
     OPEN_FILE_LABEL,
     PARSE_EVENT_LOG_ERROR_MSG,
-    SYSLOG_FORMAT_WARNING,
-    TIME_FORMAT_CONFIG_TITLE,
     USER_LABEL,
     USERS_LABEL,
 )
@@ -54,19 +54,6 @@ from fapolicy_analyzer.util import acl, fs
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # isort: skip
 import time
-
-
-def time_format_config_dlg():
-    dlgTimeFormatConfig = Gtk.Dialog(title=TIME_FORMAT_CONFIG_TITLE)
-    dlgTimeFormatConfig.add_buttons(Gtk.STOCK_OK, Gtk.ResponseType.OK)
-
-    label = Gtk.Label(label=SYSLOG_FORMAT_WARNING)
-    hbox = dlgTimeFormatConfig.get_content_area()
-    label.set_justify(Gtk.Justification.LEFT)
-    hbox.add(label)
-    dlgTimeFormatConfig.show_all()
-    dlgTimeFormatConfig.run()
-    dlgTimeFormatConfig.destroy()
 
 
 class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
@@ -114,7 +101,8 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
         UIPage.__init__(self, actions)
         self.__n_changesets = 0
 
-        self.__log: Optional[Sequence[EventLog]] = None
+        self.__log: Optional[EventLog] = None
+        self.__events = []
         self.__events_loading = False
         self.__users: Sequence[User] = []
         self.__users_loading = False
@@ -150,11 +138,24 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
         )
         object_tabs.append_page(self.object_list.get_ref(), Gtk.Label(label="Object"))
 
+        self.events = EventList(self.object_list.rule_view_activate)
+        self.tabs = Gtk.Notebook()
+        identity = self.get_object("mainPane")
+        self.get_ref().remove(identity)
+        self.tabs.append_page(self.events, Gtk.Label(label=_("All Events")))
+        self.tabs.append_page(identity, Gtk.Label(label=_("By Identity")))
+        self.get_ref().pack_start(self.tabs, True, True, 0)
+        self.tabs.show_all()
+
         self.get_object("delayDisplay").set_text("1 Hour")
         self._time_delay = -1
         self.__time_unit = "2"
         self.__time_number = 1
-        self.when_none = 0
+        self.limit_time = self.get_object("limitTime")
+        # Traditional syslog dates have no year or timezone. Include them
+        # until an explicit absolute time window is requested.
+        self.limit_time.set_active(which_log == LogType.audit)
+        self.limit_time.connect("toggled", self.on_refresh_clicked)
         self.__switchers = [
             self.Switcher(
                 self.get_object("userPanel"),
@@ -296,35 +297,26 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
     def __is_any_data_loading(self):
         return self.__users_loading or self.__groups_loading or self.__events_loading
 
-    def __populate_acls(self, users=None, groups=None):
-        if self.__is_any_data_loading() or not self.__log:
+    def __populate_acls(self, events=None):
+        if self.__is_any_data_loading() or self.__log is None:
             return
 
-        users = users or list(
-            {
-                e.uid: {"id": u.id, "name": u.name}
-                for u in self.__users
-                for e in self.__log.by_user(u.id)
-            }.values()
-        )
+        def principals(accounts, field, label):
+            names = {a.id: a.name for a in accounts}
+            ids = {i for event in rows for i in getattr(event, field)}
+            return [{"id": i, "name": names.get(i, f"{label} {i}")} for i in sorted(ids)]
+
+        rows = self.__events if events is None else events
         self.__populate_list(
             self.user_list,
-            users,
+            principals(self.__users, "uids", "UID"),
             "user",
             True,
             self.user_list.get_selected_row_by_acl_id,
         )
-
-        groups = groups or list(
-            {
-                e.gid: {"id": g.id, "name": g.name}
-                for g in self.__groups
-                for e in self.__log.by_group(g.id)
-            }.values()
-        )
         self.__populate_list(
             self.group_list,
-            groups,
+            principals(self.__groups, "gids", "GID"),
             "group",
             True,
             self.group_list.get_selected_row_by_acl_id,
@@ -335,42 +327,17 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
             self.__populate_list(self.user_list, [], "user")
             self.__populate_list(self.group_list, [], "group")
             return
+        self.__populate_acls(self.__log.by_subject(self.__selection_state["subjects"][-1]))
 
-        last_selection = self.__selection_state["subjects"][-1]
-        users = list(
-            {
-                e.uid: {"id": u.id, "name": u.name}
-                for e in self.__log.by_subject(last_selection)
-                for u in self.__users
-                if e.uid == u.id
-            }.values()
-        )
-        groups = list(
-            {
-                e.gid: {"id": g.id, "name": g.name}
-                for e in self.__log.by_subject(last_selection)
-                for g in self.__groups
-                if e.gid == g.id
-            }.values()
-        )
-
-        self.__populate_acls(users=users, groups=groups)
-
-    def __populate_subjects(self, subjects=None):
-        if self.__users_loading or self.__groups_loading or not self.__log:
+    def __populate_subjects(self, events=None):
+        if self.__is_any_data_loading() or self.__log is None:
             return
 
-        subjects = subjects or list(
-            {
-                e.subject.file: e.subject
-                for s in self.__log.subjects()
-                for e in self.__log.by_subject(s)
-                if e.subject.file
-            }.values()
-        )
+        rows = self.__events if events is None else events
+        subjects = {e.subject.file: e.subject for e in rows if e.subject.file}
         self.__populate_list(
             self.subject_list,
-            subjects,
+            list(subjects.values()),
             "subjects",
             True,
             self.subject_list.get_selected_row_by_file,
@@ -379,55 +346,29 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
         )
 
     def __populate_subjects_from_acl(self):
-        if (
-            self.__selection_state["user"] is None
-            and self.__selection_state["group"] is None
-        ):
+        user, group = self.__selection_state["user"], self.__selection_state["group"]
+        if user is not None:
+            self.__populate_subjects(self.__log.by_user(user))
+        elif group is not None:
+            self.__populate_subjects(self.__log.by_group(group))
+        else:
             self.__populate_list(self.subject_list, [], "subjects")
-            return
-
-        subjects = list(
-            {
-                e.subject.file: e.subject
-                for e in (
-                    self.__log.by_user(self.__selection_state["user"])
-                    if self.__selection_state["user"] is not None
-                    else self.__log.by_group(self.__selection_state["group"])
-                    if self.__selection_state["group"] is not None
-                    else []
-                )
-                if e.subject.file
-            }.values()
-        )
-        self.__populate_subjects(subjects=subjects)
 
     def __populate_objects(self):
-        if self.__selection_state["subjects"] and (
-            self.__selection_state["user"] is not None
-            or self.__selection_state["group"] is not None
-        ):
-            last_subject = self.__selection_state["subjects"][-1]
-            self.when_none = any(
-                [e.when() is None for e in self.__log.by_subject(last_subject)]
-            )
-            data = list(
-                {
-                    e.object.file: {e.rule_id: e.object}
-                    for e in self.__log.by_subject(last_subject)
-                    if e.object.file and (
-                        self.__selection_state["user"] in e.uids
-                        or self.__selection_state["group"] in e.gids
-                    )
-                }.values()
-            )
-
+        user, group = self.__selection_state["user"], self.__selection_state["group"]
+        if self.__selection_state["subjects"] and (user is not None or group is not None):
+            rows = self.__log.by_subject(self.__selection_state["subjects"][-1])
+            # This is the file reconciliation view. Keep observations with no
+            # actionable files in All Events, and retain repeated paths here.
+            data = [
+                e for e in rows if e.object.file and (user in e.uids or group in e.gids)
+            ]
             self.__populate_list(
                 self.object_list,
                 data,
                 "objects",
                 True,
                 self.object_list.get_selected_row_by_file,
-                verified=False,
                 systemTrust=self.__system_trust,
                 ancillaryTrust=self.__ancillary_trust,
             )
@@ -475,43 +416,39 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
         ):
             self.__events_loading = False
             self.__log = eventsState.log
-            tzdelta = int(time.localtime().tm_gmtoff)
-            if self._time_delay < 0:
-                self.__log.begin(int(time.time()) + tzdelta - 3600)
-            else:
-                self.__log.begin(int(time.time()) + tzdelta - self._time_delay)
+            if self.__which_log in (LogType.audit, LogType.syslog):
+                delay = 3600 if self._time_delay < 0 else self._time_delay
+                self.__log.begin(int(time.time()) - delay if self.limit_time.get_active() else None)
+            self.__events = self.__log.all_events()
+            self.events.load(self.__log, self.__events)
             exec_primary_data_func()
 
         if userState.error and not userState.loading and self.__users_loading:
             self.__users_loading = False
+            self.__users = []
+            exec_primary_data_func()
             dispatch(
                 add_notification(
                     GET_USERS_ERROR_MSG,
                     NotificationType.ERROR,
                 )
             )
-        elif (
-            self.__users_loading
-            and not userState.loading
-            and self.__users != userState.users
-        ):
+        elif self.__users_loading and not userState.loading:
             self.__users_loading = False
             self.__users = userState.users
             exec_primary_data_func()
 
         if groupState.error and not groupState.loading and self.__groups_loading:
             self.__groups_loading = False
+            self.__groups = []
+            exec_primary_data_func()
             dispatch(
                 add_notification(
                     GET_GROUPS_LOG_ERROR_MSG,
                     NotificationType.ERROR,
                 )
             )
-        elif (
-            self.__groups_loading
-            and not groupState.loading
-            and self.__groups != groupState.groups
-        ):
+        elif self.__groups_loading and not groupState.loading:
             self.__groups_loading = False
             self.__groups = groupState.groups
             exec_primary_data_func()
@@ -536,9 +473,13 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
             details_func = getattr(acl, f"get_{type}_details", None)
 
             userDetails = self.get_object("userDetails")
-            details = (
-                "\n".join((details_func(id) or "").split(" ")) if details_func else ""
-            )
+            try:
+                value = details_func(id) if details_func else None
+            except (OSError, OverflowError, ValueError):
+                value = None
+            details = "\n".join(value.split(" ")) if value else ""
+            if id is not None and not details:
+                details = _("Local account details unavailable") + f" ({id})"
             userDetails.get_buffer().set_text(details)
 
             if secondary_action:
@@ -584,9 +525,6 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
         def plural(count):
             return "s" if count > 1 else ""
 
-        if self.when_none:
-            time_format_config_dlg()
-
         time_dialog = TimeSelectDialog()
         time_dialog.set_time_unit(self.__time_unit)
         time_dialog.set_time_number(self.__time_number)
@@ -599,9 +537,10 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
             disp_string = f"{self.__time_number} {time_dialog.get_unit_str()}{plural(self.__time_number)}"
             self.get_object("delayDisplay").set_text(disp_string)
 
-            self.__refresh()
-            self.__populate_acls()
-            self.__populate_subjects_from_acl()
+            if self.limit_time.get_active():
+                self.__refresh()
+            else:
+                self.limit_time.set_active(True)
 
     def on_openFileBtn_clicked(self, *args):
         self.__audit_file = self.__get_audit_file()

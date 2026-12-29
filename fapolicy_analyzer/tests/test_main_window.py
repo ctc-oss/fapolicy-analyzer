@@ -290,7 +290,9 @@ def test_opens_profiler_page(mainWindow):
 
 def test_open_rules_admin_with_args(mainWindow, mocker):
     mocker.patch("fapolicy_analyzer.ui.rules.rules_admin_page.get_system_feature")
-    mainWindow.on_rulesAdminMenu_activate(rule_id=0)
+    mocker.patch("fapolicy_analyzer.ui.main_window.rule_identity", return_value="verified")
+    mainWindow._MainWindow__system = MagicMock()
+    mainWindow.on_rulesAdminMenu_activate(rule_id=2, policy_identity="verified")
     content = next(iter(mainWindow.get_object("mainContent").get_children()))
     assert Gtk.Buildable.get_name(content) == "rulesAdminPage"
 
@@ -812,3 +814,12 @@ def test_added_page_specific_toolbar_buttons(mainWindow):
         )
         == 1
     )
+
+
+def test_changed_policy_does_not_navigate(mainWindow, mocker):
+    mocker.patch("fapolicy_analyzer.ui.main_window.rule_identity", return_value="new")
+    router = mocker.patch("fapolicy_analyzer.ui.main_window.router")
+    dispatch = mocker.patch("fapolicy_analyzer.ui.main_window.dispatch")
+    mainWindow.on_rulesAdminMenu_activate(rule_id=3, policy_identity="old")
+    router.assert_not_called()
+    dispatch.assert_called_once()

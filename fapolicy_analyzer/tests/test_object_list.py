@@ -54,6 +54,13 @@ _objects = [
 ]
 
 
+def _events(objects):
+    return [
+        MagicMock(rule_id=ordinal, linked_rule_id=None, policy_identity=None, object=obj)
+        for pair in objects for ordinal, obj in pair.items()
+    ]
+
+
 @pytest.fixture
 def widget():
     return ObjectList()
@@ -67,7 +74,7 @@ def test_loads_store(widget):
     def strip_markup(markup):
         return re.search(r"<b>([A-Z]*)</b>", markup).group(1)
 
-    widget.load_store(_objects)
+    widget.load_store(_events(_objects))
     view = widget.get_object("treeView")
     sortedObjects = sorted(_objects, key=lambda o: next(iter(o.values())).file)
     assert [next(iter(t.values())).trust for t in sortedObjects] == [
@@ -96,50 +103,50 @@ def test_status_markup(widget):
     at_green = f'<span color="{Colors.GREEN}"><u><b>AT</b></u></span>'
 
     # System trust
-    widget.load_store([{0: _mock_object(trust="ST", trust_status="U")}])
+    widget.load_store(_events([{0: _mock_object(trust="ST", trust_status="U")}]))
     assert eq_status(st_red, "AT", "U")
     # System trust
-    widget.load_store([{0: _mock_object(trust="ST", trust_status="T")}])
+    widget.load_store(_events([{0: _mock_object(trust="ST", trust_status="T")}]))
     assert eq_status(st_green, "AT", "U")
     # Ancillary trust, untrusted
-    widget.load_store([{0: _mock_object(trust="AT", trust_status="U")}])
+    widget.load_store(_events([{0: _mock_object(trust="AT", trust_status="U")}]))
     assert eq_status("ST", at_red, "U")
     # Ancillary trust, trusted
-    widget.load_store([{0: _mock_object(trust="AT", trust_status="T")}])
+    widget.load_store(_events([{0: _mock_object(trust="AT", trust_status="T")}]))
     assert eq_status("ST", at_green, "U")
     # Untrusted
-    widget.load_store([{0: _mock_object(trust="U", trust_status="U")}])
+    widget.load_store(_events([{0: _mock_object(trust="U", trust_status="U")}]))
     assert eq_status("ST", "AT", u_green)
     # Bad data
-    widget.load_store([{0: _mock_object(trust="foo")}])
+    widget.load_store(_events([{0: _mock_object(trust="foo")}]))
     assert eq_status("ST", "AT", "U")
     # Empty data
-    widget.load_store([{0: _mock_object()}])
+    widget.load_store(_events([{0: _mock_object()}]))
     assert eq_status("ST", "AT", "U")
     # Lowercase
-    widget.load_store([{0: _mock_object(trust="st", trust_status="u")}])
+    widget.load_store(_events([{0: _mock_object(trust="st", trust_status="u")}]))
     assert eq_status(st_red, "AT", "U")
     # Lowercase
-    widget.load_store([{0: _mock_object(trust="st", trust_status="t")}])
+    widget.load_store(_events([{0: _mock_object(trust="st", trust_status="t")}]))
     assert eq_status(st_green, "AT", "U")
     # Lowercase
-    widget.load_store([{0: _mock_object(trust="at", trust_status="u")}])
+    widget.load_store(_events([{0: _mock_object(trust="at", trust_status="u")}]))
     assert eq_status("ST", at_red, "U")
     # Lowercase
-    widget.load_store([{0: _mock_object(trust="at", trust_status="t")}])
+    widget.load_store(_events([{0: _mock_object(trust="at", trust_status="t")}]))
     assert eq_status("ST", at_green, "U")
 
 
 def test_perm_markup(widget):
     view = widget.get_object("treeView")
     # any
-    widget.load_store([{0: _mock_object(perm="any")}])
+    widget.load_store(_events([{0: _mock_object(perm="any")}]))
     assert view.get_model()[0][6] == "any"
     # open
-    widget.load_store([{0: _mock_object(perm="open")}])
+    widget.load_store(_events([{0: _mock_object(perm="open")}]))
     assert view.get_model()[0][6] == "open"
     # execute
-    widget.load_store([{0: _mock_object(perm="execute")}])
+    widget.load_store(_events([{0: _mock_object(perm="execute")}]))
     assert view.get_model()[0][6] == "execute"
 
 
@@ -152,19 +159,19 @@ def test_access_markup(widget):
     view = widget.get_object("treeView")
 
     # Allowed
-    widget.load_store([{0: _mock_object(access="A")}])
+    widget.load_store(_events([{0: _mock_object(access="A")}]))
     assert eq_access(a_access, "D")
     # Denied
-    widget.load_store([{0: _mock_object(access="D")}])
+    widget.load_store(_events([{0: _mock_object(access="D")}]))
     assert eq_access("A", d_access)
     # Bad data
-    widget.load_store([{0: _mock_object(access="foo")}])
+    widget.load_store(_events([{0: _mock_object(access="foo")}]))
     assert eq_access("A", "D")
     # Empty data
-    widget.load_store([{0: _mock_object()}])
+    widget.load_store(_events([{0: _mock_object()}]))
     assert eq_access("A", "D")
     # Lowercase
-    widget.load_store([{0: _mock_object(access="a")}])
+    widget.load_store(_events([{0: _mock_object(access="a")}]))
     assert eq_access(a_access, "D")
 
 
@@ -172,37 +179,37 @@ def test_path_color(widget):
     view = widget.get_object("treeView")
 
     # Denied
-    widget.load_store([{0: _mock_object(access="D", perm="any")}])
+    widget.load_store(_events([{0: _mock_object(access="D", perm="any")}]))
     assert view.get_model()[0][4] == Colors.LIGHT_RED
     assert view.get_model()[0][5] == Colors.WHITE
     # Full Access
-    widget.load_store([{0: _mock_object(access="A", perm="any")}])
+    widget.load_store(_events([{0: _mock_object(access="A", perm="any")}]))
     assert view.get_model()[0][4] == Colors.ORANGE
     assert view.get_model()[0][5] == Colors.BLACK
     # Partical Access
-    widget.load_store([{0: _mock_object(access="A", perm="any")}])
+    widget.load_store(_events([{0: _mock_object(access="A", perm="any")}]))
     assert view.get_model()[0][4] == Colors.ORANGE
     assert view.get_model()[0][5] == Colors.BLACK
     # Bad data
-    widget.load_store([{0: _mock_object(access="foo")}])
+    widget.load_store(_events([{0: _mock_object(access="foo")}]))
     assert view.get_model()[0][4] == Colors.LIGHT_RED
     assert view.get_model()[0][5] == Colors.WHITE
     # Empty data
-    widget.load_store([{0: _mock_object()}])
+    widget.load_store(_events([{0: _mock_object()}]))
     assert view.get_model()[0][4] == Colors.LIGHT_RED
     assert view.get_model()[0][5] == Colors.WHITE
     # Lowercase
-    widget.load_store([{0: _mock_object(access="a", perm="any")}])
+    widget.load_store(_events([{0: _mock_object(access="a", perm="any")}]))
     assert view.get_model()[0][4] == Colors.ORANGE
     assert view.get_model()[0][5] == Colors.BLACK
 
 
 def test_update_tree_count(widget):
-    widget.load_store([{0: _mock_object()}])
+    widget.load_store(_events([{0: _mock_object()}]))
     label = widget.get_object("treeCount")
     assert label.get_text() == f"1 {FILE_LABEL}"
 
-    widget.load_store([{0: _mock_object()}, {1: _mock_object()}])
+    widget.load_store(_events([{0: _mock_object()}, {1: _mock_object()}]))
     label = widget.get_object("treeCount")
     assert label.get_text() == f"2 {FILES_LABEL}"
 
@@ -211,7 +218,7 @@ def test_fires_file_selection_changed_event(widget):
     mockHandler = MagicMock()
     widget.file_selection_changed += mockHandler
     mockData = _mock_object(file="foo")
-    widget.load_store([{0: mockData}])
+    widget.load_store(_events([{0: mockData}]))
     view = widget.get_object("treeView")
     view.get_selection().select_path(Gtk.TreePath.new_first())
     mockHandler.assert_called_with([mockData])
@@ -220,10 +227,15 @@ def test_fires_file_selection_changed_event(widget):
 def test_shows_rule_view_from_context_menu(widget, mocker):
     mockHandler = MagicMock()
     widget.rule_view_activate += mockHandler
-    widget.load_store(_objects)
+    events = _events(_objects)
+    events[0].linked_rule_id = 7
+    events[0].policy_identity = "verified"
+    widget.load_store(events)
     view = widget.get_object("treeView")
-    # select first item is list
-    view.get_selection().select_path(Gtk.TreePath.new_first())
-    # mock the reconile conext menu item click
-    widget.reconcileContextMenu.get_children()[-1].activate()
-    mockHandler.assert_called_with(rule_id=next(iter(_objects[-1].keys())))
+    view.get_selection().select_path(0)
+    widget.rule_item.activate()
+    mockHandler.assert_not_called()
+    view.get_selection().unselect_all()
+    view.get_selection().select_path(2)
+    widget.rule_item.activate()
+    mockHandler.assert_called_once_with(rule_id=7, policy_identity="verified")
