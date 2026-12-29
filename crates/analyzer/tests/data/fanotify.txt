@@ -1,0 +1,21 @@
+type=SYSCALL msg=audit(1699000000.123:100): arch=c000003e syscall=257 pid=11 ppid=10 uid=4000000000 gid=23 auid=4294967295 ses=5 comm="loader" exe="/usr/bin/loader"
+type=FANOTIFY msg=audit(1699000000.123:100): resp=2 fan_type=1 fan_info=1A subj_trust=1 obj_trust=0
+type=PATH msg=audit(1699000000.123:100): item=0 name="/tmp" nametype=PARENT
+type=PATH msg=audit(1699000000.123:100): item=1 name=2F746D702F612062 nametype=NORMAL
+type=EOE msg=audit(1699000000.123:100):
+type=FANOTIFY msg=audit(1699000001.005:101): resp=1 fan_type=0 fan_info=0 subj_trust=2 obj_trust=2
+type=SYSCALL msg=audit(1699000001.005:101): arch=40000003 syscall=11 pid=10 uid=0 gid=0 exe="/usr/bin/env"
+type=PATH msg=audit(1699000001.005:101): item=0 name="/usr/bin/bash" nametype=NORMAL
+type=EOE msg=audit(1699000001.005:101):
+type=FANOTIFY msg=audit(1699000002.000:102): resp=2
+type=EOE msg=audit(1699000002.000:102):
+type=SYSCALL msg=audit(1699000003.001:103): arch=c000003e syscall=59 pid=999 uid=1 gid=1 exe="/unrelated"
+type=EOE msg=audit(1699000003.001:103):
+type=FANOTIFY msg=audit(1699000004.010:104): resp=oops
+type=EOE msg=audit(1699000004.010:104):
+type=SYSCALL msg=audit(1699000005.000:105): arch=c000003e syscall=123456 pid=12 uid=1000 gid=99 exe="/bin/file"
+type=FANOTIFY msg=audit(1699000005.000:105): resp=2 fan_type=1 fan_info=10 subj_trust=0 obj_trust=1
+type=FANOTIFY msg=audit(1699000005.000:105): resp=7 fan_type=1 fan_info=0 subj_trust=2 obj_trust=2
+type=PATH msg=audit(1699000005.000:105): item=0 name="/one" nametype=NORMAL
+type=PATH msg=audit(1699000005.000:105): item=1 name="/two" nametype=NORMAL
+type=EOE msg=audit(1699000005.000:105):
