@@ -10,16 +10,10 @@ use std::collections::HashMap;
 use std::default::Default;
 use std::path::{Path, PathBuf};
 
-use nom::branch::alt;
-use nom::bytes::complete::tag;
-use nom::character::complete::{space0, space1};
-use nom::combinator::{complete, map, rest};
-use nom::sequence::{separated_pair, tuple};
-use nom::IResult;
 use thiserror::Error;
 
 use crate::filter::parse::Dec::*;
-use crate::filter::Line;
+use crate::filter::{Diagnostic, Line};
 
 /// Errors that can occur in this module
 #[derive(Error, Debug)]
@@ -148,145 +142,153 @@ impl Node {
     }
 }
 
-fn ignored_line(l: &str) -> bool {
-    l.trim_start().starts_with('#') || l.trim().is_empty()
+// filter_load_file numbers root rules at level one and reserves slot zero
+// for its synthetic root. Indentation uses spaces, never tab stops.
+const MAX_FILTER_DEPTH: usize = 64;
+
+struct Rule<'a> {
+    level: usize,
+    path: &'a str,
+    decision: Dec,
 }
 
-/// Parse a Decider from the conf lines
+fn parse_entry(line: &str, last_level: usize) -> Result<Option<Rule<'_>>, Error> {
+    use Error::MalformedDec;
+
+    if line.contains('\0') {
+        return Err(MalformedDec("Embedded NUL in filter".into()));
+    }
+    let body = line.trim_start_matches(' ');
+    if body.is_empty() || body.starts_with('#') {
+        return Ok(None);
+    }
+    let level = line.len() - body.len() + 1;
+    let decision = match body.as_bytes()[0] {
+        b'+' => Inc(0),
+        b'-' => Exc(0),
+        b'\t' => return Err(MalformedDec("Indent filter rules with spaces".into())),
+        _ => return Err(MalformedDec("Expected '+' or '-' before a path".into())),
+    };
+    let Some(rest) = body[1..].strip_prefix([' ', '\t']) else {
+        return Err(MalformedDec(
+            "Separate the marker and path with a space or tab".into(),
+        ));
+    };
+    let path = rest.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+    if path.is_empty() {
+        return Err(MalformedDec("Missing filter path".into()));
+    }
+    if path.split('/').any(|part| part == "..") {
+        return Err(MalformedDec(
+            "Parent directory traversal ('..') in filter path".into(),
+        ));
+    }
+    if level >= MAX_FILTER_DEPTH {
+        return Err(MalformedDec(format!(
+            "Filter nesting must be below level {MAX_FILTER_DEPTH}"
+        )));
+    }
+    if level > last_level + 1 {
+        return Err(if last_level == 0 {
+            Error::TooManyStartIndents
+        } else {
+            MalformedDec("Indentation skips a parent level".into())
+        });
+    }
+    Ok(Some(Rule {
+        level,
+        path,
+        decision,
+    }))
+}
+
+/// Parse a Decider from the conf lines.
 pub fn decider(lines: &[&str]) -> Result<Decider, Error> {
-    use Error::*;
-
     let mut decider = Decider::default();
-
-    let mut prev_i = None;
-    let mut stack = vec![];
-
-    // process lines from the config, ignoring comments and empty lines
-    for (ln, line) in lines.iter().enumerate().filter(|(_, x)| !ignored_line(x)) {
-        match (prev_i, parse_entry(line)) {
-            // ensure root level starts with /
-            (_, Ok((0, (k, _)))) if !k.starts_with('/') => return Err(NonAbsRootElement),
-            // at the root level, anywhere in the conf
-            (prev, Ok((0, (k, d)))) => {
-                if prev.is_some() {
-                    stack.clear();
-                }
-                decider.add(k, d.with_line_num(ln));
-                stack.push(PathBuf::from(k));
-                prev_i = Some(0);
-            }
-            // fail if the first conf element is indented
-            (None, Ok((_, (_, _)))) => return Err(TooManyStartIndents),
-            // handle an indentation
-            (Some(pi), Ok((i, (k, d)))) if i > pi => {
-                let p = stack.last().map(|l| l.join(k)).unwrap();
-                decider.add(&p, d.with_line_num(ln));
-                stack.push(p);
-                prev_i = Some(i);
-            }
-            // handle unindentation
-            (Some(pi), Ok((i, (k, d)))) if i < pi => {
-                stack.truncate(i);
-                let p = stack.last().map(|l| l.join(k)).unwrap();
-                decider.add(&p, d.with_line_num(ln));
-                stack.push(p);
-                prev_i = Some(i);
-            }
-            // remaining at previous level
-            (Some(_), Ok((i, (k, d)))) => {
-                stack.truncate(i);
-                let p = stack.last().map(|l| l.join(k)).unwrap();
-                decider.add(&p, d.with_line_num(ln));
-                stack.push(p);
-            }
-            // propagate parse errors
-            (_, Err(_)) => return Err(MalformedDec(line.to_string())),
+    let mut stack: Vec<PathBuf> = Vec::new();
+    for (ln, line) in lines.iter().enumerate() {
+        if let Some(rule) = parse_entry(line, stack.len())? {
+            stack.truncate(rule.level - 1);
+            let mut path = stack.last().cloned().unwrap_or_default();
+            path.push(rule.path);
+            decider.add(&path, rule.decision.with_line_num(ln));
+            stack.push(path);
         }
     }
     Ok(decider)
 }
 
-/// Parse Lines entries from the conf lines
+/// Keep the public line parser in sync with the editor and the decider.
 pub fn lines(input: Vec<String>) -> Vec<Line> {
-    let mut lines = vec![];
+    parse_lines(input.iter().map(String::as_str)).0
+}
 
-    let mut prev_i = None;
-    let mut stack = vec![];
-
-    // process lines from the config, ignoring comments and empty lines
-    for line in input.iter() {
-        if line.trim_start().starts_with('#') {
-            lines.push(Line::Comment(line.to_string()))
-        } else if line.is_empty() {
-            lines.push(Line::BlankLine);
-        } else {
-            match (prev_i, parse_entry(line)) {
-                // ensure root level starts with /
-                (_, Ok((0, (k, _)))) if !k.starts_with('/') => {
-                    lines.push(Line::Invalid("NonAbsRootElement".to_owned()))
-                }
-                // at the root level, anywhere in the conf
-                (prev, Ok((0, (k, _)))) => {
-                    if prev.is_some() {
-                        stack.clear();
+pub(super) fn parse_lines<'a>(
+    input: impl Iterator<Item = &'a str>,
+) -> (Vec<Line>, Vec<Diagnostic>) {
+    let mut lines = Vec::new();
+    let mut notes = Vec::new();
+    let mut previous = None;
+    let mut level = 0;
+    for (index, raw) in input.enumerate() {
+        let line = match parse_entry(raw, level) {
+            Ok(None) if raw.trim_start_matches(' ').is_empty() => Line::BlankLine,
+            Ok(None) => Line::Comment(raw.into()),
+            Err(e) => {
+                notes.push(Diagnostic {
+                    warning: false,
+                    message: format!("Line {}: {e}", index + 1),
+                });
+                Line::Invalid(raw.into())
+            }
+            Ok(Some(rule)) => {
+                if rule.level > level {
+                    // Only the first child triggers a warning for its parent.
+                    // A comment or blank line between them has no effect.
+                    if let Some(index) = previous {
+                        let msg = "A parent rule without a trailing '/' has no directory fallback";
+                        match &mut lines[index] {
+                            Line::Valid(text) => {
+                                lines[index] =
+                                    Line::ValidWithWarning(std::mem::take(text), msg.into());
+                            }
+                            Line::ValidWithWarning(_, warning) => {
+                                warning.push_str(". ");
+                                warning.push_str(msg);
+                            }
+                            _ => {}
+                        }
                     }
-                    lines.push(Line::Valid(line.to_string()));
-                    stack.push(PathBuf::from(k));
-                    prev_i = Some(0);
                 }
-                // fail if the first conf element is indented
-                (None, Ok((_, (_, _)))) => {
-                    lines.push(Line::Invalid("TooManyStartIndents".to_owned()))
+                previous = (!rule.path.ends_with('/')).then_some(lines.len());
+                level = rule.level;
+                if level == 1 && !rule.path.starts_with('/') {
+                    Line::ValidWithWarning(raw.into(), "Top-level filter path is relative".into())
+                } else {
+                    Line::Valid(raw.into())
                 }
-                // handle indentation
-                (Some(pi), Ok((i, (k, _)))) if i > pi => {
-                    let entry = if i - pi == 1 {
-                        Line::Valid(line.to_string())
-                    } else {
-                        Line::ValidWithWarning(
-                            line.to_string(),
-                            format!("Excessive indent, {} spaces", i - pi - 1),
-                        )
-                    };
-                    let p = stack.last().map(|l| l.join(k)).unwrap();
-                    lines.push(entry);
-                    stack.push(p);
-                    prev_i = Some(i);
-                }
-                // handle unindentation
-                (Some(pi), Ok((i, (k, _)))) if i < pi => {
-                    stack.truncate(i);
-                    let p = stack.last().map(|l| l.join(k)).unwrap();
-                    lines.push(Line::Valid(line.to_string()));
-                    stack.push(p);
-                    prev_i = Some(i);
-                }
-                // remaining at previous level
-                (Some(_), Ok((i, (k, _)))) => {
-                    stack.truncate(i);
-                    let p = stack.last().map(|l| l.join(k)).unwrap();
-                    lines.push(Line::Valid(line.to_string()));
-                    stack.push(p);
-                }
-                // propagate parse errors
-                (_, Err(_)) => lines.push(Line::Malformed(line.to_string())),
+            }
+        };
+        lines.push(line);
+    }
+    // Only a complete tree can supply meaningful parent warnings.
+    if notes.is_empty() {
+        if level == 0 {
+            notes.push(Diagnostic {
+                warning: false,
+                message: "At least one filter rule is required for deployment".into(),
+            });
+        }
+        for (index, line) in lines.iter().enumerate() {
+            if let Line::ValidWithWarning(_, warning) = line {
+                notes.push(Diagnostic {
+                    warning: true,
+                    message: format!("Line {}: {warning}", index + 1),
+                });
             }
         }
     }
-    lines
-}
-
-fn parse_dec(i: &str) -> IResult<&str, Dec> {
-    alt((map(tag("+"), |_| Inc(0)), map(tag("-"), |_| Exc(0))))(i)
-}
-
-fn parse_entry(i: &str) -> Result<(usize, (&str, Dec)), Error> {
-    complete(tuple((
-        map(space0, |s: &str| s.len()),
-        separated_pair(parse_dec, space1, rest),
-    )))(i)
-    .map(|(_, (indent, (d, p)))| (indent, (p, d)))
-    .map_err(|_| Error::MalformedDec(i.to_string()))
+    (lines, notes)
 }
 
 #[cfg(test)]
@@ -420,12 +422,9 @@ mod tests {
     }
 
     #[test]
-    fn indentation_0_starts_with_slash() {
-        assert_matches!(decider(&["+ x"]), Err(Error::NonAbsRootElement));
-        assert_matches!(
-            decider(&["+ /", " - foo", "+ bar"]),
-            Err(Error::NonAbsRootElement)
-        );
+    fn relative_root_is_advisory() {
+        assert!(decider(&["+ x"]).is_ok());
+        assert!(decider(&["+ /", " - foo", "+ bar"]).is_ok());
     }
 
     #[test]
@@ -440,7 +439,8 @@ mod tests {
 
     #[test]
     fn indentation_mix() -> Result<(), Error> {
-        let d = decider(&["+ /", "  - foo/bar", "   + baz"])?;
+        assert!(decider(&["+ /", "  - foo/bar", "   + baz"]).is_err());
+        let d = decider(&["+ /", " - foo/bar", "  + baz"])?;
         assert!(d.check("/"));
         assert!(d.check("/foo"));
         assert!(!d.check("/foo/bar"));
@@ -507,9 +507,9 @@ mod tests {
         let al = r#"
         |+ /
         | - usr/foo
-        |   + *.py
+        |  + *.py
         | - usr/bar
-        |   + *.py
+        |  + *.py
         | "#
         .trim_to('|');
 
@@ -574,7 +574,7 @@ mod tests {
         let al = r#"
         |+ /
         | - usr/share
-        |   + *.py"#
+        |  + *.py"#
             .trim_to('|');
 
         let d = decider(&al.split('\n').collect::<Vec<&str>>()).unwrap();
@@ -587,7 +587,7 @@ mod tests {
         let al = r#"
         |+ /
         | - usr/share
-        |   + *.py"#
+        |  + *.py"#
             .trim_to('|');
 
         let d = decider(&al.split('\n').collect::<Vec<&str>>()).unwrap();

@@ -207,6 +207,10 @@ impl PySystem {
         daemon::conf_to_text(&self.rs.daemon_config)
     }
 
+    fn trust_filter_path(&self) -> &str {
+        &self.rs.config.system.trust_filter_conf_path
+    }
+
     fn trust_filter_text(&self) -> String {
         log::debug!("trust_filter_text");
         trust::filter_to_text(&self.rs.trust_filter_config)
@@ -219,7 +223,14 @@ impl PySystem {
 
     fn trust_filter_info(&self) -> Vec<PyFilterInfo> {
         log::debug!("trust_filter_info");
-        trust::filter_info(&self.rs.trust_filter_config)
+        let mut notes = trust::filter_info(&self.rs.trust_filter_config);
+        if std::path::Path::new(self.trust_filter_path()).ends_with("rpm-filter.conf") {
+            notes.push(PyFilterInfo {
+                category: "w".into(),
+                message: "Editing the legacy rpm-filter.conf. By default the daemon reads it before fapolicyd-filter.conf.".into(),
+            });
+        }
+        notes
     }
 
     // we rely on the gil to keep this synced up
@@ -258,25 +269,9 @@ fn config_diff(previous: &str, current: &str) -> String {
     output
 }
 
-// todo;; this will become more advanced and based on the filter object rather than text
 #[pyfunction]
 fn trust_filter_difference(lhs: &PySystem, rhs: &PySystem) -> String {
-    log::debug!("trust_filter_difference");
-
-    let ltxt = lhs.trust_filter_text();
-    let rtxt = rhs.trust_filter_text();
-    let diff = TextDiff::from_lines(&ltxt, &rtxt);
-
-    let mut diff_lines = vec![];
-    for line in diff.iter_all_changes() {
-        let sign = match line.tag() {
-            ChangeTag::Delete => "-",
-            ChangeTag::Insert => "+",
-            ChangeTag::Equal => " ",
-        };
-        diff_lines.push(format!("{sign}{line}"));
-    }
-    diff_lines.join("")
+    config_diff(&lhs.trust_filter_text(), &rhs.trust_filter_text())
 }
 
 // todo;; this should become more advanced and be based on rule db rather than text
