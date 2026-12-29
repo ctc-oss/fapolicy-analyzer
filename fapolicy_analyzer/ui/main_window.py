@@ -47,6 +47,7 @@ from fapolicy_analyzer.ui.config.trust_filter_admin_page import TrustFilterAdmin
 from fapolicy_analyzer.ui.configs import Sizing
 from fapolicy_analyzer.ui.database_admin_page import DatabaseAdminPage
 from fapolicy_analyzer.ui.fapd_manager import FapdManager, ServiceStatus
+from fapolicy_analyzer.ui.features.profiler_feature import shutdown_profiler
 from fapolicy_analyzer.ui.file_chooser_dialog import FileChooserDialog
 from fapolicy_analyzer.ui.help_browser import HelpBrowser
 from fapolicy_analyzer.ui.notification import Notification
@@ -297,6 +298,7 @@ class MainWindow(UIConnectedWidget):
         if self.__help:
             self.__help.destroy()
 
+        shutdown_profiler()
         Gtk.main_quit()
 
     def on_delete_event(self, *args):
