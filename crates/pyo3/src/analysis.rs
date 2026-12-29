@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use pyo3::prelude::*;
 
-use fapolicy_analyzer::events::analysis::{analyze, Analysis, ObjAnalysis, SubjAnalysis};
+use fapolicy_analyzer::events::analysis::{analyze_filtered, Analysis, ObjAnalysis, SubjAnalysis};
 use fapolicy_analyzer::events::db::DB as EventDB;
 use fapolicy_analyzer::events::event::{Event, Perspective};
 use fapolicy_analyzer::events::read::Import;
@@ -21,6 +21,7 @@ use fapolicy_trust::db::DB as TrustDB;
 #[derive(Clone, Debug)]
 pub struct PyEvent {
     rs: Analysis,
+    linked_rule_id: Option<usize>,
     selected_uid: Option<u32>,
     selected_gid: Option<u32>,
 }
@@ -28,6 +29,7 @@ impl From<Analysis> for PyEvent {
     fn from(rs: Analysis) -> Self {
         Self {
             rs,
+            linked_rule_id: None,
             selected_uid: None,
             selected_gid: None,
         }
@@ -36,6 +38,14 @@ impl From<Analysis> for PyEvent {
 impl From<PyEvent> for Analysis {
     fn from(py: PyEvent) -> Self {
         py.rs
+    }
+}
+
+fn logged_trust(value: Option<&str>) -> Option<bool> {
+    match value {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
     }
 }
 
@@ -117,16 +127,38 @@ impl PyEvent {
         partial(&self.rs.event)
     }
 
+    /// Displayed rule ID after checking the logged policy and ordinal.
+    #[getter]
+    fn linked_rule_id(&self) -> Option<usize> {
+        self.linked_rule_id
+    }
+
+    #[getter]
+    fn policy_identity(&self) -> Option<&str> {
+        self.rs.event.policy_identity.as_deref()
+    }
+
+    #[getter]
+    fn permissive(&self) -> Option<bool> {
+        self.rs.event.permissive
+    }
+
     /// The fapolicyd subject parsed from the log event
     #[getter]
     fn subject(&self) -> PySubject {
-        self.rs.subject.clone().into()
+        PySubject {
+            rs: self.rs.subject.clone(),
+            logged_trust: logged_trust(self.rs.event.field("trust")),
+        }
     }
 
     /// The fapolicyd object parsed from the log event
     #[getter]
     fn object(&self) -> PyObject {
-        self.rs.object.clone().into()
+        PyObject {
+            rs: self.rs.object.clone(),
+            logged_trust: logged_trust(self.rs.event.object_field("trust")),
+        }
     }
 
     /// The fapolicyd rule_id parsed from the log event
@@ -145,11 +177,16 @@ impl PyEvent {
 #[derive(Clone)]
 pub struct PySubject {
     rs: SubjAnalysis,
+    #[pyo3(get)]
+    logged_trust: Option<bool>,
 }
 
 impl From<SubjAnalysis> for PySubject {
     fn from(rs: SubjAnalysis) -> Self {
-        Self { rs }
+        Self {
+            rs,
+            logged_trust: None,
+        }
     }
 }
 impl From<PySubject> for SubjAnalysis {
@@ -190,11 +227,16 @@ impl PySubject {
 #[derive(Clone)]
 pub struct PyObject {
     rs: ObjAnalysis,
+    #[pyo3(get)]
+    logged_trust: Option<bool>,
 }
 
 impl From<ObjAnalysis> for PyObject {
     fn from(rs: ObjAnalysis) -> Self {
-        Self { rs }
+        Self {
+            rs,
+            logged_trust: None,
+        }
     }
 }
 impl From<PyObject> for ObjAnalysis {
@@ -247,6 +289,7 @@ pub struct PyEventLog {
     ignored: usize,
     #[pyo3(get)]
     diagnostics: Vec<(usize, String)>,
+    policy: Option<(String, Vec<usize>)>,
     start: Option<i64>,
     stop: Option<i64>,
 }
@@ -259,14 +302,33 @@ impl PyEventLog {
             ignored: report.ignored,
             diagnostics: report.diagnostics,
             rs_trust: trust,
+            policy: None,
             start: None,
             stop: None,
         }
     }
 
-    fn temporal_filter(&self, e: &PyEvent) -> bool {
-        match (e.rs.event.when, self.start, self.stop) {
-            (None, _, _) | (_, None, None) => true,
+    pub(crate) fn with_policy(mut self, digest: String, rules: Vec<usize>) -> Self {
+        self.policy = Some((digest, rules));
+        self
+    }
+
+    fn rule_link(&self, event: &Event) -> Option<usize> {
+        let (identity, ids) = self.policy.as_ref()?;
+        if event.policy_identity.as_ref()? != identity
+            || event.field("reason") == Some("event-build")
+            || event.field("dec") == Some("no-opinion")
+        {
+            return None;
+        }
+        let index = event.rule_id()?.checked_sub(1)?;
+        ids.get(index as usize).copied()
+    }
+
+    fn temporal_filter(&self, e: &Event) -> bool {
+        match (e.when, self.start, self.stop) {
+            (_, None, None) => true,
+            (None, _, _) => false,
             (Some(t), Some(begin), None) => t.timestamp() >= begin,
             (Some(t), None, Some(end)) => t.timestamp() <= end,
             (Some(t), Some(begin), Some(end)) => t.timestamp() >= begin && t.timestamp() <= end,
@@ -280,6 +342,7 @@ impl PyEventLog {
     fn subjects(&self) -> Vec<String> {
         self.rs
             .iter()
+            .filter(|e| self.temporal_filter(e))
             .filter_map(Event::exe)
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -331,14 +394,14 @@ impl PyEventLog {
             Perspective::Group(id) => (None, Some(id)),
             _ => (None, None),
         };
-        analyze(&self.rs, from, &self.rs_trust)
+        analyze_filtered(&self.rs, from, &self.rs_trust, |e| self.temporal_filter(e))
             .into_iter()
             .map(|rs| PyEvent {
+                linked_rule_id: self.rule_link(&rs.event),
                 rs,
                 selected_uid,
                 selected_gid,
             })
-            .filter(|e| self.temporal_filter(e))
             .collect()
     }
 }
@@ -418,5 +481,54 @@ mod tests {
 
         log.until(Some(3));
         assert_eq!(all - 2, log.by_subject(TEST_PATH).len());
+    }
+
+    #[test]
+    fn preserve_trust_and_match_only_the_right_policy_segment() {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let digest = "ab".repeat(32);
+        let other = "cd".repeat(32);
+        let row = "rule=2 dec=deny_log perm=open exe=/bin/sh trust=9 : path=/old trust=1";
+        writeln!(
+            file,
+            "{row}\nRuleset identity: {digest}\nDaemon rules updated\n{row}"
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "rule=3 dec=deny perm=open exe=/bin/sh : path=/old trust=0"
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "rule=0 dec=no-opinion perm=open exe=/bin/sh : path=/old trust=9"
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "Ruleset identity: {other}\n{row}\ndec=deny reason=event-build"
+        )
+        .unwrap();
+        let report =
+            fapolicy_analyzer::events::read::import_debug(file.path().to_str().unwrap()).unwrap();
+        let log = PyEventLog::new(report, Default::default()).with_policy(digest, vec![1, 7]);
+        let events = log.all_events();
+        assert_eq!(events.len(), 6);
+        assert_eq!(
+            events.iter().map(|e| e.linked_rule_id).collect::<Vec<_>>(),
+            [None, Some(7), None, None, None, None]
+        );
+        assert_eq!(events[1].decision(), Some("deny_log"));
+        assert_eq!(events[1].subject().logged_trust, None);
+        assert_eq!(events[1].object().logged_trust, Some(true));
+        assert_eq!(events[1].object().trust(), "U");
+        assert_eq!(events[2].object().logged_trust, Some(false));
+        assert_eq!(events[3].object().access(), "F");
+        assert_eq!(events[3].object().logged_trust, None);
+        assert_eq!(events[5].subject().file(), "");
+        assert_eq!(events[5].object().trust(), "?");
+        assert_eq!(events[5].object().access(), "D");
+        assert_eq!(events[5].fields()["reason"], "event-build");
     }
 }
