@@ -14,7 +14,6 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import context  # noqa: F401 # isort: skip
-import tempfile
 from unittest.mock import MagicMock
 
 import gi
@@ -22,10 +21,9 @@ import pytest
 from callee import InstanceOf
 from callee.attributes import Attrs
 from callee.collections import Sequence
-from mocks import mock_System
+from mocks import checked_trust, detail_text, mock_System
 from reactivex.subject import Subject
 
-from fapolicy_analyzer import Trust
 from fapolicy_analyzer.redux import Action
 from fapolicy_analyzer.ui.actions import (
     ADD_NOTIFICATION,
@@ -41,7 +39,6 @@ from fapolicy_analyzer.ui.store import init_store
 from fapolicy_analyzer.ui.strings import (
     ANCILLARY_TRUST_LOAD_ERROR,
     ANCILLARY_TRUSTED_FILE_MESSAGE,
-    ANCILLARY_UNKNOWN_FILE_MESSAGE,
 )
 
 gi.require_version("Gtk", "3.0")
@@ -58,10 +55,7 @@ def mock_dispatch(mocker):
 
 
 @pytest.fixture
-def widget(mock_dispatch, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.ancillary_trust_database_admin.fs.sha", return_value="abc"
-    )
+def widget(mock_dispatch):
     init_store(mock_System())
     return AncillaryTrustDatabaseAdmin()
 
@@ -71,43 +65,36 @@ def test_creates_widget(widget):
 
 
 def test_updates_trust_details(widget, mocker):
-    mocker.patch.object(widget.trustFileDetails, "set_in_database_view")
-    mocker.patch.object(widget.trustFileDetails, "set_on_file_system_view")
-    mocker.patch.object(widget.trustFileDetails, "set_trust_status")
-    mocker.patch(
-        "fapolicy_analyzer.ui.ancillary_trust_database_admin.fs.stat",
-        return_value="stat for foo file",
+    stat = mocker.patch("fapolicy_analyzer.util.fs.stat")
+    digest = mocker.patch("fapolicy_analyzer.util.fs.sha")
+    trust = checked_trust()
+    widget.on_trust_selection_changed([trust])
+    details = widget.trustFileDetails
+    assert detail_text(details, "inDatabaseView") == (
+        f"File: /tmp/foo\nSource: Primary\nSize: 0\nSHA-256: {trust.hash}"
     )
-    trust = [MagicMock(status="T", path="/tmp/foo", size=1, hash="abc", spec=Trust)]
-    widget.on_trust_selection_changed(trust)
-    widget.trustFileDetails.set_in_database_view.assert_called_with(
-        "File: /tmp/foo\nSize: 1\nSHA256: abc"
+    assert detail_text(details, "onFileSystemView").startswith(
+        f"Size: 0\nSHA-256: {trust.actual.hash}\nModified: "
     )
-    widget.trustFileDetails.set_on_file_system_view.assert_called_with(
-        "stat for foo file\nSHA256: abc"
-    )
-    widget.trustFileDetails.set_trust_status.assert_called_with(
-        ANCILLARY_TRUSTED_FILE_MESSAGE
-    )
+    assert detail_text(details, "fileTrustStatusView") == ANCILLARY_TRUSTED_FILE_MESSAGE
+    stat.assert_not_called()
+    digest.assert_not_called()
 
 
-def test_updates_trust_details_for_deleted_files(widget, mocker):
-    mocker.patch.object(widget.trustFileDetails, "set_in_database_view")
-    mocker.patch.object(widget.trustFileDetails, "set_on_file_system_view")
-    mocker.patch.object(widget.trustFileDetails, "set_trust_status")
-    mocker.patch(
-        "fapolicy_analyzer.ui.ancillary_trust_database_admin.fs.stat",
-        return_value="stat for foo file",
+def test_pending_deletion_is_not_a_second_missing_file(widget):
+    changes = TrustChangeset()
+    changes.delete("/tmp/deleted")
+    view = widget.trust_file_list
+    view.set_changesets([changes])
+    view.init_list(0)
+    pending = view._store[0]
+    assert pending[1] == "—"
+    widget.on_trust_selection_changed([pending[3]])
+    assert (
+        detail_text(widget.trustFileDetails, "fileTrustStatusView") == "Pending removal"
     )
-    trust = [MagicMock(path="/tmp/foo")]
-    widget.on_trust_selection_changed(trust)
-    widget.trustFileDetails.set_in_database_view.assert_not_called()
-    widget.trustFileDetails.set_on_file_system_view.assert_called_with(
-        "stat for foo file\nSHA256: abc"
-    )
-    widget.trustFileDetails.set_trust_status.assert_called_with(
-        ANCILLARY_UNKNOWN_FILE_MESSAGE
-    )
+    assert not widget.get_object("trustBtn").get_sensitive()
+    assert not widget.get_object("untrustBtn").get_sensitive()
 
 
 def test_clears_trust_details(widget, mocker):
@@ -141,22 +128,11 @@ def test_delete_trusted_files(widget, mock_dispatch):
     )
 
 
-def test_on_trustBtn_clicked(widget, mock_dispatch, mocker):
-    mocker.patch.object(widget.trustFileDetails, "set_in_database_view")
-    mocker.patch.object(widget.trustFileDetails, "set_on_file_system_view")
-    mocker.patch.object(widget.trustFileDetails, "set_trust_status")
-    mocker.patch(
-        "fapolicy_analyzer.ui.ancillary_trust_database_admin.fs.stat",
-        return_value="stat for foo file",
+def test_on_trustBtn_clicked(widget, mock_dispatch):
+    widget.on_trust_selection_changed(
+        [checked_trust("D"), checked_trust("D", "/tmp/bar")]
     )
-
-    temp = tempfile.NamedTemporaryFile()
-
-    trust = [
-        MagicMock(status="T", path=temp.name, size=1, hash="abc", spec=Trust),
-        MagicMock(status="T", path="/tmp/bar", size=1, hash="abc", spec=Trust),
-    ]
-    widget.on_trust_selection_changed(trust)
+    assert widget.get_object("trustBtn").get_sensitive()
     widget.get_object("trustBtn").clicked()
 
     mock_dispatch.assert_called_with(
@@ -179,61 +155,57 @@ def test_on_trustBtn_clicked_empty(widget, mock_dispatch):
     )
 
 
-def test_on_untrustBtn_clicked(widget, mock_dispatch, mocker):
-    mocker.patch.object(widget.trustFileDetails, "set_in_database_view")
-    mocker.patch.object(widget.trustFileDetails, "set_on_file_system_view")
-    mocker.patch.object(widget.trustFileDetails, "set_trust_status")
-    mocker.patch(
-        "fapolicy_analyzer.ui.ancillary_trust_database_admin.fs.stat",
-        return_value="stat for foo file",
+@pytest.mark.parametrize("response", [Gtk.ResponseType.YES, Gtk.ResponseType.NO])
+def test_missing_cleanup_only_offers_absent_paths(
+    widget, mock_dispatch, mocker, response
+):
+    dialog = mocker.patch(
+        "fapolicy_analyzer.ui.ancillary_trust_database_admin.RemoveDeletedDialog"
     )
-
-    mockDialog = MagicMock(
-        get_ref=MagicMock(
-            return_value=MagicMock(run=MagicMock(return_value=Gtk.ResponseType.YES))
-        )
-    )
-    mocker.patch(
-        "fapolicy_analyzer.ui.ancillary_trust_database_admin.RemoveDeletedDialog",
-        return_value=mockDialog,
-    )
-    temp = tempfile.NamedTemporaryFile()
-
-    trust = [
-        MagicMock(status="T", path=temp.name, size=1, hash="abc", spec=Trust),
-        MagicMock(status="T", path="/tmp/bar", size=1, hash="abc", spec=Trust),
-    ]
+    dialog.return_value.get_ref.return_value.run.return_value = response
+    trust = [checked_trust(), checked_trust("U", "/tmp/bar")]
     widget.on_trust_selection_changed(trust)
+    assert widget.get_object("untrustBtn").get_sensitive()
+    mock_dispatch.reset_mock()
     widget.get_object("untrustBtn").clicked()
-    mock_dispatch.assert_called_with(
-        InstanceOf(Action)
-        & Attrs(
-            type=APPLY_CHANGESETS,
-            payload=Sequence(of=InstanceOf(TrustChangeset)),
-        )
-    )
+    dialog.assert_called_once_with(deleted=["/tmp/bar"])
+    if response == Gtk.ResponseType.YES:
+        edits = mock_dispatch.call_args.args[0].payload[0].edits()
+        assert edits == (("/tmp/foo", "Del", ""), ("/tmp/bar", "Del", ""))
+    else:
+        mock_dispatch.assert_not_called()
 
 
-def test_on_untrustBtn_clicked_no_remove(widget, mocker):
-    mockDialog = MagicMock(
-        get_ref=MagicMock(
-            return_value=MagicMock(run=MagicMock(return_value=Gtk.ResponseType.NO))
-        )
+@pytest.mark.parametrize(
+    "record",
+    [
+        checked_trust("E", diagnostic="Permission denied"),
+        checked_trust(
+            "?", is_verifiable=False, algorithm=None, diagnostic="Unsupported digest"
+        ),
+        checked_trust("?"),
+        checked_trust("D", actual=None),
+    ],
+)
+def test_unchecked_or_unreadable_selection_is_read_only(
+    widget, mock_dispatch, mocker, record
+):
+    dialog = mocker.patch(
+        "fapolicy_analyzer.ui.ancillary_trust_database_admin.RemoveDeletedDialog"
     )
-    mocker.patch(
-        "fapolicy_analyzer.ui.ancillary_trust_database_admin.RemoveDeletedDialog",
-        return_value=mockDialog,
-    )
-    mock_delete_func = mocker.patch.object(widget, "delete_trusted_files")
-    temp = tempfile.NamedTemporaryFile()
-
-    trust = [
-        MagicMock(status="T", path=temp.name, size=1, hash="abc", spec=Trust),
-        MagicMock(status="T", path="/tmp/bar", size=1, hash="abc", spec=Trust),
-    ]
-    widget.on_trust_selection_changed(trust)
-    widget.get_object("untrustBtn").clicked()
-    mock_delete_func.assert_not_called()
+    mock_dispatch.reset_mock()
+    for selection in ([record], [checked_trust("U"), record]):
+        widget.on_trust_selection_changed(selection)
+        for button in ("trustBtn", "untrustBtn"):
+            assert not widget.get_object(button).get_sensitive()
+            widget.get_object(button).clicked()
+        if record.diagnostic:
+            assert (
+                detail_text(widget.trustFileDetails, "fileTrustStatusView")
+                == record.diagnostic
+            )
+    dialog.assert_not_called()
+    mock_dispatch.assert_not_called()
 
 
 def test_on_untrustBtn_clicked_empty(widget, mock_dispatch):

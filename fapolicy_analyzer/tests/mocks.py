@@ -14,7 +14,41 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from time import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
+
+
+def checked_trust(status="T", path="/tmp/foo", **fields):
+    algorithm = fields.get(
+        "algorithm", "SHA-512" if fields.get("source_id") else "SHA-256"
+    )
+    width = {"MD5": 32, "SHA-1": 40, "SHA-256": 64, "SHA-512": 128}.get(algorithm, 0)
+    digest = "a" * width
+    actual = SimpleNamespace(
+        size=0,
+        hash=digest if status == "T" else "b" * width,
+        last_modified=0,
+    )
+    record = SimpleNamespace(
+        path=path,
+        source="Primary",
+        source_id=None,
+        status=status,
+        size=0,
+        hash=digest,
+        algorithm=algorithm,
+        raw_value=None,
+        actual=actual if status in ("T", "D") else None,
+        diagnostic=None,
+        is_verifiable=True,
+    )
+    vars(record).update(fields)
+    return record
+
+
+def detail_text(details, view):
+    buffer = details.get_object(view).get_buffer()
+    return buffer.get_text(*buffer.get_bounds(), True)
 
 
 def mock_trust():

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crate::error::Error;
 use crate::read::TrustFile;
 use crate::source::TrustSource;
-use crate::stat::{check, Actual, Status};
+use crate::stat::{Actual, Algorithm, Status};
 use crate::{parse, Trust};
 
 #[derive(Clone, Debug)]
@@ -158,6 +158,7 @@ impl DB {
         if let Some(row) = row {
             row.status = checked.status;
             row.msg = checked.msg;
+            row.unavailable = checked.unavailable;
         }
     }
 
@@ -243,6 +244,7 @@ pub struct Rec {
     actual: Option<Actual>,
     pub source: Option<TrustSource>,
     pub msg: Option<String>,
+    unavailable: bool,
     pub(crate) published: Option<Arc<Published>>,
 }
 
@@ -266,6 +268,7 @@ impl Rec {
             actual: None,
             source: None,
             msg: None,
+            unavailable: false,
             published: None,
         }
     }
@@ -307,33 +310,72 @@ impl Rec {
         Some((&entry.key, &entry.value))
     }
 
+    fn digest_algorithm(&self) -> Result<Algorithm, &'static str> {
+        Algorithm::identify(
+            &self.trusted.hash,
+            self.is_ancillary() || self.source_id() == Some(2),
+        )
+    }
+
+    /// The recorded digest algorithm, independent of provider availability.
+    pub fn algorithm(&self) -> Option<&'static str> {
+        self.digest_algorithm().ok().map(Algorithm::name)
+    }
+
+    /// Include unsupported widths even before the background check starts.
+    pub fn diagnostic(&self) -> Option<&str> {
+        self.msg
+            .as_deref()
+            .or_else(|| self.digest_algorithm().err())
+    }
+
     pub fn is_verifiable(&self) -> bool {
-        self.published.as_ref().is_none_or(|entry| entry.verifiable)
+        !self.unavailable
+            && self.published.as_ref().is_none_or(|entry| entry.verifiable)
+            && self.digest_algorithm().is_ok()
     }
 
     /// Preserve every row when checking an inventory, including failed reads.
     pub fn checked(mut self) -> Self {
-        if self.is_verifiable() {
-            self.status = None;
-            self.msg = None;
-            match check(&self.trusted) {
-                Ok(status) => self.status = Some(status),
-                Err(error) => self.msg = Some(error.to_string()),
-            }
+        if let Err(error) = self.check_disk() {
+            self.msg = Some(error.to_string());
         }
         self
     }
 
-    /// Check a Rec into a Rec with updated status
-    pub fn status_check(rec: Rec) -> Result<Rec, Error> {
-        if !rec.is_verifiable() {
-            return Ok(rec);
+    fn check_disk(&mut self) -> Result<(), Error> {
+        if self
+            .published
+            .as_ref()
+            .is_some_and(|entry| !entry.verifiable)
+        {
+            return Ok(());
         }
-        let status = check(&rec.trusted)?;
-        Ok(Rec {
-            status: Some(status),
-            ..rec
-        })
+        self.status = None;
+        self.unavailable = false;
+        let algorithm = match self.digest_algorithm() {
+            Ok(algorithm) => algorithm,
+            Err(reason) => {
+                self.msg = Some(reason.to_owned());
+                return Ok(());
+            }
+        };
+        self.msg = None;
+        match algorithm.verify(&self.trusted) {
+            Ok(status) => self.status = Some(status),
+            Err(Error::HashError(e @ fapolicy_util::sha::Error::Unavailable(_))) => {
+                self.unavailable = true;
+                self.msg = Some(e.to_string());
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    /// Propagate failed filesystem operations to callers staging an edit.
+    pub fn status_check(mut rec: Rec) -> Result<Rec, Error> {
+        rec.check_disk()?;
+        Ok(rec)
     }
 }
 

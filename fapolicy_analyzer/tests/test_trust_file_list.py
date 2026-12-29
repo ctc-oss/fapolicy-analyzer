@@ -117,8 +117,14 @@ def test_epoch_to_string():
     strFromEpochToString = epoch_to_string(secsEpochOneDayOld)
     assert strExpected == strFromEpochToString
 
-    # Verify a NULL string input outputs "Missing"
-    assert epoch_to_string(None) == "Missing"
+    assert epoch_to_string(0) == strftime("%Y-%m-%d", localtime(0))
+    assert epoch_to_string(None) == "—"
+
+
+@pytest.mark.parametrize("status, date", [("U", "Missing"), ("E", "—"), ("?", "—")])
+def test_only_missing_checks_are_labelled_missing(widget, status, date):
+    record = MagicMock(status=status, actual=None, path="/example")
+    assert widget._row_data(record)[1] == date
 
 
 def test_tree_count_full(widget, mocker):

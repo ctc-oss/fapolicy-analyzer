@@ -13,36 +13,23 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-from collections import namedtuple
+from os.path import isabs
 
-from fapolicy_analyzer.ui.strings import (
-    ANCILLARY_DISCREPANCY_FILE_MESSAGE,
-    ANCILLARY_TRUSTED_FILE_MESSAGE,
-    ANCILLARY_UNKNOWN_FILE_MESSAGE,
-    FILE,
-    SIZE,
-    SYSTEM_DISCREPANCY_FILE_MESSAGE,
-    SYSTEM_TRUSTED_FILE_MESSAGE,
-    SYSTEM_UNKNOWN_FILE_MESSAGE,
-    UNKNOWN_FILE_MESSAGE,
-)
-from fapolicy_analyzer.ui.trust_file_details import TrustFileDetails
+from fapolicy_analyzer.ui.trust_file_details import TrustFileDetails, has_check
 from fapolicy_analyzer.ui.ui_widget import UIBuilderWidget
-from fapolicy_analyzer.util import fs  # noqa: F401
 
-_MESSAGES = {
-    "st": {
-        "t": SYSTEM_TRUSTED_FILE_MESSAGE,
-        "d": SYSTEM_DISCREPANCY_FILE_MESSAGE,
-        "unknown": SYSTEM_UNKNOWN_FILE_MESSAGE,
-    },
-    "at": {
-        "t": ANCILLARY_TRUSTED_FILE_MESSAGE,
-        "d": ANCILLARY_DISCREPANCY_FILE_MESSAGE,
-        "unknown": ANCILLARY_UNKNOWN_FILE_MESSAGE,
-    },
-    "u": {"unknown": UNKNOWN_FILE_MESSAGE},
-}
+
+def reconciliation_action(subject, record):
+    database = subject.trust.lower()
+    if record is None:
+        # Only new, unlisted files can be added without a database check.
+        if database == "u" and isabs(subject.file):
+            return "Add"
+    elif database in ("st", "at") and has_check(record, "D"):
+        return "Add"
+    elif database == "at" and has_check(record, "T"):
+        return "Del"
+    return None
 
 
 class TrustReconciliationDialog(UIBuilderWidget):
@@ -51,52 +38,9 @@ class TrustReconciliationDialog(UIBuilderWidget):
         if parent:
             self.get_ref().set_transient_for(parent)
 
-        trustFileDetails = self.__load_details(trustObj, databaseTrust)
-        self.get_object("content").add(trustFileDetails.get_ref())
-
-    def __load_details(self, trustObj, databaseTrust):
-        def set_btn_visibility(trust=False, untrust=False):
-            self.get_object("trustBtn").set_visible(trust)
-            self.get_object("untrustBtn").set_visible(untrust)
-
-        def get_db_details_or_defaults():
-            DBDetails = namedtuple("details", "size, hash, status")
-            return (
-                DBDetails(
-                    databaseTrust.size, databaseTrust.hash, databaseTrust.status.lower()
-                )
-                if databaseTrust
-                else DBDetails(None, None, "unknown")
-            )
-
-        trustFileDetails = TrustFileDetails()
-        dbDetails = get_db_details_or_defaults()
-
-        trustFileDetails.set_in_database_view(
-            f"""{FILE}: {trustObj.file}
-{SIZE}: {dbDetails.size or 'Unknown'}
-SHA256: {dbDetails.hash or 'Unknown'}"""
-        )
-
-        trustFileDetails.set_on_file_system_view(
-            f"""{fs.stat(trustObj.file)}
-SHA256: {fs.sha(trustObj.file)}"""
-        )
-
-        # set status message of file
-        trust = trustObj.trust.lower()
-        trustMsgs = _MESSAGES.get(trust, _MESSAGES["u"])
-        statusMsg = trustMsgs.get(dbDetails.status) or trustMsgs["unknown"]
-        trustFileDetails.set_trust_status(statusMsg)
-
-        # set available buttons
-        if trust == "st":
-            set_btn_visibility(trust=dbDetails.status != "t")
-        elif trust == "at":
-            set_btn_visibility(
-                trust=dbDetails.status != "t", untrust=dbDetails.status == "t"
-            )
-        else:
-            set_btn_visibility(trust=True)
-
-        return trustFileDetails
+        self.details = TrustFileDetails()
+        self.details.render(databaseTrust, trustObj.trust.lower(), trustObj.file)
+        self.get_object("content").add(self.details.get_ref())
+        action = reconciliation_action(trustObj, databaseTrust)
+        self.get_object("trustBtn").set_visible(action == "Add")
+        self.get_object("untrustBtn").set_visible(action == "Del")

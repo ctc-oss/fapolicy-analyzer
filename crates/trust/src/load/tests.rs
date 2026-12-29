@@ -286,9 +286,13 @@ fn ordinary_paths_and_opaque_keys_with_the_same_length_are_distinct() {
     let digest = fapolicy_util::sha::sha512_digest(long.as_bytes()).unwrap();
     let key = format!("{digest}\0");
     assert_eq!(path.len(), key.len());
+    let value = format!("1 1 {}", "a".repeat(64));
     fixture(
         dir.path(),
-        &[(path.as_bytes(), b"1 1 abc"), (key.as_bytes(), b"1 2 bbb")],
+        &[
+            (path.as_bytes(), value.as_bytes()),
+            (key.as_bytes(), value.as_bytes()),
+        ],
     );
     let db = from_lmdb(dir.path()).unwrap();
     assert!(db.get(&path).unwrap().is_verifiable());
@@ -314,4 +318,42 @@ fn padded_legacy_digest_and_trailing_path_spaces_are_preserved() {
         assert_eq!(row.raw_entry(), Some((key.as_bytes(), value.as_bytes())));
         assert!(row.is_verifiable());
     }
+}
+
+#[test]
+fn padded_package_and_file_digests_use_their_individual_backends() {
+    use crate::stat::Status;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("pkg");
+    std::fs::write(&path, b"abc").unwrap();
+    let key = path.to_str().unwrap().as_bytes();
+    let sha512 = fapolicy_util::sha::sha512_digest(&b"abc"[..]).unwrap();
+    let package = format!("1 3 {sha512}");
+    let file = format!("2 3 {sha512}");
+    let debian = b"3 3                   900150983cd24fb0d6963f7d28e17f72  ";
+    fixture(
+        dir.path(),
+        &[
+            (key, package.as_bytes()),
+            (key, file.as_bytes()),
+            (key, debian),
+        ],
+    );
+    let checked = crate::check::disk_sync(&from_lmdb(dir.path()).unwrap()).unwrap();
+    let rows = checked.active();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].algorithm(), Some("SHA-512"));
+    assert!(matches!(rows[0].status, Some(Status::Trusted(..))));
+    assert!(!rows[1].is_verifiable());
+    assert!(rows[1].msg.as_ref().unwrap().contains("SHA-256"));
+    assert!(rows[1].status.is_none());
+    assert_eq!(rows[2].origin(), "Debian");
+    assert_eq!(rows[2].algorithm(), Some("MD5"));
+    assert!(
+        matches!(rows[2].status, Some(Status::Trusted(..)))
+            || rows[2]
+                .msg
+                .as_ref()
+                .is_some_and(|msg| msg.contains("unavailable"))
+    );
 }

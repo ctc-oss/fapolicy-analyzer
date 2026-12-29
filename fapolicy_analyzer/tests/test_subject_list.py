@@ -22,6 +22,8 @@ import pytest
 from callee.attributes import Attrs
 from callee.collections import Sequence
 from callee.types import InstanceOf
+from mocks import checked_trust
+
 from fapolicy_analyzer.redux import Action
 from fapolicy_analyzer.ui.actions import APPLY_CHANGESETS
 from fapolicy_analyzer.ui.changeset_wrapper import TrustChangeset
@@ -225,7 +227,7 @@ def test_shows_reconciliation_dialog_on_double_click(
 
 @pytest.mark.parametrize("response", [_UNTRUST_RESP, _TRUST_RESP])
 def test_dispatches_changeset(response, widget, mocker):
-    mockSubject = _mock_subject(trust="st", access="a", file="/foo")
+    mockSubject = _mock_subject(trust="at", access="a", file="/foo")
     mockDialog = MagicMock(
         get_ref=MagicMock(return_value=MagicMock(run=MagicMock(return_value=response)))
     )
@@ -239,7 +241,8 @@ def test_dispatches_changeset(response, widget, mocker):
     )
     mockDispatch = mocker.patch("fapolicy_analyzer.ui.subject_list.dispatch")
 
-    widget.load_store([mockSubject])
+    status = "T" if response == _UNTRUST_RESP else "D"
+    widget.load_store([mockSubject], ancillaryTrust=[checked_trust(status, "/foo")])
     view = widget.get_object("treeView")
     view.row_activated(Gtk.TreePath.new_first(), view.get_column(0))
     mockDispatch.assert_called_once_with(
@@ -308,10 +311,12 @@ def test_shows_change_trust_dialog_from_context_menu(subject, widget, mocker):
     view = widget.get_object("treeView")
     view.get_selection().select_all()
     menu_item = next(iter(widget.fileChangeContextMenu.get_children()))
-    menu_item.selection_data = (1, TrustChangeset())
+    changeset = TrustChangeset()
+    changeset.add(subject.file)
+    menu_item.selection_data = (1, changeset)
     menu_item.activate()
     mockDialog.assert_called_once_with(
-        parent=widget.get_ref().get_toplevel(), total=1, additions=0, deletions=0
+        parent=widget.get_ref().get_toplevel(), total=1, additions=1, deletions=0
     )
 
 
@@ -354,3 +359,33 @@ def test_get_selected_row_by_file(widget):
     _, paths = view.get_selection().get_selected_rows()
     expected = paths[0]
     assert expected.compare(actual)
+
+
+def test_duplicate_log_path_does_not_reconcile_an_arbitrary_source(widget, mocker):
+    dialog = mocker.patch("fapolicy_analyzer.ui.subject_list.TrustReconciliationDialog")
+    dialog.return_value.get_ref.return_value.run.return_value = _TRUST_RESP
+    dispatch = mocker.patch("fapolicy_analyzer.ui.subject_list.dispatch")
+    subject = _mock_subject(trust="st", access="a", file="/foo")
+    records = [
+        checked_trust("D", "/foo", source=source) for source in ("RPM", "Debian")
+    ]
+    widget.load_store([subject], systemTrust=records)
+    view = widget.get_object("treeView")
+    view.row_activated(Gtk.TreePath.new_first(), view.get_column(0))
+    assert dialog.call_args.kwargs["databaseTrust"] is None
+    dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["E", "?", "U"])
+def test_context_menu_blocks_mixed_checks(widget, status):
+    subjects = [
+        _mock_subject(trust="at", access="a", file=path) for path in ("/good", "/other")
+    ]
+    rows = [checked_trust("D", "/good"), checked_trust(status, "/other")]
+    widget.load_store(subjects, ancillaryTrust=rows)
+    widget.get_object("treeSelection").select_all()
+    event = MagicMock(type=Gdk.EventType.BUTTON_PRESS, button=3, x=15, y=30)
+    widget.on_view_button_press_event(widget, event)
+    menu = widget.fileChangeContextMenu
+    assert menu.trustItem.selection_data is None
+    assert menu.untrustItem.selection_data is None

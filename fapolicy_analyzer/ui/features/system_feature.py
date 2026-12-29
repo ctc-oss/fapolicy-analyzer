@@ -17,7 +17,6 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from threading import Event
 from typing import Callable, Dict, Sequence
 
 import gi
@@ -75,6 +74,8 @@ from fapolicy_analyzer.ui.actions import (
     received_rules_text,
     received_system_trust_update,
     received_users,
+    request_ancillary_trust,
+    request_system_trust,
     system_checkpoint_set,
     system_deployed,
     system_initialization_error,
@@ -110,8 +111,7 @@ def create_system_feature(
               a new System object will be initialized.  Used for testing purposes only.
     """
 
-    system_trust_checks: Dict[System, Event] = {}
-    ancillary_trust_checks: Dict[System, Event] = {}
+    trust_checks: Dict[str, object] = {}
 
     def _init_system() -> Action:
         def execute_system():
@@ -145,25 +145,26 @@ def create_system_feature(
             executor.submit(execute_system)
         return init_system()
 
-    def _idle_dispatch(action: Action):
-        GLib.idle_add(dispatch, action)
+    def _resume_check(kind):
+        # An open view may already have requested the replacement check.
+        if kind not in trust_checks:
+            dispatch(
+                request_system_trust()
+                if kind == REQUEST_SYSTEM_TRUST
+                else request_ancillary_trust()
+            )
 
     def _set_system(system: System):
         global _system
-        nonlocal ancillary_trust_checks, system_trust_checks
-
-        events = [
-            e
-            for e in (
-                ancillary_trust_checks.pop(system, None),
-                system_trust_checks.pop(system, None),
-            )
-            if e
-        ]
-        for e in events:
-            e.set()
-
+        if system is _system:
+            return
+        # Invalidate queued responses before scheduling fresh checks for views
+        # still waiting. A rollback can restore the very same draft object.
+        interrupted = tuple(trust_checks)
+        trust_checks.clear()
         _system = system
+        for kind in interrupted:
+            GLib.idle_add(_resume_check, kind)
 
     def _draft(base: System, changesets) -> System:
         for change in changesets:
@@ -180,90 +181,54 @@ def create_system_feature(
         dispatch(system_received(candidate))
         return add_changesets(action.payload)
 
-    def _check_disk_trust_update(
-        updates: Sequence[Trust],
-        count: int,
-        action_fn: Callable[[Trust, int, float], Action],
-        event: Event,
-        timestamp: float,
-    ):
-        if event.is_set():
-            return
+    def _check_trust(action, check, started, received, complete) -> Action:
+        kind = action.type
+        if kind in trust_checks:
+            return action
 
-        # merge the updated trust into the system
-        _system.merge(updates)
-        # dispatch the update
-        _idle_dispatch(action_fn(updates, count, timestamp))
+        target = _system
+        token = object()
+        trust_checks[kind] = token
+        timestamp = time.time()
 
-    def _check_disk_trust_complete(
-        action_fn: Callable[[float], Action],
-        flag_fn: Callable[[], None],
-        event: Event,
-        timestamp: float,
-    ):
-        if not event.is_set():
-            _idle_dispatch(action_fn(timestamp))
-        flag_fn()
+        # Check ownership on the GTK thread, including for callbacks already
+        # queued when the user switched drafts or restored a checkpoint.
+        def update(updates: Sequence[Trust], count: int):
+            if trust_checks.get(kind) is token:
+                target.merge(updates)
+                dispatch(received(updates, count, timestamp))
+
+        def done():
+            if trust_checks.get(kind) is token:
+                del trust_checks[kind]
+                dispatch(complete(timestamp))
+
+        try:
+            total = check(
+                target, partial(GLib.idle_add, update), partial(GLib.idle_add, done)
+            )
+        except Exception:
+            del trust_checks[kind]
+            raise
+        return started(total, timestamp)
 
     def _get_ancillary_trust(action: Action) -> Action:
-        nonlocal ancillary_trust_checks
-
-        def checking_finished():
-            nonlocal ancillary_trust_checks
-            ancillary_trust_checks.pop(_system)
-
-        if _system in ancillary_trust_checks:
-            return action
-
-        event = Event()
-        timestamp = time.time()
-        ancillary_trust_checks[_system] = event
-
-        update = partial(
-            _check_disk_trust_update,
-            action_fn=received_ancillary_trust_update,
-            event=event,
-            timestamp=timestamp,
+        return _check_trust(
+            action,
+            check_ancillary_trust,
+            ancillary_trust_load_started,
+            received_ancillary_trust_update,
+            ancillary_trust_load_complete,
         )
-        done = partial(
-            _check_disk_trust_complete,
-            action_fn=ancillary_trust_load_complete,
-            flag_fn=checking_finished,
-            event=event,
-            timestamp=timestamp,
-        )
-        total_to_check = check_ancillary_trust(_system, update, done)
-        return ancillary_trust_load_started(total_to_check, timestamp)
 
     def _get_system_trust(action: Action) -> Action:
-        nonlocal system_trust_checks
-
-        def checking_finished():
-            nonlocal system_trust_checks
-            system_trust_checks.pop(_system)
-
-        if _system in system_trust_checks:
-            return action
-
-        event = Event()
-        timestamp = time.time()
-        system_trust_checks[_system] = event
-
-        update = partial(
-            _check_disk_trust_update,
-            action_fn=received_system_trust_update,
-            event=event,
-            timestamp=timestamp,
+        return _check_trust(
+            action,
+            check_system_trust,
+            system_trust_load_started,
+            received_system_trust_update,
+            system_trust_load_complete,
         )
-        done = partial(
-            _check_disk_trust_complete,
-            action_fn=system_trust_load_complete,
-            flag_fn=checking_finished,
-            event=event,
-            timestamp=timestamp,
-        )
-        total_to_check = check_system_trust(_system, update, done)
-        return system_trust_load_started(total_to_check, timestamp)
 
     def _deployment_result(operation: Callable[[Action], Action], action: Action) -> Action:
         # Catch each request separately so an error does not close the action stream.

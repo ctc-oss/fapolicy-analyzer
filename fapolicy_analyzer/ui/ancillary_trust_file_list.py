@@ -23,7 +23,7 @@ import fapolicy_analyzer.ui.strings as strings
 from fapolicy_analyzer.ui.add_file_button import AddFileButton
 from fapolicy_analyzer.ui.changeset_wrapper import TrustChangeset
 from fapolicy_analyzer.ui.configs import Colors
-from fapolicy_analyzer.ui.trust_file_list import TrustFileList, epoch_to_string
+from fapolicy_analyzer.ui.trust_file_list import TrustFileList, status_markup
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # isort: skip
@@ -38,17 +38,7 @@ class AncillaryTrustFileList(TrustFileList):
         addBtn.fragments = []
         addBtn.files_added += self.on_addBtn_files_added
 
-        super().__init__(trust_func, self.__status_markup, addBtn.get_ref())
-
-    def __status_markup(self, status):
-        s = status.lower()
-        return (
-            ("<b><u>T</u></b> / D", Colors.LIGHT_GREEN)
-            if s == "t"
-            else ("T / <b><u>D</u></b>", Colors.LIGHT_RED, Colors.WHITE)
-            if s == "d"
-            else ("T / D", Colors.ORANGE)
-        )
+        super().__init__(trust_func, status_markup, addBtn.get_ref())
 
     def _columns(self):
         self.__changes_column = Gtk.TreeViewColumn(
@@ -67,17 +57,19 @@ class AncillaryTrustFileList(TrustFileList):
             return ""
         if isinstance(source, str) and self.directory:
             return os.path.relpath(source, self.directory)
-        return getattr(record, "destination", None) if isinstance(record, SimpleNamespace) else None
+        return (
+            getattr(record, "destination", None)
+            if isinstance(record, SimpleNamespace)
+            else None
+        )
 
     def _row_data(self, data):
         base_data = super()._row_data(data)
         name = self.destination(data)
-        action = self.__changeset_map.get((data.path, name), self.__changeset_map.get((data.path, None)))
-        changes = (
-            strings.CHANGESET_ACTION_ADD
-            if action == "Add"
-            else ""
+        action = self.__changeset_map.get(
+            (data.path, name), self.__changeset_map.get((data.path, None))
         )
+        changes = strings.CHANGESET_ACTION_ADD if action == "Add" else ""
         return [*base_data, changes, name or _("Primary")]
 
     def set_changesets(self, changesets):
@@ -99,22 +91,23 @@ class AncillaryTrustFileList(TrustFileList):
         for (pth, name), action in self.__changeset_map.items():
             if action != "Del":
                 continue
-            file_exists = os.path.isfile(pth)
-            status = "d" if file_exists else "u"
-            data = SimpleNamespace(path=pth, status=status, destination=name)
-            secs_epoch = int(os.path.getmtime(pth)) if file_exists else None
-            date_time = epoch_to_string(secs_epoch)
+            # Deleted draft rows have no checker result or further cleanup action.
+            data = SimpleNamespace(
+                path=pth,
+                destination=name,
+                source=(name or _("Primary")) if name is not None else _("Unknown"),
+                source_id=None,
+                status="?",
+                diagnostic=_("Pending removal"),
+                is_verifiable=False,
+                raw_value=None,
+                size=None,
+                algorithm=None,
+                hash=None,
+                actual=None,
+            )
             store.append(
-                [
-                    "T/D",
-                    date_time,
-                    pth,
-                    data,
-                    Colors.WHITE,
-                    Colors.BLACK,
-                    strings.CHANGESET_ACTION_DEL,
-                    _("Automatic") if name is None else name or _("Primary"),
-                ]
+                [*super()._row_data(data), strings.CHANGESET_ACTION_DEL, data.source]
             )
 
         # The loader counts all rows, including deletions absent from the draft.

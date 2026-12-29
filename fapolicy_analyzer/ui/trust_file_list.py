@@ -32,11 +32,11 @@ from fapolicy_analyzer.ui.strings import (
 from fapolicy_analyzer.util.format import f
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk  # isort: skip
+from gi.repository import GLib, Gtk, Pango  # isort: skip
 
 
 def epoch_to_string(secsEpoch):
-    if secsEpoch:
+    if secsEpoch is not None:
         # If last modified after midnight, display mtime, otherwise date
         # This strips off the hours, minutes, seconds to yield midnight 00:00:00
         timeMidnight = strptime(strftime("%d %b %y", localtime()), "%d %b %y")
@@ -47,7 +47,16 @@ def epoch_to_string(secsEpoch):
         else:
             return strftime("%Y-%m-%d", localtime(secsEpoch))
     else:
-        return "Missing"
+        return "—"
+
+
+def status_markup(status):
+    status = status.upper()
+    if status == "T":
+        return "<b><u>T</u></b> / D", Colors.LIGHT_GREEN
+    if status == "D":
+        return "T / <b><u>D</u></b>", Colors.LIGHT_RED, Colors.WHITE
+    return (status if status in ("E", "U") else "?"), Colors.ORANGE
 
 
 class TrustFileList(SearchableList):
@@ -105,7 +114,9 @@ class TrustFileList(SearchableList):
         mtimeColumn.set_sort_column_id(1)
 
         # fullpath column
-        fileRenderer = Gtk.CellRendererText()
+        # Keep both ends of long paths visible. The details pane holds the
+        # complete path, and filtering still uses the full model value.
+        fileRenderer = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.MIDDLE)
         fileColumn = Gtk.TreeViewColumn(
             strings.FILE_LIST_FILE_HEADER,
             fileRenderer,
@@ -114,6 +125,9 @@ class TrustFileList(SearchableList):
         )
         fileColumn.set_cell_data_func(fileRenderer, txt_color_func)
         fileColumn.set_sort_column_id(2)
+        fileColumn.set_expand(True)
+        fileColumn.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+        fileColumn.set_fixed_width(100)
         return [trustColumn, mtimeColumn, fileColumn]
 
     def _update_list_status(self, count):
@@ -134,8 +148,12 @@ class TrustFileList(SearchableList):
         )
         bg_color, *rest = rest if rest else (Colors.WHITE,)
         txt_color, *rest = rest if rest else (Colors.BLACK,)
-        secs_epoch = data.actual.last_modified if data.actual else None
-        date_time = epoch_to_string(secs_epoch)
+        actual = data.actual
+        date_time = (
+            _("Missing")
+            if data.status.upper() == "U"
+            else epoch_to_string(actual.last_modified if actual else None)
+        )
         return status, date_time, data.path, data, bg_color, txt_color
 
     def on_destroy(self, *args):
