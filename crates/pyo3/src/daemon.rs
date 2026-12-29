@@ -273,9 +273,16 @@ pub struct PyStatStream {
     kill_flag: Arc<AtomicBool>,
 }
 
+#[pymethods]
 impl PyStatStream {
     pub fn kill(&self) {
-        self.kill_flag.store(true, Ordering::Relaxed)
+        self.kill_flag.store(true, Ordering::Release)
+    }
+}
+
+impl Drop for PyStatStream {
+    fn drop(&mut self) {
+        self.kill();
     }
 }
 
@@ -286,82 +293,167 @@ pub struct PyRec {
 
 #[pymethods]
 impl PyRec {
-    fn q_size(&self) -> i32 {
+    fn q_size(&self) -> Option<u64> {
         self.rs.q_size
     }
-    fn inter_thread_max_queue_depth(&self) -> i32 {
+    fn inter_thread_max_queue_depth(&self) -> Option<u64> {
         self.rs.inter_thread_max_queue_depth
     }
-    fn allowed_accesses(&self) -> i32 {
+    fn allowed_accesses(&self) -> Option<u64> {
         self.rs.allowed_accesses
     }
-    fn denied_accesses(&self) -> i32 {
+    fn denied_accesses(&self) -> Option<u64> {
         self.rs.denied_accesses
     }
-    fn trust_db_max_pages(&self) -> i32 {
+    fn trust_db_max_pages(&self) -> Option<u64> {
         self.rs.trust_db_max_pages
     }
-    fn trust_db_pages_in_use(&self) -> i32 {
-        self.rs.trust_db_pages_in_use.0
+    fn decision_threads(&self) -> Option<u64> {
+        self.rs.decision_threads
     }
-    fn trust_db_pages_in_use_pct(&self) -> f32 {
-        self.rs.trust_db_pages_in_use.1
+    fn daemon_pid(&self) -> Option<u64> {
+        self.rs.daemon_pid
     }
-    fn subject_cache_size(&self) -> i32 {
+    fn subject_cache_size(&self) -> Option<u64> {
         self.rs.subject_cache_size
     }
-    fn subject_slots_in_use(&self) -> i32 {
-        self.rs.subject_slots_in_use.0
+    fn subject_hits(&self) -> Option<u64> {
+        self.rs.subject_hits
     }
-    fn subject_slots_in_use_pct(&self) -> f32 {
-        self.rs.subject_slots_in_use.1
+    fn subject_misses(&self) -> Option<u64> {
+        self.rs.subject_misses
     }
-    fn object_hits(&self) -> i32 {
+    fn object_cache_size(&self) -> Option<u64> {
+        self.rs.object_cache_size
+    }
+    fn object_hits(&self) -> Option<u64> {
         self.rs.object_hits
+    }
+    fn object_misses(&self) -> Option<u64> {
+        self.rs.object_misses
+    }
+    fn trust_db_pages_in_use(&self) -> Option<u64> {
+        self.rs.trust_db_pages_in_use.map(|v| v.0)
+    }
+    fn trust_db_pages_in_use_pct(&self) -> Option<f64> {
+        self.rs.trust_db_pages_in_use.and_then(|v| v.1)
+    }
+    fn subject_slots_in_use(&self) -> Option<u64> {
+        self.rs.subject_slots_in_use.map(|v| v.0)
+    }
+    fn subject_slots_in_use_pct(&self) -> Option<f64> {
+        self.rs.subject_slots_in_use.and_then(|v| v.1)
+    }
+    fn subject_evictions(&self) -> Option<u64> {
+        self.rs.subject_evictions.map(|v| v.0)
+    }
+    fn subject_evictions_pct(&self) -> Option<f64> {
+        self.rs.subject_evictions.and_then(|v| v.1)
+    }
+    fn object_slots_in_use(&self) -> Option<u64> {
+        self.rs.object_slots_in_use.map(|v| v.0)
+    }
+    fn object_slots_in_use_pct(&self) -> Option<f64> {
+        self.rs.object_slots_in_use.and_then(|v| v.1)
+    }
+    fn object_evictions(&self) -> Option<u64> {
+        self.rs.object_evictions.map(|v| v.0)
+    }
+    fn object_evictions_pct(&self) -> Option<f64> {
+        self.rs.object_evictions.and_then(|v| v.1)
+    }
+
+    fn per_worker(&self) -> bool {
+        self.rs.per_worker
+    }
+    fn worker_counters(
+        &self,
+    ) -> std::collections::BTreeMap<u32, std::collections::BTreeMap<String, u64>> {
+        self.rs.workers.clone()
+    }
+    fn reset(&self) -> bool {
+        self.rs.reset
+    }
+    fn last_metrics_reset(&self) -> Option<&str> {
+        self.rs.last_metrics_reset.as_deref()
+    }
+    fn state_timestamp(&self) -> Option<f64> {
+        self.rs.state_timestamp.map(stats::epoch)
+    }
+    fn metrics_timestamp(&self) -> Option<f64> {
+        self.rs.metrics_timestamp.map(stats::epoch)
+    }
+    fn error(&self) -> Option<&str> {
+        self.rs.error.as_deref()
     }
 
     fn summary(&self) -> String {
-        format!(
+        fn show(v: Option<u64>) -> String {
+            v.map_or_else(|| "—".to_owned(), |n| n.to_string())
+        }
+        fn usage(v: Option<stats::Usage>) -> String {
+            match v {
+                Some((count, Some(pct))) => format!("{count} ({pct}%)"),
+                Some((count, None)) => count.to_string(),
+                None => "—".to_owned(),
+            }
+        }
+        let r = &self.rs;
+        let scope = if r.per_worker { "Per worker " } else { "" };
+        let mut summary = format!(
             indoc!(
-                "q_size: {}
+                "Decision threads: {}
+                {scope}q_size: {}
                 Inter-thread max queue depth: {}
                 Allowed accesses: {}
                 Denied accesses: {}
                 Trust database max pages: {}
-                Trust database pages in use: {} ({}%)
-                Subject cache size: {}
-                Subject slots in use: {} ({}%)
+                Trust database pages in use: {}
+                {scope}Subject cache size: {}
+                Subject slots in use: {}
                 Subject hits: {}
                 Subject misses: {}
-                Subject evictions: {} ({}%)
-                Object cache size: {}
-                Object slots in use: {} ({}%)
+                Subject evictions: {}
+                {scope}Object cache size: {}
+                Object slots in use: {}
                 Object hits: {}
                 Object misses: {}
-                Object evictions: {} ({}%)"
+                Object evictions: {}"
             ),
-            self.rs.q_size,
-            self.rs.inter_thread_max_queue_depth,
-            self.rs.allowed_accesses,
-            self.rs.denied_accesses,
-            self.rs.trust_db_max_pages,
-            self.rs.trust_db_pages_in_use.0,
-            self.rs.trust_db_pages_in_use.1,
-            self.rs.subject_cache_size,
-            self.rs.subject_slots_in_use.0,
-            self.rs.subject_slots_in_use.1,
-            self.rs.subject_hits,
-            self.rs.subject_misses,
-            self.rs.subject_evictions.0,
-            self.rs.subject_evictions.1,
-            self.rs.object_cache_size,
-            self.rs.object_slots_in_use.0,
-            self.rs.object_slots_in_use.1,
-            self.rs.object_hits,
-            self.rs.object_misses,
-            self.rs.object_evictions.0,
-            self.rs.object_evictions.1,
-        )
+            show(r.decision_threads),
+            show(r.q_size),
+            show(r.inter_thread_max_queue_depth),
+            show(r.allowed_accesses),
+            show(r.denied_accesses),
+            show(r.trust_db_max_pages),
+            usage(r.trust_db_pages_in_use),
+            show(r.subject_cache_size),
+            usage(r.subject_slots_in_use),
+            show(r.subject_hits),
+            show(r.subject_misses),
+            usage(r.subject_evictions),
+            show(r.object_cache_size),
+            usage(r.object_slots_in_use),
+            show(r.object_hits),
+            show(r.object_misses),
+            usage(r.object_evictions),
+            scope = scope,
+        );
+        if r.per_worker {
+            summary.push_str(&format!(
+                "\nTotal Subject cache size: {}\nTotal Object cache size: {}",
+                show(r.total_capacity(r.subject_cache_size)),
+                show(r.total_capacity(r.object_cache_size))
+            ));
+        }
+        if let Some(reset) = &r.last_metrics_reset {
+            summary.push_str(&format!("\nLast metrics reset: {reset}"));
+        }
+        if let Some(error) = &r.error {
+            summary.push('\n');
+            summary.push_str(error);
+        }
+        summary
     }
 }
 
@@ -372,69 +464,94 @@ pub struct PyRecTs {
 
 #[pymethods]
 impl PyRecTs {
-    fn timestamps(&self) -> Vec<i64> {
+    fn state_timestamps(&self) -> Vec<f64> {
+        self.rs.state_timestamps.clone()
+    }
+    fn metric_timestamps(&self) -> Vec<f64> {
+        self.timestamps()
+    }
+    fn resets(&self) -> Vec<bool> {
+        self.rs.resets.clone()
+    }
+    fn timestamps(&self) -> Vec<f64> {
         self.rs.timestamps.clone()
     }
-    fn allowed_accesses(&self) -> Vec<i32> {
+    fn allowed_accesses(&self) -> Vec<Option<u64>> {
         self.rs.allowed_accesses.clone()
     }
-    fn denied_accesses(&self) -> Vec<i32> {
+    fn denied_accesses(&self) -> Vec<Option<u64>> {
         self.rs.denied_accesses.clone()
     }
-    fn trust_db_pages_in_use(&self) -> Vec<i32> {
+    fn trust_db_pages_in_use(&self) -> Vec<Option<u64>> {
         self.rs.trust_db_pages_in_use.clone()
     }
-    fn subject_cache_size(&self) -> Vec<i32> {
+    fn subject_cache_size(&self) -> Vec<Option<u64>> {
         self.rs.subject_cache_size.clone()
     }
-    fn subject_slots_in_use(&self) -> Vec<i32> {
+    fn subject_slots_in_use(&self) -> Vec<Option<u64>> {
         self.rs.subject_slots_in_use.clone()
     }
-    fn object_hits(&self) -> Vec<i32> {
+    fn object_hits(&self) -> Vec<Option<u64>> {
         self.rs.object_hits.clone()
     }
 
-    fn subject_hits(&self) -> Vec<i32> {
+    fn subject_hits(&self) -> Vec<Option<u64>> {
         self.rs.subject_hits.clone()
     }
-    fn subject_misses(&self) -> Vec<i32> {
+    fn subject_misses(&self) -> Vec<Option<u64>> {
         self.rs.subject_misses.clone()
     }
-    fn subject_evictions(&self) -> Vec<i32> {
+    fn subject_evictions(&self) -> Vec<Option<u64>> {
         self.rs.subject_evictions.clone()
     }
-    fn object_cache_size(&self) -> Vec<i32> {
+    fn object_cache_size(&self) -> Vec<Option<u64>> {
         self.rs.object_cache_size.clone()
     }
-    fn object_slots_in_use(&self) -> Vec<i32> {
+    fn object_slots_in_use(&self) -> Vec<Option<u64>> {
         self.rs.object_slots_in_use.clone()
     }
-    fn object_misses(&self) -> Vec<i32> {
+    fn object_misses(&self) -> Vec<Option<u64>> {
         self.rs.object_misses.clone()
     }
-    fn object_evictions(&self) -> Vec<i32> {
+    fn object_evictions(&self) -> Vec<Option<u64>> {
         self.rs.object_evictions.clone()
     }
 }
 
 #[pyfunction]
-fn start_stat_stream(path: &str, f: Py<PyAny>) -> PyResult<PyStatStream> {
+#[pyo3(signature=(path,f,metrics_path=None))]
+fn start_stat_stream(
+    path: &str,
+    f: Py<PyAny>,
+    metrics_path: Option<&str>,
+) -> PyResult<PyStatStream> {
     let kill_flag = Arc::new(AtomicBool::new(false));
-    let rx = stats::read(path, kill_flag.clone()).expect("failed to read stats");
-
-    thread::spawn(move || {
-        for (rec, ts) in rx.iter() {
-            Python::attach(|py| {
-                if f.call1(py, ((PyRec { rs: rec }, PyRecTs { rs: ts }),))
-                    .is_err()
-                {
-                    log::warn!("'tick' callback failed");
+    let rx = stats::read_reports(path, metrics_path, kill_flag.clone())
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let handle = PyStatStream {
+        kill_flag: kill_flag.clone(),
+    };
+    thread::Builder::new()
+        .name("statistics-callback".into())
+        .spawn(move || {
+            for (rec, ts) in rx {
+                if kill_flag.load(Ordering::Acquire) {
+                    break;
                 }
-            });
-        }
-    });
-
-    Ok(PyStatStream { kill_flag })
+                if Python::try_attach(|py| {
+                    if !kill_flag.load(Ordering::Acquire) {
+                        if let Err(e) = f.call1(py, ((PyRec { rs: rec }, PyRecTs { rs: ts }),)) {
+                            log::warn!("statistics callback failed: {e}");
+                        }
+                    }
+                })
+                .is_none()
+                {
+                    break;
+                }
+            }
+        })?;
+    Ok(handle)
 }
 
 /// Submit a cache flush request. Success only means it was sent.
