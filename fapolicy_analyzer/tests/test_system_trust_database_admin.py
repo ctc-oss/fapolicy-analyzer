@@ -82,7 +82,9 @@ def test_updates_trust_details(widget, mocker):
     mocker.patch(
         "fapolicy_analyzer.ui.ancillary_trust_database_admin.fs.sha", return_value="abc"
     )
-    trust = [MagicMock(status="T", path="/tmp/foo", size=1, hash="abc")]
+    trust = [
+        MagicMock(status="T", path="/tmp/foo", size=1, hash="abc", diagnostic=None)
+    ]
     widget.on_trust_selection_changed(trust)
     widget.trustFileDetails.set_in_database_view.assert_called_with(
         "File: /tmp/foo\nSize: 1\nSHA256: abc"
@@ -106,7 +108,7 @@ def test_disables_add_button(widget):
 def test_fires_file_added_to_ancillary_trust(widget):
     handler = MagicMock()
     widget.file_added_to_ancillary_trust += handler
-    widget.selectedFiles = [MagicMock(path="foo")]
+    widget.selectedFiles = [MagicMock(path="foo", status="D", is_verifiable=True)]
     addBtn = widget.get_object("addBtn")
     addBtn.clicked()
     handler.assert_called_with("foo")
@@ -205,3 +207,51 @@ def test_load_trust_w_exception(mock_dispatch, mock_system_feature):
             type=ADD_NOTIFICATION,
         )
     )
+
+
+def test_opaque_and_malformed_records_are_diagnostic_only(widget, mocker):
+    stat = mocker.patch("fapolicy_analyzer.ui.system_trust_database_admin.fs.stat")
+    digest = mocker.patch("fapolicy_analyzer.ui.system_trust_database_admin.fs.sha")
+    handler = MagicMock()
+    widget.file_added_to_ancillary_trust += handler
+    key = "a" * 128
+    opaque = MagicMock(
+        status="?",
+        path=key,
+        is_verifiable=False,
+        source="RPM",
+        source_id=1,
+        raw_value=b"1 12 abc",
+        diagnostic="Opaque key",
+        actual=None,
+    )
+    widget.on_trust_selection_changed([opaque])
+    add = widget.get_object("addBtn")
+    assert not add.get_sensitive()
+    add.clicked()
+    handler.assert_not_called()
+    stat.assert_not_called()
+    digest.assert_not_called()
+    text = widget.trustFileDetails.get_object("fileTrustStatusView").get_buffer()
+    assert text.get_text(*text.get_bounds(), True) == opaque.diagnostic
+    row = widget.trust_file_list._row_data(opaque)
+    assert row[1] != "Missing" and row[2] == key and row[6] == "RPM (1)"
+
+
+def test_published_duplicates_keep_their_own_origin(widget):
+    rows = [
+        MagicMock(
+            path="/same",
+            source=name,
+            source_id=num,
+            status="T",
+            actual=None,
+            diagnostic=None,
+        )
+        for name, num in [("RPM", 1), ("File", 2), ("Debian", 3)]
+    ]
+    view = widget.trust_file_list
+    view.init_list(len(rows))
+    for row in rows:
+        view._store.append(view._row_data(row))
+    assert sorted(row[6] for row in view._store) == ["Debian (3)", "File (2)", "RPM (1)"]

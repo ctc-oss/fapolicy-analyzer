@@ -6,9 +6,9 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::collections::hash_map::Iter;
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use crate::error::Error;
 use crate::source::TrustSource;
@@ -23,57 +23,101 @@ pub enum DbEntry {
     Comment(String),
 }
 
-/// Trust Database
-/// A container for tracking trust entries and their metadata
-/// Backed by a HashMap lookup table
-#[derive(Clone, Debug)]
+/// Published records and editable sources have independent lifetimes. A
+/// changeset never replaces a record in the snapshot read from LMDB.
+#[derive(Clone, Debug, Default)]
 pub struct DB {
+    pub(crate) active: Arc<Vec<Rec>>,
     pub(crate) lookup: HashMap<String, Rec>,
-}
-
-impl Default for DB {
-    fn default() -> Self {
-        DB::new()
-    }
 }
 
 impl From<HashMap<String, Rec>> for DB {
     fn from(lookup: HashMap<String, Rec>) -> Self {
-        Self { lookup }
+        Self {
+            lookup,
+            ..Self::default()
+        }
     }
 }
 
 impl DB {
-    /// Create a new empty database
     pub fn new() -> Self {
-        DB {
-            lookup: HashMap::default(),
+        Self::default()
+    }
+
+    pub(crate) fn from_active(mut active: Vec<Rec>) -> Self {
+        // Invalid keys have escaped display names. Sort by those names as
+        // well, keeping the daemon's duplicate order for identical keys.
+        active.sort_by(|a, b| a.trusted.path.cmp(&b.trusted.path));
+        Self {
+            active: Arc::new(active),
+            ..Self::default()
         }
     }
 
-    /// Get a record iterator to the underlying lookup table
-    pub fn iter(&self) -> Iter<'_, String, Rec> {
+    /// Every key/value pair in the published database, including diagnostics.
+    pub fn active(&self) -> &[Rec] {
+        &self.active
+    }
+
+    /// All published candidates for one path, or an opaque key as displayed.
+    pub fn active_for(&self, key: &str) -> &[Rec] {
+        let start = self
+            .active
+            .partition_point(|r| r.trusted.path.as_str() < key);
+        let tail = &self.active[start..];
+        &tail[..tail.partition_point(|r| r.trusted.path == key)]
+    }
+
+    pub fn editable(&self) -> impl Iterator<Item = (&String, &Rec)> {
         self.lookup.iter()
     }
 
-    /// Get a Vec of record references
+    /// Combined view. A path may occur multiple times, even within one backend.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Rec)> {
+        self.active
+            .iter()
+            .map(|r| (&r.trusted.path, r))
+            .chain(self.editable())
+    }
+
     pub fn values(&self) -> Vec<&Rec> {
-        self.lookup.values().collect()
+        self.iter().map(|(_, r)| r).collect()
     }
 
-    /// Get the number of records in the lookup table
     pub fn len(&self) -> usize {
-        self.lookup.len()
+        self.active.len() + self.lookup.len()
     }
 
-    /// Test if the lookup table is empty
     pub fn is_empty(&self) -> bool {
-        self.lookup.is_empty()
+        self.active.is_empty() && self.lookup.is_empty()
     }
 
-    /// Get a record from the lookup table using the path to the trusted file
+    /// For single-result callers, prefer the published record. Use active_for
+    /// when every candidate is required.
     pub fn get(&self, k: &str) -> Option<&Rec> {
-        self.lookup.get(k)
+        self.active_for(k).first().or_else(|| self.lookup.get(k))
+    }
+
+    /// Apply disk observations only to the row they came from. In particular,
+    /// late callbacks for replaced drafts must not overwrite a newer result.
+    pub fn merge_status(&mut self, checked: Rec) {
+        let row = if checked.published.is_some() {
+            let key = &checked.trusted.path;
+            let start = self.active.partition_point(|r| r.trusted.path < *key);
+            Arc::make_mut(&mut self.active)[start..]
+                .iter_mut()
+                .take_while(|r| r.trusted.path == *key)
+                .find(|r| r.published == checked.published)
+        } else {
+            self.lookup
+                .get_mut(&checked.trusted.path)
+                .filter(|r| r.source == checked.source && r.trusted == checked.trusted)
+        };
+        if let Some(row) = row {
+            row.status = checked.status;
+            row.msg = checked.msg;
+        }
     }
 
     /// Put a record into the lookup table using the path of the trusted file
@@ -82,11 +126,12 @@ impl DB {
         self.lookup.insert(v.trusted.path.clone(), v)
     }
 
-    /// Get a record from the lookup table using the path to the trusted file
+    /// Only editable source rows may be modified.
     pub fn get_mut(&mut self, k: &str) -> Option<&mut Rec> {
         self.lookup.get_mut(k)
     }
 
+    /// Filter editable rows without dropping published records.
     pub fn filter<F>(&mut self, f: F) -> Vec<Rec>
     where
         F: Fn(&Rec) -> bool,
@@ -109,6 +154,16 @@ impl DB {
     }
 }
 
+/// Raw identity survives a display conversion and distinguishes duplicate
+/// values even when the parsed size, digest and origin happen to agree.
+#[derive(PartialEq, Eq, Clone, Debug)]
+pub(crate) struct Published {
+    pub key: Box<[u8]>,
+    pub value: Box<[u8]>,
+    pub id: Option<u32>,
+    pub verifiable: bool,
+}
+
 /// Trust Record
 /// Provides the trusted state and optionally the source of the trust and the actual state
 #[derive(PartialEq, Eq, Clone, Debug)]
@@ -118,6 +173,7 @@ pub struct Rec {
     actual: Option<Actual>,
     pub source: Option<TrustSource>,
     pub msg: Option<String>,
+    pub(crate) published: Option<Arc<Published>>,
 }
 
 impl Rec {
@@ -136,6 +192,7 @@ impl Rec {
             actual: None,
             source: None,
             msg: None,
+            published: None,
         }
     }
 
@@ -152,8 +209,52 @@ impl Rec {
         )
     }
 
+    /// The daemon's backend ID, including zero and future IDs.
+    pub fn source_id(&self) -> Option<u32> {
+        self.published.as_ref()?.id
+    }
+
+    pub fn origin(&self) -> &str {
+        match &self.source {
+            Some(TrustSource::Ancillary) => "Primary",
+            Some(TrustSource::DFile(path)) => path,
+            _ => match self.source_id() {
+                Some(1) => "RPM",
+                Some(2) => "File",
+                Some(3) => "Debian",
+                Some(0) | None => "Unknown",
+                Some(_) => "Unsupported",
+            },
+        }
+    }
+
+    pub fn raw_entry(&self) -> Option<(&[u8], &[u8])> {
+        let entry = self.published.as_ref()?;
+        Some((&entry.key, &entry.value))
+    }
+
+    pub fn is_verifiable(&self) -> bool {
+        self.published.as_ref().is_none_or(|entry| entry.verifiable)
+    }
+
+    /// Preserve every row when checking an inventory, including failed reads.
+    pub fn checked(mut self) -> Self {
+        if self.is_verifiable() {
+            self.status = None;
+            self.msg = None;
+            match check(&self.trusted) {
+                Ok(status) => self.status = Some(status),
+                Err(error) => self.msg = Some(error.to_string()),
+            }
+        }
+        self
+    }
+
     /// Check a Rec into a Rec with updated status
     pub fn status_check(rec: Rec) -> Result<Rec, Error> {
+        if !rec.is_verifiable() {
+            return Ok(rec);
+        }
         let status = check(&rec.trusted)?;
         Ok(Rec {
             status: Some(status),

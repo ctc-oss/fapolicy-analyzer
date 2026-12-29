@@ -27,4 +27,9 @@ pub fn sha256_digest<R: Read>(mut src: R) -> Result<String, Error> {
     Ok(format!("{hash:x}"))
 }
 
-// tested with integration tests
+/// Digest used by fapolicyd for paths exceeding the LMDB key size limit.
+pub fn sha512_digest<R: Read>(mut src: R) -> Result<String, Error> {
+    let mut hasher = sha2::Sha512::new();
+    io::copy(&mut src, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}

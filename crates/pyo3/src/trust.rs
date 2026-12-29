@@ -7,50 +7,28 @@
  */
 
 use fapolicy_daemon::pipe;
+use fapolicy_trust::db::Rec;
+use fapolicy_trust::filter;
 use fapolicy_trust::filter::load::with_error_message;
 use fapolicy_trust::filter::ops::Changeset as FilterChangeset;
 use fapolicy_trust::filter::Line;
 use fapolicy_trust::ops::{get_path_action_map, Changeset};
 use fapolicy_trust::stat::{Actual, Status};
-use fapolicy_trust::{filter, Trust};
 use pyo3::exceptions;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use std::collections::HashMap;
 
-/// Trust entry
-///
-/// Includes the path, size, and sha256 hash
+/// One trust candidate. A published key can have multiple backend values.
 #[pyclass(module = "trust", name = "Trust", from_py_object)]
 #[derive(Clone)]
 pub struct PyTrust {
-    pub rs_trust: Trust,
-    pub rs_actual: Option<Actual>,
-    pub status: String,
-}
-impl From<Status> for PyTrust {
-    fn from(status: Status) -> Self {
-        let (rs_trust, rs_actual, tag) = match status {
-            Status::Trusted(t, act) => (t, Some(act), "T"),
-            Status::Discrepancy(t, act) => (t, Some(act), "D"),
-            Status::Missing(t) => (t, None, "U"),
-        };
-        Self {
-            rs_trust,
-            rs_actual,
-            status: tag.to_string(),
-        }
-    }
+    pub(crate) record: Rec,
 }
 
-// from trust, with no actual check
-impl From<Trust> for PyTrust {
-    fn from(t: Trust) -> Self {
-        Self {
-            rs_trust: t,
-            rs_actual: None,
-            status: "U".to_string(),
-        }
+impl From<Rec> for PyTrust {
+    fn from(record: Rec) -> Self {
+        Self { record }
     }
 }
 
@@ -58,46 +36,67 @@ impl From<Trust> for PyTrust {
 impl PyTrust {
     #[getter]
     fn get_path(&self) -> &str {
-        &self.rs_trust.path
+        &self.record.trusted.path
     }
 
     #[getter]
     fn get_size(&self) -> u64 {
-        self.rs_trust.size
+        self.record.trusted.size
     }
 
     #[getter]
     fn get_hash(&self) -> &str {
-        &self.rs_trust.hash
+        &self.record.trusted.hash
     }
 
-    /// Optional actual metadata
-    /// Will be None in the case of the file not existing
+    /// Published backend name or editable file origin.
+    #[getter]
+    fn get_source(&self) -> &str {
+        self.record.origin()
+    }
+
+    #[getter]
+    fn get_source_id(&self) -> Option<u32> {
+        self.record.source_id()
+    }
+
+    #[getter]
+    fn get_raw_key(&self) -> Option<&[u8]> {
+        self.record.raw_entry().map(|(key, _)| key)
+    }
+
+    #[getter]
+    fn get_raw_value(&self) -> Option<&[u8]> {
+        self.record.raw_entry().map(|(_, value)| value)
+    }
+
+    #[getter]
+    fn get_diagnostic(&self) -> Option<&str> {
+        self.record.msg.as_deref()
+    }
+
+    #[getter]
+    fn get_is_verifiable(&self) -> bool {
+        self.record.is_verifiable()
+    }
+
     #[getter]
     fn get_actual(&self) -> Option<PyActual> {
-        self.rs_actual.as_ref().map(|a| a.clone().into())
-    }
-
-    #[getter]
-    fn get_status(&self) -> &str {
-        &self.status
-    }
-}
-
-impl PyTrust {
-    pub fn from_status_opt(o: Option<Status>, t: Trust) -> Self {
-        match o {
-            Some(status) => status.into(),
-            None => t.into(),
+        match &self.record.status {
+            Some(Status::Trusted(_, a) | Status::Discrepancy(_, a)) => Some(a.clone().into()),
+            _ => None,
         }
     }
 
-    fn __str__(&self) -> PyResult<String> {
-        Ok(format!("[{}]\t{}", self.status, self.rs_trust))
-    }
-
-    fn __repr__(&self) -> PyResult<String> {
-        Ok(format!("[{}]\t{}", self.status, self.rs_trust))
+    #[getter]
+    fn get_status(&self) -> &'static str {
+        match &self.record.status {
+            Some(Status::Trusted(..)) => "T",
+            Some(Status::Discrepancy(..)) => "D",
+            None if !self.record.is_verifiable() => "?",
+            None if self.record.msg.is_some() => "E",
+            _ => "U",
+        }
     }
 }
 

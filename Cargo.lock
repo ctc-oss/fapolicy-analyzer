@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "fapolicy-pyo3"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "chrono",
  "fapolicy-analyzer",
@@ -531,7 +531,7 @@ dependencies = [
 
 [[package]]
 name = "fapolicy-trust"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "assert_matches",
  "fapolicy-util",

@@ -179,3 +179,139 @@ fn refresh_reopens_a_replaced_environment_without_a_legacy_db() {
     assert_eq!(refreshed.len(), 1);
     assert!(refreshed.get("/replacement").is_some());
 }
+
+fn fixture(path: &Path, pairs: &[(&[u8], &[u8])]) {
+    let env = environment(path);
+    let db = records(&env, SLOT, &[]);
+    metadata(&env, b"current", "generation=7\nname=trust.slot_1\n");
+    let mut tx = env.begin_rw_txn().unwrap();
+    for (key, value) in pairs {
+        tx.put(db, key, value, WriteFlags::empty()).unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+#[test]
+fn published_origins_and_duplicates_survive_edits_and_late_checks() {
+    use crate::ops::Changeset;
+    use crate::stat::Status;
+    use std::fs;
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("same name");
+    let path = path.to_str().unwrap();
+    let key = path.as_bytes();
+    let hash = "a".repeat(64);
+    let primary = dir.path().join("primary");
+    fs::write(&primary, format!("{path} 42 {hash}\n")).unwrap();
+    let values = [0, 1, 2, 3].map(|id| format!("{id} 2 {hash}"));
+    let other = format!("1 3 {hash}");
+    fixture(
+        dir.path(),
+        &[
+            (key, values[0].as_bytes()),
+            (key, values[1].as_bytes()),
+            (key, other.as_bytes()),
+            (key, values[2].as_bytes()),
+            (key, values[3].as_bytes()),
+        ],
+    );
+    let mut db = trust_db(dir.path(), &dir.path().join("trust.d"), Some(&primary)).unwrap();
+    let rows = lookup(dir.path(), key).unwrap();
+    assert_eq!(rows, db.active_for(path));
+    assert_eq!(rows.len(), 5);
+    assert_eq!(db.len(), 6);
+    assert_eq!(db.iter().count(), db.len());
+    assert!(rows.iter().all(|r| r.is_system() && !r.is_ancillary()));
+    assert_eq!(
+        rows.iter().map(Rec::source_id).collect::<Vec<_>>(),
+        [Some(0), Some(1), Some(1), Some(2), Some(3)]
+    );
+    assert_eq!(
+        rows.iter().map(Rec::origin).collect::<Vec<_>>(),
+        ["Unknown", "RPM", "RPM", "File", "Debian"]
+    );
+    assert_eq!(db.editable().next().unwrap().1.trusted.size, 42);
+    // A result for the second RPM candidate cannot mark its sibling or a draft.
+    db.merge_status(rows[2].clone().checked());
+    assert!(matches!(db.active()[2].status, Some(Status::Missing(_))));
+    assert_eq!(db.values().iter().filter(|r| r.status.is_some()).count(), 1);
+    let mut changes = Changeset::new();
+    changes.del(path);
+    let draft = changes.try_apply(db.clone()).unwrap();
+    assert_eq!(draft.active(), db.active());
+    assert_eq!(draft.editable().count(), 0);
+    assert_eq!(db.editable().count(), 1);
+    assert_eq!(lookup(dir.path(), key).unwrap(), rows);
+}
+
+#[test]
+fn malformed_active_rows_are_visible_without_filesystem_checks() {
+    let dir = tempdir().unwrap();
+    let pairs: &[(&[u8], &[u8])] = &[
+        (b"/future", b"99 10 abc"),
+        (b"/unknown", b"no separators"),
+        (b"/missing", b"1 0"),
+        (b"/value", b"1 4 \xff"),
+        (b"/path\xff", b"1 4 abc"),
+        (b"/nul\0", b"1 4 abc"),
+        (b"relative", b"1 4 abc"),
+        (b"/overflow", b"2 18446744073709551616 abc"),
+        (b"/negative", b"1 -1 abc"),
+        (b"/trailing", b"1 1 aaa ignored"),
+    ];
+    fixture(dir.path(), pairs);
+    let db = from_lmdb(dir.path()).unwrap();
+    assert_eq!(db.active().len(), pairs.len());
+    assert_eq!(db.get("/future").unwrap().source_id(), Some(99));
+    for &(key, value) in pairs {
+        let result = lookup(dir.path(), key).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].raw_entry(), Some((key, value)));
+    }
+    let checked = crate::check::disk_sync(&db).unwrap();
+    assert_eq!(checked.active(), db.active());
+    for rec in checked.active() {
+        assert!(!rec.is_verifiable());
+        assert!(rec.msg.is_some());
+        assert!(Rec::status_check(rec.clone()).unwrap().status.is_none());
+    }
+}
+
+#[test]
+fn ordinary_paths_and_opaque_keys_with_the_same_length_are_distinct() {
+    let dir = tempdir().unwrap();
+    let path = format!("/{}", "x".repeat(128));
+    let long = format!("/{}", "y".repeat(4096));
+    let digest = fapolicy_util::sha::sha512_digest(long.as_bytes()).unwrap();
+    let key = format!("{digest}\0");
+    assert_eq!(path.len(), key.len());
+    fixture(
+        dir.path(),
+        &[(path.as_bytes(), b"1 1 abc"), (key.as_bytes(), b"1 2 bbb")],
+    );
+    let db = from_lmdb(dir.path()).unwrap();
+    assert!(db.get(&path).unwrap().is_verifiable());
+    let opaque = db.get(&digest).unwrap();
+    assert!(!opaque.is_verifiable());
+    assert!(opaque.msg.as_ref().unwrap().contains("SHA-512"));
+    assert!(opaque.clone().checked().status.is_none());
+    for query in [&key, &long, &digest] {
+        let rows = lookup(dir.path(), query.as_bytes()).unwrap();
+        assert_eq!(rows, std::slice::from_ref(opaque));
+    }
+}
+
+#[test]
+fn padded_legacy_digest_and_trailing_path_spaces_are_preserved() {
+    // Regression for #1038. Padding belongs to the value, never the key.
+    let hash = "8c0a49af5a6fc7bd9a0bba09f1e8a6e9";
+    let key = "/etc/cron.daily/google-earth-pro ";
+    for padding in ["", "                               "] {
+        let value = format!("1 25456 {padding}{hash}{padding}");
+        let row = record::decode(key.as_bytes(), value.as_bytes());
+        assert_eq!(row.trusted, crate::Trust::new(key, 25456, hash));
+        assert_eq!(row.raw_entry(), Some((key.as_bytes(), value.as_bytes())));
+        assert!(row.is_verifiable());
+    }
+}

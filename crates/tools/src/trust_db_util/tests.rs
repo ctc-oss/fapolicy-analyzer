@@ -212,3 +212,44 @@ fn legacy_writes_require_explicit_directory_and_scratch_opt_in() {
     );
     assert_eq!(invoke(&cfg, &[dir, "count"]).unwrap(), "0\n");
 }
+
+#[test]
+fn count_dump_search_and_check_keep_every_duplicate_and_diagnostic() {
+    let dir = tempdir().unwrap();
+    let cfg = config(dir.path());
+    let hash = "a".repeat(128);
+    let key = format!("{hash}\0");
+    let env = Environment::new().set_max_dbs(4).open(dir.path()).unwrap();
+    let db = env
+        .create_db(Some(TRUST_LMDB_NAME), DatabaseFlags::DUP_SORT)
+        .unwrap();
+    let mut tx = env.begin_rw_txn().unwrap();
+    let values = [
+        "0 2 abc", "1 2 aaa", "1 2 bbb", "2 2 ccc", "3 2 ddd", "99 2 eee",
+    ];
+    for value in values {
+        tx.put(db, b"/same", &value, WriteFlags::empty()).unwrap();
+    }
+    tx.put(db, &key, b"2 5 aaa", WriteFlags::empty()).unwrap();
+    tx.put(db, b"/bad", b"1 4 \xff\n", WriteFlags::empty())
+        .unwrap();
+    tx.commit().unwrap();
+    drop(env);
+    let dump = invoke(&cfg, &["dump"]).unwrap();
+    assert_eq!(invoke(&cfg, &["count"]).unwrap(), "8\n");
+    assert_eq!(dump.lines().count(), 8);
+    assert!(dump.contains("3 /same 2 ddd"));
+    assert!(dump.contains("Unsupported LMDB source ID 99"));
+    assert!(dump.contains("Invalid LMDB digest"));
+    let search = invoke(&cfg, &["search", "--key", "/same"]).unwrap();
+    assert_eq!(search.lines().count(), values.len());
+    for value in values {
+        assert!(search.contains(value));
+    }
+    let opaque = invoke(&cfg, &["search", "--key", &hash]).unwrap();
+    assert!(opaque.contains("Opaque SHA-512 key"));
+    let check = invoke(&cfg, &["check"]).unwrap();
+    assert!(check.contains("checked 8 active LMDB entries"));
+    assert!(!check.contains(&format!("missing: {hash}")));
+    assert!(check.contains(&format!("unverified: {hash}")));
+}

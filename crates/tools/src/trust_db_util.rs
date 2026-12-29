@@ -110,7 +110,7 @@ enum Subcommand {
     Del(DelRecOpts),
     /// Dump active LMDB entries to file or stdout without a trust file overlay
     Dump(DumpDbOpts),
-    /// Search for an active LMDB entry
+    /// Search for all active entries matching a path or opaque SHA-512 key
     Search(SearchDbOpts),
     /// Check active LMDB entries against disk without a trust file overlay
     Check(CheckDbOpts),
@@ -168,9 +168,9 @@ struct DumpDbOpts {
 
 #[derive(Parser)]
 struct SearchDbOpts {
-    /// Path to find
+    /// Path or opaque key to find
     #[clap(long)]
-    key: String,
+    key: std::ffi::OsString,
 }
 
 #[derive(Parser)]
@@ -407,14 +407,18 @@ fn del(opts: DelRecOpts, env: &Environment) -> Result<(), Error> {
 }
 
 fn find(opts: SearchDbOpts, path: &Path, out: &mut dyn Write) -> Result<(), Error> {
-    let result = load::with_active_db(path, |tx, db, _| match tx.get(db, &opts.key) {
-        Ok(value) => Ok(Some(value.to_vec())),
-        Err(lmdb::Error::NotFound) => Ok(None),
-        Err(e) => Err(e.into()),
-    })?;
-    match result {
-        Some(value) => writeln!(out, "{}", String::from_utf8(value)?)?,
-        None => writeln!(out, "entry not found")?,
+    let results = load::lookup(path, opts.key.as_encoded_bytes())?;
+    if results.is_empty() {
+        writeln!(out, "entry not found")?;
+    }
+    for row in results {
+        if let Some((_, value)) = row.raw_entry() {
+            write!(out, "{}", value.escape_ascii())?;
+            if let Some(msg) = &row.msg {
+                write!(out, " [{msg}]")?;
+            }
+            writeln!(out)?;
+        }
     }
     Ok(())
 }
@@ -429,8 +433,17 @@ fn dump(opts: DumpDbOpts, path: &Path, out: &mut dyn Write) -> Result<(), Error>
     } else {
         out
     };
-    for (_, v) in db.iter() {
-        writeln!(dest, "{}", v.trusted)?;
+    for row in db.active() {
+        if let (Some(reason), Some((_, value))) = (&row.msg, row.raw_entry()) {
+            writeln!(
+                dest,
+                "{} {} [{reason}]",
+                row.trusted.path,
+                value.escape_ascii()
+            )?;
+        } else if let Some(id) = row.source_id() {
+            writeln!(dest, "{id} {}", row.trusted)?;
+        }
     }
     Ok(())
 }
@@ -447,11 +460,16 @@ fn check(path: &Path, out: &mut dyn Write) -> Result<(), Error> {
             Some(Missing(t)) => writeln!(out, "missing: {}", t.path)?,
             Some(Discrepancy(t, _)) => writeln!(out, "mismatch: {}", t.path)?,
             Some(Trusted(_, _)) => {}
-            None => {}
+            None => writeln!(
+                out,
+                "unverified: {} ({})",
+                v.trusted.path,
+                v.msg.as_deref().unwrap_or("unknown status")
+            )?,
         }
     }
 
-    let count = db.iter().count();
+    let count = db.len();
     writeln!(
         out,
         "checked {} active LMDB entries in {} seconds",

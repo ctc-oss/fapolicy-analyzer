@@ -16,6 +16,8 @@
 import logging
 from locale import gettext as _
 
+import gi
+
 from fapolicy_analyzer.events import Events
 
 import fapolicy_analyzer.ui.strings as strings
@@ -32,6 +34,33 @@ from fapolicy_analyzer.ui.ui_widget import UIConnectedWidget
 from fapolicy_analyzer.util import fs  # noqa: F401
 from fapolicy_analyzer.util.format import f
 
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk  # isort: skip
+
+
+class _PublishedTrustList(TrustFileList):
+    def _columns(self):
+        columns = super()._columns()
+        source = Gtk.TreeViewColumn(
+            _("Published source"), Gtk.CellRendererText(), text=6
+        )
+        source.set_sort_column_id(6)
+        columns.insert(1, source)
+        return columns
+
+    def init_list(self, count_of_trust_entries):
+        store = Gtk.ListStore(str, str, str, object, str, str, str)
+        self.load_store(count_of_trust_entries, store)
+
+    def _row_data(self, data):
+        fields = list(super()._row_data(data))
+        if data.diagnostic:
+            fields[1] = "—"
+        source = data.source
+        if data.source_id is not None:
+            source = f"{source} ({data.source_id})"
+        return [*fields, source]
+
 
 class SystemTrustDatabaseAdmin(UIConnectedWidget, Events):
     __events__ = ["file_added_to_ancillary_trust"]
@@ -46,7 +75,7 @@ class SystemTrustDatabaseAdmin(UIConnectedWidget, Events):
         self.__loading = False
         self.__loading_percent = -1
 
-        self.trust_file_list = TrustFileList(
+        self.trust_file_list = _PublishedTrustList(
             trust_func=self.__load_trust, markup_func=self.__status_markup
         )
         self.trust_file_list.trust_selection_changed += self.on_trust_selection_changed
@@ -60,6 +89,8 @@ class SystemTrustDatabaseAdmin(UIConnectedWidget, Events):
         )
 
     def __status_markup(self, status):
+        if status in ("?", "E"):
+            return status, Colors.ORANGE
         return (
             ("<b><u>T</u></b> / D", Colors.LIGHT_GREEN)
             if status.lower() == "t"
@@ -125,13 +156,23 @@ class SystemTrustDatabaseAdmin(UIConnectedWidget, Events):
         self.selectedFiles = trusts
         addBtn = self.get_object("addBtn")
         if trusts:
-            n_files = len(trusts)
-            n_false = sum([True for trust in trusts if not trust.status.lower() == "t"])
-            addBtn.set_sensitive(n_files == n_false)
+            addBtn.set_sensitive(all(self._can_add(t) for t in trusts))
 
             trust = trusts[-1]
             status = trust.status.lower()
             trusted = status == "t"
+
+            if trust.diagnostic:
+                self.trustFileDetails.set_in_database_view(
+                    f(
+                        _(
+                            "Key: {trust.path}\nSource: {trust.source}\nValue: {trust.raw_value}"
+                        )
+                    )
+                )
+                self.trustFileDetails.set_on_file_system_view("")
+                self.trustFileDetails.set_trust_status(trust.diagnostic)
+                return
 
             self.trustFileDetails.set_in_database_view(
                 f(
@@ -160,8 +201,12 @@ SHA256: {fs.sha(trust.path)}"""
         else:
             addBtn.set_sensitive(False)
 
+    @staticmethod
+    def _can_add(trust):
+        return trust.is_verifiable and trust.status.lower() == "d"
+
     def on_addBtn_clicked(self, *args):
-        if self.selectedFiles:
+        if self.selectedFiles and all(self._can_add(t) for t in self.selectedFiles):
             self.file_added_to_ancillary_trust(
                 *[sfile.path for sfile in self.selectedFiles]
             )

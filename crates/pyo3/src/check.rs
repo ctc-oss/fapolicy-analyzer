@@ -7,16 +7,15 @@
  */
 
 use crate::system::PySystem;
-use fapolicy_trust::db::{Rec, DB};
+use fapolicy_trust::db::Rec;
 use pyo3::prelude::*;
 use std::sync::mpsc;
 use std::thread;
 
 use crate::trust::PyTrust;
-use fapolicy_trust::stat::{check, Status};
 
 enum Update {
-    Items(Vec<Status>),
+    Items(Vec<Rec>),
     Done,
 }
 
@@ -31,22 +30,21 @@ struct BatchConfig {
     batch_load: usize,
 }
 
-pub fn filter_db<F>(db: &DB, f: F) -> Vec<Rec>
-where
-    F: FnMut(&&Rec) -> bool,
-{
-    db.values().into_iter().filter(f).cloned().collect()
-}
-
 #[pyfunction]
 fn check_ancillary_trust(system: &PySystem, update: Py<PyAny>, done: Py<PyAny>) -> PyResult<usize> {
-    let recs = filter_db(&system.rs.trust_db, |r| r.is_ancillary());
+    let recs = system
+        .rs
+        .trust_db
+        .editable()
+        .filter(|(_, r)| r.is_ancillary())
+        .map(|(_, r)| r.clone())
+        .collect();
     check_disk_trust(recs, update, done)
 }
 
 #[pyfunction]
 fn check_system_trust(system: &PySystem, update: Py<PyAny>, done: Py<PyAny>) -> PyResult<usize> {
-    let recs = filter_db(&system.rs.trust_db, |r| r.is_system());
+    let recs = system.rs.trust_db.active().to_vec();
     check_disk_trust(recs, update, done)
 }
 
@@ -133,10 +131,7 @@ fn check_disk_trust(recs: Vec<Rec>, update: Py<PyAny>, done: Py<PyAny>) -> PyRes
         let ttx = tx.clone();
         let t = thread::spawn(move || {
             for batch in thread_load {
-                let updates = batch
-                    .into_iter()
-                    .map(|r| check(&r.trusted).unwrap_or(Status::Missing(r.trusted)))
-                    .collect::<Vec<_>>();
+                let updates = batch.into_iter().map(Rec::checked).collect::<Vec<_>>();
                 if ttx.send(Update::Items(updates)).is_err() {
                     log::error!("failed to send Items msg");
                 };
