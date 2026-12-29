@@ -8,6 +8,7 @@
 
 pub mod analysis;
 pub mod audit;
+mod context;
 pub mod db;
 pub mod event;
 pub mod parse;

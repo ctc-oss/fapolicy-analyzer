@@ -365,6 +365,7 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
                 e.subject.file: e.subject
                 for s in self.__log.subjects()
                 for e in self.__log.by_subject(s)
+                if e.subject.file
             }.values()
         )
         self.__populate_list(
@@ -395,6 +396,7 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
                     if self.__selection_state["group"] is not None
                     else []
                 )
+                if e.subject.file
             }.values()
         )
         self.__populate_subjects(subjects=subjects)
@@ -412,8 +414,10 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
                 {
                     e.object.file: {e.rule_id: e.object}
                     for e in self.__log.by_subject(last_subject)
-                    if e.uid == self.__selection_state["user"]
-                    or e.gid == self.__selection_state["group"]
+                    if e.object.file and (
+                        self.__selection_state["user"] in e.uids
+                        or self.__selection_state["group"] in e.gids
+                    )
                 }.values()
             )
 
@@ -423,6 +427,7 @@ class PolicyRulesAdminPage(UIConnectedWidget, UIPage):
                 "objects",
                 True,
                 self.object_list.get_selected_row_by_file,
+                verified=False,
                 systemTrust=self.__system_trust,
                 ancillaryTrust=self.__ancillary_trust,
             )

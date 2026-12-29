@@ -11,7 +11,7 @@ use pyo3::{exceptions, PyResult};
 use similar::{ChangeTag, TextDiff};
 
 use fapolicy_analyzer::events;
-use fapolicy_analyzer::events::db::DB as EventDB;
+use fapolicy_analyzer::events::read::Import;
 use fapolicy_app::app::State;
 use fapolicy_app::cfg;
 use fapolicy_app::sys;
@@ -200,17 +200,19 @@ impl PySystem {
     /// Parse events from debug mode log at the specified path
     fn load_debuglog(&self, log: &str) -> PyResult<PyEventLog> {
         log::debug!("load_debuglog");
-        let xs = events::read::from_debug(log)
+        let xs = events::read::import_debug(log)
             .map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
-        Ok(PyEventLog::new(EventDB::from(xs), self.rs.trust_db.clone()))
+        Ok(PyEventLog::new(xs, self.rs.trust_db.clone()))
     }
 
     /// Parse events from syslog at the specified path
-    fn load_syslog(&self) -> PyResult<PyEventLog> {
+    #[pyo3(signature = (path=None))]
+    fn load_syslog(&self, path: Option<&str>) -> PyResult<PyEventLog> {
         log::debug!("load_syslog");
-        let xs = events::read::from_syslog(&self.rs.config.system.syslog_file_path)
-            .map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
-        Ok(PyEventLog::new(EventDB::from(xs), self.rs.trust_db.clone()))
+        let xs =
+            events::read::import_syslog(path.unwrap_or(&self.rs.config.system.syslog_file_path))
+                .map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
+        Ok(PyEventLog::new(xs, self.rs.trust_db.clone()))
     }
 
     /// Parse events from the kernel audit log
@@ -218,7 +220,13 @@ impl PySystem {
         log::debug!("load_auditlog");
         let xs = events::read::from_auditlog()
             .map_err(|e| exceptions::PyRuntimeError::new_err(format!("{e:?}")))?;
-        Ok(PyEventLog::new(EventDB::from(xs), self.rs.trust_db.clone()))
+        Ok(PyEventLog::new(
+            Import {
+                events: xs,
+                ..Default::default()
+            },
+            self.rs.trust_db.clone(),
+        ))
     }
 
     /// Reuse the target version observed at load time without running a
