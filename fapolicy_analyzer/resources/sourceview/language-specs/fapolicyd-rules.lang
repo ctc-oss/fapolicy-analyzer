@@ -33,6 +33,7 @@
         <style id="object" name="Object list"/>
         <style id="wildcard" name="Wildcard identifiers"/>
         <style id="marker" name="File marker"/>
+        <style id="quoted" name="Quoted value" map-to="def:string"/>
     </styles>
 
     <definitions>
@@ -59,7 +60,7 @@
         </context>
 
         <context id="permission">
-            <match>(perm)=(open|execute)</match>
+            <match>(perm)=(open|execute|any)</match>
             <include>
                 <context sub-pattern="1" style-ref="perm"/>
                 <context sub-pattern="2" style-ref="permission"/>
@@ -76,6 +77,12 @@
             <keyword>exe</keyword>
             <keyword>trust</keyword>
             <keyword>uid</keyword>
+            <keyword>auid</keyword>
+            <keyword>gid</keyword>
+            <keyword>pid</keyword>
+            <keyword>ppid</keyword>
+            <keyword>sessionid</keyword>
+            <keyword>pattern</keyword>
         </context>
 
         <context id="objects" style-ref="object">
@@ -83,16 +90,24 @@
             <keyword>dir</keyword>
             <keyword>ftype</keyword>
             <keyword>path</keyword>
+            <keyword>filehash</keyword>
+            <keyword>sha256hash</keyword>
             <keyword>trust</keyword>
         </context>
 
+        <context id="quoted" style-ref="quoted">
+            <start>"</start>
+            <end>"</end>
+        </context>
+
         <context id="markers" style-ref="marker">
-            <start>\[</start>
+            <start>^\[</start>
             <end>]</end>
         </context>
 
         <context id="fapolicyd-rules">
             <include>
+                <context ref="quoted"/>
                 <context ref="seperator"/>
                 <context ref="sets"/>
                 <context ref="allows"/>

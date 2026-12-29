@@ -61,11 +61,17 @@ pub(crate) fn trust_flag(i: StrTrace) -> TraceResult<bool> {
 
 pub(crate) fn subject_object_parts(i: StrTrace) -> TraceResult<SubObj> {
     let (rest, subject) = subject::parse_until_separator(i)?;
+    if subject.parts.is_empty() {
+        return Err(nom::Err::Error(MissingSubject(i)));
+    }
     let (rest, _) = tag(":")(rest)
         .map_err(|_: nom::Err<TraceError>| nom::Err::Error(MissingSeparator(rest)))?;
     let (rest, _) =
         space1(rest).map_err(|_: nom::Err<TraceError>| nom::Err::Error(MissingObject(rest)))?;
     let (rest, object) = object::parse(rest)?;
+    if object.parts.is_empty() {
+        return Err(nom::Err::Error(MissingObject(rest)));
+    }
     Ok((rest, SubObj { subject, object }))
 }
 

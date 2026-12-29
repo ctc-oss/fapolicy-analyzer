@@ -18,7 +18,7 @@ pub struct ErrorAt<I>(pub RuleParseError<I>, pub usize, pub usize);
 
 impl ErrorAt<Trace<&str>> {
     pub fn new<'a>(e: RuleParseError<Trace<&'a str>>, t: Trace<&str>) -> ErrorAt<Trace<&'a str>> {
-        ErrorAt(e, t.position(), t.current.len())
+        ErrorAt(e, t.position(), t.position() + t.current.len())
     }
 
     pub fn new_with_len<'a>(

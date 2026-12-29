@@ -25,7 +25,9 @@ pub fn l001(fk: usize, r: &Rule, db: &DB) -> Option<String> {
     let id = db.rule_rev(fk).map(|e| e.id).unwrap();
     if id < db.rules().len() // rules are indexed from 1
         && r.perm.is_any()
+        && r.subj.parts.len() == 1
         && r.subj.is_all()
+        && r.obj.parts.len() == 1
         && r.obj.is_all()
     {
         Some(L001_MESSAGE.to_string())

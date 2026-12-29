@@ -9,7 +9,7 @@
 use nom::branch::alt;
 use nom::bytes::complete::tag;
 
-use nom::character::complete::{alpha1, multispace0};
+use nom::character::complete::{alphanumeric1, multispace0};
 
 use nom::sequence::{delimited, terminated};
 
@@ -23,12 +23,12 @@ use crate::parser::parse::{trust_flag, StrTrace, TraceError, TraceResult};
 use crate::parser::value::value;
 
 fn obj_part(i: StrTrace) -> TraceResult<ObjPart> {
-    let (ii, x) = alt((tag("all"), terminated(alpha1, tag("="))))(i)
+    let (ii, x) = alt((tag("all"), terminated(alphanumeric1, tag("="))))(i)
         .map_err(|_: nom::Err<TraceError>| nom::Err::Error(ObjectPartExpected(i)))?;
 
     if ii.current.starts_with('%') || ii.current.starts_with("\"%") {
         match x.current {
-            "dir" | "path" | "device" | "ftype" => {
+            "dir" | "path" | "device" | "ftype" | "sha256hash" | "filehash" | "mode" => {
                 return super::set::reference(ii, x.current).map(|(r, v)| (r, ObjPart::SetRef(v)))
             }
             "trust" => {
@@ -45,6 +45,17 @@ fn obj_part(i: StrTrace) -> TraceResult<ObjPart> {
         "all" if ii.current.is_empty() || ii.current.starts_with(char::is_whitespace) => {
             Ok((ii, ObjPart::All))
         }
+        "filehash" | "sha256hash" => {
+            let (rest, values) = value(ii, x.current)?;
+            Ok((
+                rest,
+                ObjPart::FileHash {
+                    legacy: x.current == "sha256hash",
+                    values: values.split(',').map(String::from).collect(),
+                },
+            ))
+        }
+        "mode" => value(ii, "mode").map(|(r, v)| (r, ObjPart::Mode(v))),
         "dir" => crate::parser::parse::dir_type(ii).map(|(r, v)| (r, ObjPart::Dir(v))),
         "ftype" => {
             value(ii, "ftype").map(|(r, v)| (r, ObjPart::FileType(crate::Rvalue::Literal(v))))
@@ -64,12 +75,17 @@ pub(crate) fn parse(i: StrTrace) -> TraceResult<Object> {
             break;
         }
 
+        if parts.len() == 11 {
+            return Err(nom::Err::Error(InvalidValue(
+                ii,
+                "At most 11 object fields are allowed",
+            )));
+        }
+
         let (i, part) = delimited(multispace0, obj_part, multispace0)(ii)?;
         ii = i;
         parts.push(part);
     }
-
-    // todo;; check for 'all' here, if there are additional entries other than 'trust', its an error
 
     Ok((ii, Object::new(parts)))
 }

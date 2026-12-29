@@ -485,3 +485,27 @@ def test_rule_document_uses_cached_version_and_preserves_sources():
     assert changes.validation_error() is None
     assert changes.serialize()["data"] == text
     system.rule_capabilities.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "rule,accepted",
+    [
+        ("allow perm=open ppid=2 comm=nfsd : all", True),
+        ("allow auid=4294967295 : all", True),
+        ("allow perm=open uid=0 pattern=bogus : all", False),
+        ("allow perm=open " + "uid=0 " * 12 + ": all", False),
+    ],
+)
+def test_field_errors_agree_in_editor_and_checker(rule, accepted):
+    import fapolicy_analyzer as fa
+
+    system = MagicMock()
+    cap = fa.fapolicyd_capabilities(offline=True, version="2.0.3")
+    system.rule_capabilities.return_value = cap
+    changes = RuleChangeset(system)
+    text = "[site.rules]\n# heading\n" + rule
+    changes.parse(text)
+    assert changes.validation_error() == fa.rule_text_error_check(text, capabilities=cap)
+    assert (changes.validation_error() is None) == accepted
+    if not accepted:
+        assert "site.rules:2:" in changes.validation_error()
