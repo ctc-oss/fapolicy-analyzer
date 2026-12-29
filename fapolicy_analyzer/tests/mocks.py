@@ -82,6 +82,9 @@ def mock_config():
 
 
 class mock_System:
+    def trust_source_errors(self):
+        return []
+
     def ancillary_trust(self):
         return [mock_trust()]
 

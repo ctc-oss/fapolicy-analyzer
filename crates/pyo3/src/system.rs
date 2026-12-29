@@ -85,6 +85,11 @@ impl PySystem {
             .collect()
     }
 
+    /// File and line diagnostics that make the ancillary view read-only.
+    fn trust_source_errors(&self) -> Vec<String> {
+        sys::trust_source_errors(&self.rs)
+    }
+
     /// Apply the changeset to the state of this System, produces a new System
     fn apply_changeset(&self, change: trust::PyChangeset) -> PyResult<PySystem> {
         log::debug!("apply_changeset");

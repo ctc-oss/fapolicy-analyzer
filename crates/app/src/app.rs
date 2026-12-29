@@ -68,11 +68,14 @@ impl State {
     }
 
     pub fn load(cfg: &All) -> Result<State, Error> {
-        let history = History::capture(&cfg.system);
-        let trust_db = load::trust_db(
+        let daemon_version = fapolicy_daemon::version();
+        let skip_temporary = fapolicy_daemon::version::skips_trust_temporaries(&daemon_version);
+        let history = History::capture(&cfg.system, skip_temporary);
+        let trust_db = load::trust_db_for(
             &PathBuf::from(&cfg.system.trust_lmdb_path),
             &PathBuf::from(&cfg.system.trust_dir_path),
             Some(&PathBuf::from(&cfg.system.trust_file_path)),
+            skip_temporary,
         )?;
         let rules_db = load_rules_db(&cfg.system.rules_file_path)?;
         let state = State {
@@ -84,7 +87,7 @@ impl State {
             groups: read_groups()?,
             daemon_config: fapolicy_daemon::conf::from_file(&cfg.system.config_file_path)?,
             worker_limits: is_local_config(&cfg.system.config_file_path).then(WorkerLimits::local),
-            daemon_version: fapolicy_daemon::version(),
+            daemon_version,
             trust_filter_config: fapolicy_trust::filter::read::file(
                 &cfg.system.trust_filter_conf_path,
             )?,

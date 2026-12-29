@@ -15,7 +15,33 @@ use std::io::Write;
 use std::path::Path;
 use std::{fs, io};
 
+pub fn check_sources(db: &DB, trust_d: &Path, trust_file: Option<&Path>) -> Result<(), io::Error> {
+    db.ensure_complete()?;
+    // The legacy writer only represents flat, headerless rows. Refuse
+    // sources it could silently discard or rewrite under a different name.
+    for (path, source) in db.source_files() {
+        let plain = Some(path.as_path()) == trust_file
+            || (path.parent() == Some(trust_d)
+                && path.as_os_str().as_encoded_bytes().ends_with(b".trust"));
+        if !plain
+            || (source.lines.is_empty() && Some(path.as_path()) != trust_file)
+            || path.symlink_metadata()?.file_type().is_symlink()
+            || source
+                .lines
+                .iter()
+                .any(|l| l.record.is_none() || l.duplicate)
+        {
+            return Err(io::Error::other(format!(
+                "Cannot safely rewrite {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn db(db: &DB, trust_d: &Path, trust_file: Option<&Path>) -> Result<(), io::Error> {
+    check_sources(db, trust_d, trust_file)?;
     dir(db, trust_d)?;
     if let Some(trust_f) = trust_file {
         file(db, trust_f)?;
@@ -49,8 +75,9 @@ fn dir(db: &DB, dir: &Path) -> Result<(), io::Error> {
     // clear existing trust.d files
     if dir.exists() {
         for e in fs::read_dir(dir)? {
-            let f = e?.path();
-            if f.display().to_string().ends_with(".trust") {
+            let e = e?;
+            let f = e.path();
+            if e.file_type()?.is_file() && f.display().to_string().ends_with(".trust") {
                 fs::remove_file(f)?;
             }
         }

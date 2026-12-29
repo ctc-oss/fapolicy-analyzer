@@ -6,11 +6,14 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::error::Error;
+use crate::read::TrustFile;
 use crate::source::TrustSource;
 use crate::stat::{check, Actual, Status};
 use crate::{parse, Trust};
@@ -28,13 +31,18 @@ pub enum DbEntry {
 #[derive(Clone, Debug, Default)]
 pub struct DB {
     pub(crate) active: Arc<Vec<Rec>>,
-    pub(crate) lookup: HashMap<String, Rec>,
+    lookup: HashMap<String, Vec<Rec>>,
+    pub(crate) sources: Arc<BTreeMap<PathBuf, TrustFile>>,
+    pub(crate) source_errors: Vec<String>,
 }
 
 impl From<HashMap<String, Rec>> for DB {
     fn from(lookup: HashMap<String, Rec>) -> Self {
         Self {
-            lookup,
+            lookup: lookup
+                .into_iter()
+                .map(|(key, rec)| (key, vec![rec]))
+                .collect(),
             ..Self::default()
         }
     }
@@ -70,7 +78,36 @@ impl DB {
     }
 
     pub fn editable(&self) -> impl Iterator<Item = (&String, &Rec)> {
-        self.lookup.iter()
+        self.lookup
+            .iter()
+            .flat_map(|(path, rows)| rows.iter().map(move |r| (path, r)))
+    }
+
+    pub fn editable_for(&self, path: &str) -> &[Rec] {
+        self.lookup.get(path).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    pub(crate) fn editable_mut(&mut self) -> impl Iterator<Item = &mut Rec> {
+        self.lookup.values_mut().flatten()
+    }
+
+    /// Physical inputs at load time, including empty files and duplicate rows.
+    pub fn source_files(&self) -> &BTreeMap<PathBuf, TrustFile> {
+        &self.sources
+    }
+
+    pub fn source_errors(&self) -> &[String] {
+        &self.source_errors
+    }
+
+    pub fn ensure_complete(&self) -> io::Result<()> {
+        if let Some(error) = self.source_errors.first() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Incomplete trust sources. Reload before editing. {error}"),
+            ));
+        }
+        Ok(())
     }
 
     /// Combined view. A path may occur multiple times, even within one backend.
@@ -86,7 +123,7 @@ impl DB {
     }
 
     pub fn len(&self) -> usize {
-        self.active.len() + self.lookup.len()
+        self.active.len() + self.lookup.values().map(Vec::len).sum::<usize>()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -96,7 +133,9 @@ impl DB {
     /// For single-result callers, prefer the published record. Use active_for
     /// when every candidate is required.
     pub fn get(&self, k: &str) -> Option<&Rec> {
-        self.active_for(k).first().or_else(|| self.lookup.get(k))
+        self.active_for(k)
+            .first()
+            .or_else(|| self.editable_for(k).first())
     }
 
     /// Apply disk observations only to the row they came from. In particular,
@@ -110,9 +149,10 @@ impl DB {
                 .take_while(|r| r.trusted.path == *key)
                 .find(|r| r.published == checked.published)
         } else {
-            self.lookup
-                .get_mut(&checked.trusted.path)
-                .filter(|r| r.source == checked.source && r.trusted == checked.trusted)
+            self.lookup.get_mut(&checked.trusted.path).and_then(|rows| {
+                rows.iter_mut()
+                    .find(|r| r.source == checked.source && r.trusted == checked.trusted)
+            })
         };
         if let Some(row) = row {
             row.status = checked.status;
@@ -120,15 +160,42 @@ impl DB {
         }
     }
 
-    /// Put a record into the lookup table using the path of the trusted file
-    /// This method takes only a record to ensure the key to value mapping is enforced.
+    /// Legacy path replacement. Source-aware editors use put_source instead.
     pub fn put(&mut self, v: Rec) -> Option<Rec> {
-        self.lookup.insert(v.trusted.path.clone(), v)
+        self.lookup
+            .insert(v.trusted.path.clone(), vec![v])
+            .and_then(|rows| rows.into_iter().next())
+    }
+
+    /// The first occurrence of a path in each file is effective. Two
+    /// different fragments can legitimately contain that same path.
+    pub fn put_source(&mut self, v: Rec) -> Option<Rec> {
+        let rows = self.lookup.entry(v.trusted.path.clone()).or_default();
+        let origin = v.source.as_ref().unwrap_or(&TrustSource::Ancillary);
+        if let Some(row) = rows.iter_mut().find(|r| r.in_source(origin)) {
+            return Some(std::mem::replace(row, v));
+        }
+        rows.push(v);
+        None
+    }
+
+    pub fn get_source(&self, path: &str, origin: &TrustSource) -> Option<&Rec> {
+        self.editable_for(path).iter().find(|r| r.in_source(origin))
+    }
+
+    pub fn remove_source(&mut self, path: &str, origin: &TrustSource) -> Option<Rec> {
+        let rows = self.lookup.get_mut(path)?;
+        let index = rows.iter().position(|r| r.in_source(origin))?;
+        let prior = rows.remove(index);
+        if rows.is_empty() {
+            self.lookup.remove(path);
+        }
+        Some(prior)
     }
 
     /// Only editable source rows may be modified.
     pub fn get_mut(&mut self, k: &str) -> Option<&mut Rec> {
-        self.lookup.get_mut(k)
+        self.lookup.get_mut(k)?.first_mut()
     }
 
     /// Filter editable rows without dropping published records.
@@ -136,21 +203,19 @@ impl DB {
     where
         F: Fn(&Rec) -> bool,
     {
-        // https://github.com/rust-lang/rust/issues/59618
-        //self.lookup.drain_filter(f).collect()
-        let mut ks = vec![];
-        let mut rem = vec![];
-        for (k, rec) in self.lookup.iter() {
-            if !f(rec) {
-                ks.push(k.clone())
-            }
-        }
-        for k in ks {
-            if let Some(r) = self.lookup.remove(&k) {
-                rem.push(r);
-            }
-        }
-        rem
+        let mut removed = Vec::new();
+        self.lookup.retain(|_, rows| {
+            rows.retain(|rec| {
+                if f(rec) {
+                    true
+                } else {
+                    removed.push(rec.clone());
+                    false
+                }
+            });
+            !rows.is_empty()
+        });
+        removed
     }
 }
 
@@ -177,6 +242,10 @@ pub struct Rec {
 }
 
 impl Rec {
+    fn in_source(&self, source: &TrustSource) -> bool {
+        self.source.as_ref().unwrap_or(&TrustSource::Ancillary) == source
+    }
+
     /// Create a sourced record
     pub fn from_source(t: Trust, s: TrustSource) -> Self {
         Rec {

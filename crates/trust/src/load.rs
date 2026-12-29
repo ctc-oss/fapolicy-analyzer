@@ -8,8 +8,10 @@
 
 use crate::db::{Rec, DB};
 use crate::error::Error;
-use crate::read;
+use crate::read::{self, TrustFile};
+use crate::source::TrustSource;
 use std::path::Path;
+use std::sync::Arc;
 
 use lmdb::{Cursor, Database, Environment, EnvironmentFlags, RoTransaction, Transaction};
 
@@ -28,11 +30,62 @@ const LEGACY_DB: &str = "trust.db";
 /// System entries are sourced from lmdb
 /// File entries are sourced from trust.d and fapolicyd.trust
 pub fn trust_db(lmdb: &Path, trust_d: &Path, trust_file: Option<&Path>) -> Result<DB, Error> {
+    let db = trust_db_for(lmdb, trust_d, trust_file, true)?;
+    db.ensure_complete()?;
+    Ok(db)
+}
+
+/// Keep the active snapshot usable for diagnostics if an editable source
+/// is unreadable. Every editor must check DB::ensure_complete before changes.
+pub fn trust_db_for(
+    lmdb: &Path,
+    trust_d: &Path,
+    trust_file: Option<&Path>,
+    skip_temporary: bool,
+) -> Result<DB, Error> {
     let mut db = from_lmdb(lmdb)?;
-    for (s, t) in read::file_trust(trust_d, trust_file)? {
-        db.put(Rec::from_source(t, s));
+    if let Some(path) = trust_file {
+        match read::present(path) {
+            Ok(true) => add_source(&mut db, path, TrustSource::Ancillary),
+            Ok(false) => (),
+            Err(e) => db.source_errors.push(e.to_string()),
+        }
+    }
+    let fragments = read::present(trust_d).and_then(|present| {
+        if present {
+            read::read_sorted_d_files_for(trust_d, skip_temporary)
+        } else {
+            Ok(Vec::new())
+        }
+    });
+    match fragments {
+        Ok(paths) => {
+            for path in paths {
+                if let Some(name) = path.to_str() {
+                    add_source(&mut db, &path, TrustSource::DFile(name.to_owned()));
+                } else {
+                    db.source_errors
+                        .push(format!("Non-UTF-8 trust fragment name {path:?}"));
+                }
+            }
+        }
+        Err(e) => db.source_errors.push(e.to_string()),
     }
     Ok(db)
+}
+
+fn add_source(db: &mut DB, path: &Path, origin: TrustSource) {
+    let file = match TrustFile::read(path, origin == TrustSource::Ancillary) {
+        Ok(file) => file,
+        Err(e) => {
+            db.source_errors.push(e.to_string());
+            return;
+        }
+    };
+    for record in file.records() {
+        db.put_source(Rec::from_source(record.clone(), origin.clone()));
+    }
+    Arc::make_mut(&mut db.sources).insert(path.to_owned(), file);
 }
 
 /// Read the currently published trust records within one LMDB snapshot.

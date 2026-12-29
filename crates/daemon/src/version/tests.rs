@@ -193,3 +193,19 @@ fn offline_readers_use_input_not_host_version() {
         assert_eq!(TrustFormat::detect(header), TrustFormat::Unknown);
     }
 }
+
+#[test]
+fn trust_fragment_exclusions_begin_in_2_0_3() {
+    assert!(!skips_trust_temporaries(&Version::Unknown));
+    for (version, skips) in [
+        ("1.6", false),
+        ("2.0.2", false),
+        ("2.0.3", true),
+        ("2.1", true),
+    ] {
+        assert_eq!(
+            skips_trust_temporaries(&parse_version(version).unwrap()),
+            skips
+        );
+    }
+}

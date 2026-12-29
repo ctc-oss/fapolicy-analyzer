@@ -48,6 +48,11 @@ class AncillaryTrustDatabaseAdmin(UIConnectedWidget):
         self.__loading = False
         self.__loading_percent = -1
         self.selectedFiles = None
+        self._read_only = False
+        self.source_error = Gtk.Label(xalign=0, selectable=True, wrap=True)
+        self.source_error.set_max_width_chars(45)
+        self.source_error.set_no_show_all(True)
+        self.get_object("leftBox").pack_start(self.source_error, False, False, 4)
 
         self.trust_file_list = AncillaryTrustFileList(trust_func=self.__load_trust)
         self.trust_file_list.trust_selection_changed += self.on_trust_selection_changed
@@ -68,7 +73,8 @@ class AncillaryTrustDatabaseAdmin(UIConnectedWidget):
         dispatch(request_ancillary_trust())
 
     def __apply_changeset(self, changeset):
-        dispatch(apply_changesets(changeset))
+        if not self._read_only:
+            dispatch(apply_changesets(changeset))
 
     def add_trusted_files(self, *files):
         changeset = TrustChangeset()
@@ -105,8 +111,8 @@ class AncillaryTrustDatabaseAdmin(UIConnectedWidget):
         n_untrustable = sum(is_untrustable(t) for t in trusts)
         n_trustable = sum(is_trustable(t) for t in trusts)
 
-        trustBtn.set_sensitive(n_files == n_trustable)
-        untrustBtn.set_sensitive(n_files == n_untrustable)
+        trustBtn.set_sensitive(not self._read_only and n_files == n_trustable)
+        untrustBtn.set_sensitive(not self._read_only and n_files == n_untrustable)
 
         trust = trusts[-1]
         if isinstance(trust, Trust):
@@ -162,6 +168,22 @@ SHA256: {fs.sha(trust.path)}"""
 
             self.delete_trusted_files(*self.selectedFiles)
 
+    def _show_source_errors(self, errors):
+        self._read_only = bool(errors)
+        self.source_error.set_visible(self._read_only)
+        self.trust_file_list.get_object("actionButtons").set_sensitive(
+            not self._read_only
+        )
+        if errors:
+            self.source_error.set_text(
+                _("Trust sources are read-only. Correct the problem and reload.")
+                + "\n"
+                + errors[0]
+            )
+            self.source_error.set_tooltip_text("\n".join(errors))
+            self.get_object("trustBtn").set_sensitive(False)
+            self.get_object("untrustBtn").set_sensitive(False)
+
     def on_next_system(self, system):
         def started_loading(state):
             return (
@@ -186,6 +208,10 @@ SHA256: {fs.sha(trust.path)}"""
                 and state.percent_complete >= 100
                 and self.__loading_percent >= 100
             )
+
+        current = getattr(system.get("system"), "system", None)
+        if current is not None:
+            self._show_source_errors(list(current.trust_source_errors()))
 
         changeset_state = system.get("changesets")
         trust_state = system.get("ancillary_trust")

@@ -37,7 +37,7 @@ fn fixture() -> (TempDir, State) {
     config.system.trust_lmdb_path = file("lmdb");
     config.application.data_dir = file("private");
     let state = State {
-        history: History::capture(&config.system),
+        history: History::capture(&config.system, false),
         daemon_config: fapolicy_daemon::conf::from_file(&file("config")).unwrap(),
         trust_filter_config: fapolicy_trust::filter::read::file(&file("filter")).unwrap(),
         rules_db: fapolicy_rules::read::load_rules_db(&file("rules.d")).unwrap(),
@@ -118,7 +118,7 @@ fn single_edits_only_dispatch_the_selected_writer_and_restore_clean_checkpoints(
         ]
         .into_iter()
         .filter(|r| *r != key)
-        .map(|r| r.source(cfg).read().unwrap())
+        .map(|r| r.source(cfg, false).read().unwrap())
         .collect();
         let candidate = edit(&checkpoint, key);
         assert_eq!(deployment_plan(&candidate).unwrap(), [key.name()]);
@@ -259,7 +259,7 @@ fn invalid_changed_data_is_rejected_before_service_or_backup() {
     assert!(no_writes(&state.apply_rule_changes(RuleChanges::default())).is_err());
     fs::write(dir.path().join("local.trust"), "/bad row\n").unwrap();
     let mut incomplete = state.clone();
-    incomplete.history = History::capture(&state.config.system);
+    incomplete.history = History::capture(&state.config.system, false);
     incomplete.history.initialize(&incomplete).unwrap();
     assert!(no_writes(&edit(&incomplete, Resource::Trust)).is_err());
     assert!(!dir.path().join("private").exists());
@@ -402,7 +402,7 @@ fn only_the_previous_checkpoint_can_undo_the_latest_deployment() {
     deploy_app_state(&second).unwrap();
     // Both an older revision and an unrelated draft agree on the filter.
     let current = Resource::Filter
-        .source(&second.config.system)
+        .source(&second.config.system, false)
         .read()
         .unwrap();
     assert!(rollback(&initial).is_err());
@@ -443,7 +443,7 @@ fn guard_compiler_targets_before_stopping_for_an_unrelated_edit() {
     let compiled = dir.path().join("compiled.rules");
     fs::write(&compiled, "existing output").unwrap();
     fs::hard_link(&compiled, dir.path().join("alias")).unwrap();
-    base.history = History::capture(&base.config.system);
+    base.history = History::capture(&base.config.system, false);
     base.history.initialize(&base).unwrap();
     let candidate = edit(&base, Resource::Configuration);
     assert!(deploy(
@@ -471,7 +471,7 @@ fn editing_trust_cannot_drop_a_partial_record_or_target_the_database() {
         fapolicy_trust::parse::trust_record(&line).unwrap(),
         TrustSource::Ancillary,
     ));
-    base.history = History::capture(&base.config.system);
+    base.history = History::capture(&base.config.system, false);
     base.history.initialize(&base).unwrap();
     assert!(no_writes(&edit(&base, Resource::Trust)).is_err());
     assert_eq!(fs::read_to_string(trust).unwrap(), line);
@@ -549,4 +549,45 @@ fn worker_limit_failure_prevents_writes_and_service_stop() {
         .contains("CPU count of 2"));
     assert!(no_writes(&draft).is_err());
     assert!(!dir.path().join("private").exists());
+}
+
+#[test]
+fn snapshot_tracks_nested_trust_inputs_and_target_exclusions() {
+    let (dir, state) = fixture();
+    let tree = dir.path().join("trust.d");
+    let nested = tree.join("vendor");
+    fs::create_dir(&nested).unwrap();
+    let fragment = nested.join("team");
+    fs::write(&fragment, "").unwrap();
+    symlink("team", nested.join("alias.trust")).unwrap();
+    let temporary = tree.join(".fapolicyd-tmp-123abc");
+    let snapshot = |skip| {
+        Resource::Trust
+            .source(&state.config.system, skip)
+            .read()
+            .unwrap()
+    };
+    let original = snapshot(true);
+    let older = snapshot(false);
+    assert_eq!(original.paths().count(), 2); // optional primary and team
+    assert!(original.paths().any(|p| p == &fragment));
+    fs::write(&temporary, "partial").unwrap();
+    original.check().unwrap();
+    assert!(older.check().is_err());
+    fs::write(&fragment, "updated").unwrap();
+    assert!(original.check().is_err());
+}
+
+#[test]
+fn unsafe_snapshot_is_reported_even_if_linked_primary_is_readable() {
+    let (dir, mut state) = fixture();
+    fs::write(dir.path().join("real"), "").unwrap();
+    symlink("real", dir.path().join("local.trust")).unwrap();
+    state.history = History::capture(&state.config.system, false);
+    state.history.initialize(&state).unwrap();
+    assert!(trust_source_errors(&state)
+        .iter()
+        .any(|m| m.contains("local.trust")));
+    assert!(no_writes(&edit(&state, Resource::Trust)).is_err());
+    assert!(dir.path().join("local.trust").is_symlink());
 }
