@@ -38,7 +38,7 @@ impl Set {
 
 impl Display for Set {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        let list: String = self.values.join(",");
+        let list: String = crate::parser::value::render(&self.values.join(","));
         write!(f, "%{}={list}", self.name)
     }
 }

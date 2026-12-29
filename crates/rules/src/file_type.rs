@@ -27,7 +27,7 @@ impl Display for Rvalue {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Rvalue::Any => f.write_str("any"),
-            Rvalue::Literal(l) => f.write_fmt(format_args!("{l}")),
+            Rvalue::Literal(l) => f.write_str(&crate::parser::value::render(l)),
             Rvalue::SetRef(m) => f.write_fmt(format_args!("{}", m.name)),
         }
     }

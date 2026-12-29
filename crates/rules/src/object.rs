@@ -70,7 +70,7 @@ pub enum Part {
     Dir(DirType),
     /// This option matches against the mime type of the file being accessed. See `ftype` under Subject for more information on determining the mime type.
     FileType(Rvalue),
-    /// This is the full path to the file that will be accessed. Globbing is not supported. You may also use the special keyword `untrusted` to match on the subject not being listed in the rpm database.
+    /// An exact object path, ld_so, or an absolute pattern marked with glob:.
     Path(String),
     /// This is a boolean describing whether it is required for the object to be in the trust database or not. A value of 1 means its required while 0 means its not. Trust checking is extended by the integrity setting in fapolicyd.conf.
     Trust(bool),
@@ -98,10 +98,10 @@ impl Display for Part {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Part::All => f.write_str("all"),
-            Part::Device(p) => f.write_fmt(format_args!("device={p}")),
+            Part::Device(p) => write!(f, "device={}", crate::parser::value::render(p)),
             Part::Dir(p) => f.write_fmt(format_args!("dir={p}")),
             Part::FileType(t) => f.write_fmt(format_args!("ftype={t}")),
-            Part::Path(p) => f.write_fmt(format_args!("path={p}")),
+            Part::Path(p) => write!(f, "path={}", crate::parser::value::render(p)),
             Part::Trust(b) => f.write_fmt(format_args!("trust={}", bool_to_c(*b))),
         }
     }

@@ -6,7 +6,6 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use nom::character::complete::space0;
 use nom::character::complete::space1;
 use nom::sequence::terminated;
 
@@ -17,7 +16,7 @@ use crate::Rule;
 pub fn parse(i: StrTrace) -> TraceResult<Rule> {
     match nom::combinator::complete(nom::sequence::tuple((
         terminated(decision::parse, space1),
-        terminated(permission::parse, space0),
+        terminated(permission::parse, space1),
         subject_object_parts,
         end_of_rule,
     )))(i)

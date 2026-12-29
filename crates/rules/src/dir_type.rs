@@ -28,7 +28,7 @@ pub enum DirType {
 impl Display for DirType {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            DirType::Path(v) => f.write_str(v),
+            DirType::Path(v) => f.write_str(&crate::parser::value::render(v)),
             DirType::ExecDirs => f.write_str("execdirs"),
             DirType::SystemDirs => f.write_str("systemdirs"),
             DirType::Untrusted => f.write_str("untrusted"),
