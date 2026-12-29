@@ -42,6 +42,15 @@ require
 and an explicit, separate directory for a legacy test database.
 The configured and default daemon directories, their aliases, linked
 database files and published generation layouts are refused.
+.PP
+With the optional Debian feature,
+.B init \-\-dpkg
+checks installed files against package checksums after applying the configured
+trust filter. Only matching regular files are stored, with source 3 and a
+SHA-256 digest. An unsuccessful query aborts the import.
+Add
+.B \-\-dpkg-conffiles
+only for targets that also use active Debian configuration file checksums.
 .SH EXAMPLES
 .nf
 fapolicy-analyzer-cli-trust \-\-verbose count

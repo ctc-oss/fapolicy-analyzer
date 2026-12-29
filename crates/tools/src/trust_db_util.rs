@@ -34,6 +34,10 @@ use fapolicy_util::sha::sha256_digest;
 use crate::Error::{DirTrustError, ScratchOnly};
 use crate::Subcommand::{Add, Check, Clear, Count, Del, Dump, Init, Load, Search};
 
+#[cfg(feature = "deb")]
+#[path = "trust_db_util/debian.rs"]
+mod debian;
+
 #[cfg(test)]
 #[path = "trust_db_util/tests.rs"]
 mod tests;
@@ -41,8 +45,9 @@ mod tests;
 /// An Error that can occur in this app
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("dpkg-query not found on path")]
-    DpkgNotFound,
+    #[cfg(feature = "deb")]
+    #[error("dpkg-query: {0}")]
+    Dpkg(String),
 
     #[error("dpkg-query command failed, {0}")]
     DpkgCommandFail(io::Error),
@@ -140,6 +145,11 @@ struct InitOpts {
     /// use dpkg to generate db
     #[clap(long)]
     dpkg: bool,
+
+    #[cfg(feature = "deb")]
+    /// Include active conffiles only for targets supporting Debian conffile hashes
+    #[clap(long, requires = "dpkg", conflicts_with = "empty")]
+    dpkg_conffiles: bool,
 
     /// number of records to generate
     #[clap(short, long)]
@@ -339,18 +349,21 @@ fn init(opts: InitOpts, verbose: bool, cfg: &cfg::All, env: &Environment) -> Res
 
     let start = std::time::Instant::now();
     #[cfg(feature = "deb")]
-    let mut records = if opts.dpkg {
-        dpkg_trust(opts.count)?
+    let (source, mut records) = if opts.dpkg {
+        (
+            debian::SOURCE,
+            debian::collect(&package_filter(cfg)?, opts.dpkg_conffiles, opts.count)?,
+        )
     } else {
-        rpm_records(cfg)?
+        (1, rpm_records(cfg)?)
     };
     #[cfg(not(feature = "deb"))]
-    let mut records = rpm_records(cfg)?;
+    let (source, mut records) = (1, rpm_records(cfg)?);
 
     if let Some(count) = opts.count {
         records.truncate(count);
     }
-    initialize(env, opts.force, 1, &records)?;
+    initialize(env, opts.force, source, &records)?;
     if verbose {
         println!(
             "imported {} package records in {} seconds",
@@ -527,71 +540,4 @@ fn new_trust_record(path: &str) -> Result<Trust, Error> {
         size: f.metadata()?.len(),
         hash: sha,
     })
-}
-
-#[cfg(feature = "deb")]
-// number of lines to eliminate the `dpkg-query -l` header
-const DPKG_QUERY_HEADER_LINES: usize = 6;
-#[cfg(feature = "deb")]
-const DPKG_QUERY: &str = "dpkg-query";
-#[cfg(feature = "deb")]
-fn dpkg_trust(count: Option<usize>) -> Result<Vec<Trust>, Error> {
-    use crate::Error::{DpkgCommandFail, DpkgNotFound};
-    use fapolicy_trust::load::keep_entry;
-    use std::process::Command;
-
-    // check that dpkg-query exists and can be called
-    let _exists = Command::new(DPKG_QUERY)
-        .arg("--version")
-        .output()
-        .map_err(|_| DpkgNotFound)?;
-
-    let packages: Vec<String> = Command::new(DPKG_QUERY)
-        .arg("-l")
-        .output()
-        .map_err(DpkgCommandFail)
-        .map(output_lines)?
-        .iter()
-        .flatten()
-        .skip(DPKG_QUERY_HEADER_LINES)
-        .flat_map(|s| s.split_whitespace().nth(1))
-        .map(String::from)
-        .collect();
-
-    let mut trust = vec![];
-    'outer: for pkg in packages {
-        if let Ok(lines) = Command::new(DPKG_QUERY)
-            .args(vec!["-L", &pkg])
-            .output()
-            .map_err(DpkgCommandFail)
-            .and_then(output_lines)
-        {
-            for line in lines {
-                if keep_entry(&line) {
-                    if let Ok(t) = new_trust_record(&line) {
-                        trust.push(t);
-                        if let Some(count) = count {
-                            if trust.len() >= count {
-                                break 'outer;
-                            }
-                        }
-                    } else {
-                        log::warn!("failed to create trust entry for [{line}]")
-                    }
-                }
-            }
-        } else {
-            log::warn!("failed to {DPKG_QUERY} {pkg}")
-        }
-    }
-
-    Ok(trust)
-}
-
-#[cfg(feature = "deb")]
-fn output_lines(out: std::process::Output) -> Result<Vec<String>, Error> {
-    Ok(String::from_utf8(out.stdout)?
-        .lines()
-        .map(String::from)
-        .collect())
 }
