@@ -6,13 +6,11 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-use nom::branch::alt;
 use nom::bytes::complete::tag;
 
-use nom::character::complete::alpha1;
 use nom::character::complete::alphanumeric1;
 
-use nom::combinator::{map, opt};
+use nom::combinator::opt;
 
 use nom::sequence::tuple;
 
@@ -36,18 +34,14 @@ pub(crate) fn parse(i: StrTrace) -> TraceResult<Permission> {
         Err(e) => Err(e),
     }?;
 
-    let (remaining, r) = alpha1(ii)?;
-    let res: TraceResult<Option<Permission>> = opt(alt((
-        map(tag("any"), |_| Permission::Any),
-        map(tag("open"), |_| Permission::Open),
-        map(tag("execute"), |_| Permission::Execute),
-    )))(r);
-
-    match res {
-        Ok((_, Some(p))) => Ok((remaining, p)),
-        Ok((r, None)) => Err(nom::Err::Error(ExpectedPermType(ii, r))),
-        _ => Err(nom::Err::Error(ExpectedPermType(ii, r))),
-    }
+    let (rest, value) = super::value::value(ii, "perm")?;
+    let perm = match value.as_str() {
+        "any" => Permission::Any,
+        "open" => Permission::Open,
+        "execute" => Permission::Execute,
+        _ => return Err(nom::Err::Error(ExpectedPermType(ii, ii))),
+    };
+    Ok((rest, perm))
 }
 
 #[cfg(test)]

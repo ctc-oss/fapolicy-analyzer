@@ -11,27 +11,34 @@ use nom::sequence::terminated;
 
 use crate::parser::parse::{end_of_rule, subject_object_parts, StrTrace, TraceResult};
 use crate::parser::{decision, permission};
-use crate::Rule;
+use crate::{Permission, Rule};
 
 pub fn parse(i: StrTrace) -> TraceResult<Rule> {
-    match nom::combinator::complete(nom::sequence::tuple((
-        terminated(decision::parse, space1),
-        terminated(permission::parse, space1),
-        subject_object_parts,
-        end_of_rule,
-    )))(i)
+    let (rest, dec) = terminated(decision::parse, space1)(i)?;
+    // In colon-format rules a leading subject assignment takes the
+    // daemon's default access permission. A bare "all" does not.
+    let (rest, perm) = if !rest.current.starts_with("perm")
+        && rest
+            .current
+            .split_ascii_whitespace()
+            .next()
+            .is_some_and(|v| v.contains('='))
     {
-        Ok((remaining_input, (dec, perm, so, _))) => Ok((
-            remaining_input,
-            Rule {
-                subj: so.subject,
-                perm,
-                obj: so.object,
-                dec,
-            },
-        )),
-        Err(e) => Err(e),
-    }
+        (rest, Permission::Open)
+    } else {
+        terminated(permission::parse, space1)(rest)?
+    };
+    let (rest, so) = subject_object_parts(rest)?;
+    let (rest, _) = end_of_rule(rest)?;
+    Ok((
+        rest,
+        Rule {
+            subj: so.subject,
+            perm,
+            obj: so.object,
+            dec,
+        },
+    ))
 }
 
 pub fn parse_with_error_message(i: StrTrace) -> Result<Rule, String> {

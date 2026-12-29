@@ -62,3 +62,9 @@ def test_handles_bad_language_file(mocker):
             call("Could not load the rules style file"),
         ]
     )
+
+
+def test_quoted_rule_style_loads(widget):
+    buffer = widget.get_object("textView").get_buffer()
+    language = buffer.get_language()
+    assert "fapolicyd-rules:quoted" in language.get_style_ids()

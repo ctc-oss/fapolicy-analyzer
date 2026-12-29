@@ -102,9 +102,11 @@ impl Registry {
             .get(name)
             .ok_or_else(|| format!("Set %{name} must be defined before use"))?;
         let expected = match field.as_str() {
-            "uid" | "gid" | "pid" if target < (1, 3, 7) => Kind::Integer,
-            "uid" | "gid" => Kind::Unsigned,
-            "pid" => Kind::Signed,
+            "uid" | "gid" | "auid" | "sessionid" | "pid" | "ppid" if target < (1, 3, 7) => {
+                Kind::Integer
+            }
+            "uid" | "gid" | "auid" | "sessionid" => Kind::Unsigned,
+            "pid" | "ppid" => Kind::Signed,
             _ => Kind::String,
         };
         let actual = infer(set, target);
@@ -114,17 +116,70 @@ impl Registry {
             ));
         }
         for item in &set.values {
-            check_values(field, item, target, warning)?;
+            match expected {
+                Kind::Unsigned if item.parse::<u32>().is_err() => {
+                    return Err(format!("Unsigned ID in %{name} out of range for {field}"))
+                }
+                Kind::Signed | Kind::Integer if item.parse::<i32>().is_err() => {
+                    return Err(format!("Signed ID in %{name} out of range for {field}"))
+                }
+                _ => check_values(field, item, target, warning)?,
+            }
         }
         Ok(())
     }
 
     fn rule(&self, rule: &Rule, target: Target) -> Result<Option<String>, String> {
+        if target < (1, 4, 3) {
+            if rule.subj.parts.len() > 8 {
+                return Err("At most 8 subject fields are allowed before fapolicyd 1.4.3".into());
+            }
+            if rule.obj.parts.len() > 8 {
+                return Err("At most 8 object fields are allowed before fapolicyd 1.4.3".into());
+            }
+        }
         let mut warning = None;
         for part in &rule.subj.parts {
+            if target >= (1, 3, 6)
+                && (matches!(part, SubjPart::Device(_))
+                    || matches!(part, SubjPart::SetRef(r) if r.field == "device"))
+            {
+                return Err("Subject device was removed in fapolicyd 1.3.6".into());
+            }
             match part {
                 SubjPart::SetRef(r) => self.reference(r, target, &mut warning)?,
                 SubjPart::Exe(values) => check_values("exe", values, target, &mut warning)?,
+                SubjPart::Dir(dir) => check_dir(dir, target, &mut warning)?,
+                SubjPart::Uid(id)
+                | SubjPart::Gid(id)
+                | SubjPart::Auid(id)
+                | SubjPart::SessionId(id)
+                    if target < (1, 3, 7) && *id > i32::MAX as u32 =>
+                {
+                    return Err("ID exceeds the signed range before fapolicyd 1.3.7".into());
+                }
+                SubjPart::Pid(id) | SubjPart::Ppid(id) if *id < 0 && target < (1, 3, 3) => {
+                    return Err("Negative process IDs require fapolicyd 1.3.3 or later".into());
+                }
+                SubjPart::Identifiers { field, values } => {
+                    for value in values {
+                        if value.starts_with('-') {
+                            if target < (1, 3, 3) {
+                                return Err("Negative IDs require fapolicyd 1.3.3 or later".into());
+                            }
+                            if target >= (1, 3, 7) && !matches!(field.as_str(), "pid" | "ppid") {
+                                return Err(format!("{field} requires an unsigned ID"));
+                            }
+                        }
+                        if target < (1, 3, 7)
+                            && value.parse::<u32>().is_ok_and(|id| id > i32::MAX as u32)
+                        {
+                            return Err(format!(
+                                "{field} exceeds the signed range before fapolicyd 1.3.7"
+                            ));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -132,6 +187,13 @@ impl Registry {
             match part {
                 ObjPart::SetRef(r) => self.reference(r, target, &mut warning)?,
                 ObjPart::Path(values) => check_values("path", values, target, &mut warning)?,
+                ObjPart::FileHash { legacy, values } => {
+                    let field = if *legacy { "sha256hash" } else { "filehash" };
+                    for item in values {
+                        check_values(field, item, target, &mut warning)?;
+                    }
+                }
+                ObjPart::Mode(values) => check_values("mode", values, target, &mut warning)?,
                 ObjPart::Dir(dir) => check_dir(dir, target, &mut warning)?,
                 _ => {}
             }
@@ -192,6 +254,29 @@ fn check_values(
 ) -> Result<(), String> {
     for item in values.split(',') {
         check_glob(field, item)?;
+        if field == "mode" && target >= (1, 5, 0) {
+            return Err("Object mode was removed in fapolicyd 1.5".into());
+        }
+        if matches!(field, "filehash" | "sha256hash") {
+            let mixed = target >= (1, 4, 2);
+            if !mixed && field == "filehash" {
+                return Err("Use sha256hash before fapolicyd 1.4.2".into());
+            }
+            // The daemon compares strings. A noncanonical digest is an
+            // advisory, not a parse error or evidence of a runtime match.
+            let length_ok = item.len() == 64 || (mixed && matches!(item.len(), 32 | 40 | 128));
+            if !length_ok
+                || !item
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                *warning = Some(format!("Check {field} digest length and lowercase hexadecimal spelling without a prefix"));
+            } else if mixed && field == "sha256hash" && warning.is_none() {
+                *warning = Some(
+                    "sha256hash is deprecated. Use filehash on fapolicyd 1.4.2 or later.".into(),
+                );
+            }
+        }
         if target < (2, 0, 0) && item.starts_with("glob:") {
             return Err("Explicit glob: patterns require fapolicyd 2.0 or later".into());
         }

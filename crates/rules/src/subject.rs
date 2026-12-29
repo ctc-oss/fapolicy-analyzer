@@ -67,25 +67,6 @@ impl Subject {
 /// ## systemdirs
 /// The `systemdirs` option will match against the same list as `execdirs` but also includes `/etc/`.
 ///
-/// ### Currently unsupported Subject Fields
-///   - `auid`: This is the login uid that the audit system assigns users when they log in to the system. Daemons have a value of -1.
-///   - `sessionid`: This is the numeric session id that the audit system assigns to users when they log in. Daemons have a value of -1.
-///   - `pid`: This is the numeric process id that a program has.
-///   - `dir`: If you wish to match a directory, then use this by giving the full path to the directory.
-///     - Its recommended to end with the `/` to ensure it matches a directory.
-///     - There are 3 keywords that `dir` supports:
-///       - `execdirs`
-///       - `systemdirs`
-///       - `untrusted`
-///  - `ftype`: This option takes the mime type of a file as an argument. If you wish to check the mime type of a file while writing rules, run the following command:
-///    - `file --mime-type /path-to-file`
-///  - `device`: This option will match against the device that the executable resides on. To use it, start with `/dev/` and add the target device name.
-///  - `pattern`: There are various ways that an attacker may try to execute code that may reveal itself in the pattern of file accesses made during program startup. This rule can take one of several options depending on which access patterns is wished to be blocked. Fapolicyd is able to detect these different access patterns and provide the access decision as soon as it identifies the pattern. The pattern type can be any of:
-///    - `normal`: This matches against any ELF program that is dynamically linked.
-///    - `ld_so`: This matches against access patterns that indicate that the program is being started directly by the runtime linker.
-///    - `ld_preload`: This matches against access patterns that indicate that the program is being started with either `LD_PRELOAD` or `LD_AUDIT` present in the environment. Note that even without this rule, you have protection against `LD_PRELOAD` of unknown binaries when the rules are written such that trust is used to determine if a library should be opened. In that case, the preloaded library would be denied but the application will still execute. This rule makes it so that even trusted libraries can be denied and the application will not execute.
-///    - `static`: This matches against ELF files that are statically linked.
-///
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Part {
     SetRef(crate::SetReference),
@@ -97,9 +78,22 @@ pub enum Part {
     Uid(u32),
     /// This is the group id that the program is running under.
     Gid(u32),
-    /// This is the numeric process id that a program has.
-    Pid(u32),
-    /// This is the full path to the executable. Globbing is not supported. You may also use the special keyword \fBuntrusted\fP to match on the subject not being listed in the rpm database.
+    /// Audit login identity is independent of the running user's UID.
+    Auid(u32),
+    SessionId(u32),
+    Pid(i32),
+    Ppid(i32),
+    /// Names and lists are kept symbolic. User and group name lookup
+    /// belongs to the daemon on the target, including for offline edits.
+    Identifiers {
+        field: String,
+        values: Vec<String>,
+    },
+    Dir(crate::dir_type::DirType),
+    FileType(crate::Rvalue),
+    /// Historical subject device, removed in 1.3.6.
+    Device(String),
+    /// An executable path, untrusted, or an absolute pattern marked with glob:.
     Exe(String),
     Pattern(String),
     /// This is a boolean describing whether it is required for the subject to be in the trust database or not. A value of 1 means its required while 0 means its not. Trust checking is extended by the integrity setting in fapolicyd.conf. When trust is used on the subject, it could be a daemon. If that daemon gets updated on disk, the trustdb will be updated to the new SHA256 hash. If the integrity setting is not none, the running daemon is not likely to be trusted unless it gets restarted. The default rules are not written in a way that this would happen. But this needs to be highlighted as it may not be obvious when writing a new rule.
@@ -132,7 +126,18 @@ impl Display for Part {
             Part::Comm(cmd) => write!(f, "comm={}", crate::parser::value::render(cmd)),
             Part::Uid(id) => f.write_fmt(format_args!("uid={id}")),
             Part::Gid(id) => f.write_fmt(format_args!("gid={id}")),
-            Part::Pid(id) => f.write_fmt(format_args!("pid={id}")),
+            Part::Auid(id) => write!(f, "auid={id}"),
+            Part::SessionId(id) => write!(f, "sessionid={id}"),
+            Part::Pid(id) => write!(f, "pid={id}"),
+            Part::Ppid(id) => write!(f, "ppid={id}"),
+            Part::Identifiers { field, values } => write!(
+                f,
+                "{field}={}",
+                crate::parser::value::render(&values.join(","))
+            ),
+            Part::Dir(dir) => write!(f, "dir={dir}"),
+            Part::FileType(t) => write!(f, "ftype={t}"),
+            Part::Device(v) => write!(f, "device={}", crate::parser::value::render(v)),
             Part::Exe(id) => write!(f, "exe={}", crate::parser::value::render(id)),
             Part::Pattern(id) => f.write_fmt(format_args!("pattern={id}")),
             Part::Trust(b) => f.write_fmt(format_args!("trust={}", bool_to_c(*b))),

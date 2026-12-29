@@ -48,14 +48,16 @@ impl Object {
 /// # Object Field
 /// Composed with logical AND to create the Object of the rule
 ///
-/// ### Currently unsupported Object Fields
-///   - `sha256hash`: This option matches against the sha256 hash of the file being accessed.
-///     - The hash in the rules should be all lowercase letters and do NOT start with 0x.
-///     - Lowercase is the default output of sha256sum.
-///
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Part {
     SetRef(crate::SetReference),
+    /// Keep the legacy spelling when rendering an existing rule.
+    FileHash {
+        legacy: bool,
+        values: Vec<String>,
+    },
+    /// Historical object field, removed in 1.5.
+    Mode(String),
     /// This matches against any subject. When used, this must be the only subject in the rule.
     All,
     /// This option will match against the device that the file being accessed resides on. To use it, start with `/dev/` and add the target device name.
@@ -100,6 +102,15 @@ impl Display for Part {
         match self {
             Part::SetRef(reference) => reference.fmt(f),
             Part::All => f.write_str("all"),
+            Part::Mode(v) => write!(f, "mode={}", crate::parser::value::render(v)),
+            Part::FileHash { legacy, values } => {
+                let key = if *legacy { "sha256hash" } else { "filehash" };
+                write!(
+                    f,
+                    "{key}={}",
+                    crate::parser::value::render(&values.join(","))
+                )
+            }
             Part::Device(p) => write!(f, "device={}", crate::parser::value::render(p)),
             Part::Dir(p) => f.write_fmt(format_args!("dir={p}")),
             Part::FileType(t) => f.write_fmt(format_args!("ftype={t}")),

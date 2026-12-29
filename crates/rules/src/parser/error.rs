@@ -75,7 +75,9 @@ impl Display for RuleParseError<Trace<&str>> {
             ExpectedInt(_) => f.write_str("Expected integer value"),
             ExpectedDirPath(_) => f.write_str("Expected dir path"),
             ExpectedFilePath(_) => f.write_str("Expected file path"),
-            ExpectedPattern(_) => f.write_str("Expected pattern"),
+            ExpectedPattern(_) => {
+                f.write_str("Expected one pattern (normal, ld_so, ld_preload or static)")
+            }
             ExpectedBoolean(_, _) => f.write_str("Expected boolean (0, 1) value"),
             ExpectedFileType(_) => f.write_str("Expected mime file type"),
             e @ Nom(_, _) => f.write_fmt(format_args!("{e:?}")),
