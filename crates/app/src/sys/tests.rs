@@ -880,3 +880,32 @@ fn no_fragments_leaves_compiled_output_untouched() {
     assert_eq!(fs::read(compiled).unwrap(), b"allow perm=any all : all");
     assert!(!root.path().join("private").exists());
 }
+
+#[test]
+fn only_check_changed_live_configuration_and_preserve_the_draft() {
+    let (_tmp, state) = fixture();
+    let text = "# exact draft\npermissive = 1\n";
+    let mut draft = config(&state, text);
+    let changes = plan(&draft, &draft.history.lock().unwrap(), false).unwrap();
+    preflight_config(&draft, &changes, |_| panic!("offline draft")).unwrap();
+    draft.config.system.config_file_path = fapolicy_daemon::fapolicyd::CONFIG_FILE_PATH.into();
+    preflight_config(&draft, &[], |_| panic!("unchanged")).unwrap();
+    preflight_config(&draft, &changes, |bytes| {
+        assert_eq!(bytes, text.as_bytes());
+        Ok(())
+    })
+    .unwrap();
+    let rejection = preflight_config(&draft, &changes, |_| {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unknown account",
+        ))
+    })
+    .unwrap_err();
+    assert!(rejection.to_string().contains("unknown account"));
+    assert_eq!(draft.daemon_config.text(), text);
+    assert_eq!(
+        fs::read_to_string(&state.config.system.config_file_path).unwrap(),
+        "permissive = 0\n"
+    );
+}

@@ -420,6 +420,19 @@ pub fn trust_source_errors(state: &State) -> Vec<String> {
     errors
 }
 
+fn preflight_config(
+    state: &State,
+    changes: &[Change],
+    check: impl FnOnce(&[u8]) -> io::Result<()>,
+) -> Result<(), Error> {
+    if changes.iter().any(|c| c.key == Resource::Configuration)
+        && crate::app::is_local_config(&state.config.system.config_file_path)
+    {
+        check(state.daemon_config.text().as_bytes())?;
+    }
+    Ok(())
+}
+
 /// Cheap edit intent for the toolbar. Publication independently validates
 /// each model against the selected target and the original disk snapshots.
 pub fn pending_resources(state: &State) -> Result<Vec<&'static str>, Error> {
@@ -444,10 +457,13 @@ pub fn rules_publication_warning(state: &State) -> Result<Option<String>, Error>
 
 pub fn deployment_plan(state: &State) -> Result<Vec<&'static str>, Error> {
     let journal = state.history.lock()?;
-    Ok(plan(state, &journal, false)?
-        .iter()
-        .map(|item| item.key.name())
-        .collect())
+    let changes = plan(state, &journal, false)?;
+    preflight_config(
+        state,
+        &changes,
+        fapolicy_daemon::cli::check_config_candidate,
+    )?;
+    Ok(changes.iter().map(|item| item.key.name()).collect())
 }
 
 pub fn is_stale(state: &State) -> bool {
@@ -544,6 +560,15 @@ fn deploy_checked(
     let changes = plan(state, &journal, rollback)?;
     if changes.is_empty() {
         return Ok(());
+    }
+
+    // Rollback restores the captured file bytes rather than a new draft.
+    if !rollback {
+        preflight_config(
+            state,
+            &changes,
+            fapolicy_daemon::cli::check_config_candidate,
+        )?;
     }
 
     // The packaged service runs fagenrules on every start. Also protect
