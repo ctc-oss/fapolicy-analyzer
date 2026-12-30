@@ -16,21 +16,48 @@
 import logging
 import os
 import stat
+import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from fapolicy_analyzer.ui.__main__ import _LogFileHandler, main
 from fapolicy_analyzer.ui.session_manager import sessionManager
 from fapolicy_analyzer.util.xdg_utils import app_state_dir_prefix
 
 
-# Importing the entry point opens the application log in write mode.
-with TemporaryDirectory() as logdir, patch(
-    "fapolicy_analyzer.util.xdg_utils.app_log_dir", return_value=logdir,
-):
-    from fapolicy_analyzer.ui.__main__ import _LogFileHandler, main
+@pytest.mark.parametrize("env", [{"SSH_TTY": "/dev/pts/0"}, {"DISPLAY": ""}])
+def test_launcher_requires_display_before_authentication(env, tmp_path):
+    launcher = Path(__file__).resolve().parents[2] / "bin" / "fapolicy-analyzer"
+    # An empty search path keeps the real Polkit programs out of the test.
+    result = subprocess.run(
+        ["/bin/bash", str(launcher), "-vv"],
+        env={**env, "PATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 1
+    assert not result.stdout
+    assert "DISPLAY" in result.stderr and "ssh -X" in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+
+
+@pytest.mark.parametrize("option", ["-vv", "--help"])
+def test_unavailable_display_stops_before_startup(mocker, option, capsys):
+    mocker.patch.object(sys, "argv", ["prog", option])
+    mocker.patch("fapolicy_analyzer.ui.__main__.Gdk.Display.get_default", return_value=None)
+    configure = mocker.patch("fapolicy_analyzer.ui.__main__._configure")
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    configure.assert_not_called()
+    if option == "--help":
+        assert exit_info.value.code == 0
+        assert "--verbose" in capsys.readouterr().out
+    else:
+        assert "ssh -X" in str(exit_info.value)
 
 
 @pytest.fixture
@@ -93,7 +120,9 @@ def test_new_xdg_log_is_private(tmp_path, feature_xdg):
 
 
 @pytest.fixture
-def session():
+def session(mocker):
+    mocker.patch("fapolicy_analyzer.ui.__main__._LogFileHandler")
+    mocker.patch("fapolicy_analyzer.ui.__main__.init_native_logging")
     sessionManager.__init__()
     logging.root.setLevel(logging.WARNING)
     yield sessionManager
@@ -105,9 +134,11 @@ def session():
 
 @pytest.fixture
 def mocks(mocker):
-    mocker.patch("fapolicy_analyzer.ui.__main__.SplashScreen")
-    mocker.patch("fapolicy_analyzer.ui.__main__.Gtk")
-    mocker.patch("fapolicy_analyzer.ui.__main__.init_store")
+    return (
+        mocker.patch("fapolicy_analyzer.ui.splash_screen.SplashScreen"),
+        mocker.patch("fapolicy_analyzer.ui.__main__.Gtk"),
+        mocker.patch("fapolicy_analyzer.ui.store.init_store"),
+    )
 
 
 @pytest.fixture
@@ -199,16 +230,14 @@ def test_parse_args_all_options():
 
 
 @pytest.mark.usefixtures("session", "feature_xdg")
-def test_main_no_options_w_xdg(mocker):
+def test_main_no_options_w_xdg(mocks):
     testargs = ["prog"]
     _home = os.path.expanduser("~")
     xdg_state_home = os.path.join(_home, ".local", ".share")
     expectTmpPath = xdg_state_home + "/fapolicy-analyzer/fapolicy-analyzer.tmp"
 
     with patch.object(sys, "argv", testargs):
-        mockSplash = mocker.patch("fapolicy_analyzer.ui.__main__.SplashScreen")
-        mockGtk = mocker.patch("fapolicy_analyzer.ui.__main__.Gtk")
-        mockStore = mocker.patch("fapolicy_analyzer.ui.__main__.init_store")
+        mockSplash, mockGtk, mockStore = mocks
         main()
 
         assert logging.getLogger().level == logging.WARNING
@@ -221,7 +250,7 @@ def test_main_no_options_w_xdg(mocker):
 
 
 @pytest.mark.usefixtures("session", "feature_no_xdg")
-def test_main_no_options_wo_xdg(mocker):
+def test_main_no_options_wo_xdg(mocks):
     """Attempt to create and use the /usr/lib/fapolicy-analyzer/ directory for
     tmp session files, however process does not have privileges. Fall back to
     /tmp/"""
@@ -230,9 +259,7 @@ def test_main_no_options_wo_xdg(mocker):
     expectTmpPath = "/tmp/fapolicy-analyzer.tmp"
 
     with patch.object(sys, "argv", testargs):
-        mockSplash = mocker.patch("fapolicy_analyzer.ui.__main__.SplashScreen")
-        mockGtk = mocker.patch("fapolicy_analyzer.ui.__main__.Gtk")
-        mockStore = mocker.patch("fapolicy_analyzer.ui.__main__.init_store")
+        mockSplash, mockGtk, mockStore = mocks
         main()
 
         assert logging.getLogger().level == logging.WARNING
@@ -245,14 +272,12 @@ def test_main_no_options_wo_xdg(mocker):
 
 
 @pytest.mark.usefixtures("session")
-def test_main_all_options(mocker):
+def test_main_all_options(mocks):
     """As above, the '-s' option should overide the XDG_STATE_HOME env"""
     testargs = ["prog", "-v", "-a", "-s", "/tmp/TmpFileTemplate.tmp", "-c", "3"]
 
     with patch.object(sys, "argv", testargs):
-        mockSplash = mocker.patch("fapolicy_analyzer.ui.__main__.SplashScreen")
-        mockGtk = mocker.patch("fapolicy_analyzer.ui.__main__.Gtk")
-        mockStore = mocker.patch("fapolicy_analyzer.ui.__main__.init_store")
+        mockSplash, mockGtk, mockStore = mocks
         main()
 
         assert logging.getLogger().level == logging.WARNING

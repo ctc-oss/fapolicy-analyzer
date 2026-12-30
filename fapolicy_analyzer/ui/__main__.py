@@ -13,16 +13,26 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import argparse
 import logging
 import os
 import stat
 import sys
+from locale import gettext as _
 
+import gi
+
+from fapolicy_analyzer import __version__ as app_version
 from fapolicy_analyzer import init_native_logging
+from fapolicy_analyzer.ui import load_resources
 from fapolicy_analyzer.util.xdg_utils import (
     app_data_dir_prefix,
     app_state_dir_prefix,
 )
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("GtkSource", "3.0")
+from gi.repository import Gdk, GObject, Gtk, GtkSource  # isort: skip
 
 _RPM_LOG_DIR = "/var/log/fapolicy-analyzer"
 
@@ -62,26 +72,6 @@ class _LogFileHandler(logging.FileHandler):
             raise
 
 
-gf_handler = _LogFileHandler()
-gs_handler = logging.StreamHandler()
-logging.basicConfig(level=logging.DEBUG, handlers=[gf_handler, gs_handler])
-gs_handler.setLevel(logging.WARNING)
-gf_handler.setLevel(logging.INFO)
-init_native_logging()
-
-import argparse
-import gi
-from fapolicy_analyzer import __version__ as app_version
-from fapolicy_analyzer.ui import load_resources
-from fapolicy_analyzer.ui.session_manager import sessionManager
-from fapolicy_analyzer.ui.splash_screen import SplashScreen
-from fapolicy_analyzer.ui.store import init_store
-
-gi.require_version("Gtk", "3.0")
-gi.require_version("GtkSource", "3.0")
-from gi.repository import Gtk, GtkSource, GObject  # isort: skip
-
-
 def _parse_cmdline():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -115,7 +105,18 @@ def _parse_cmdline():
         This option overrides the loglevels associated with the '-v' and '-vv'
         options""",
     )
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def _configure(args):
+    gf_handler = _LogFileHandler()
+    gs_handler = logging.StreamHandler()
+    logging.basicConfig(level=logging.DEBUG, handlers=[gf_handler, gs_handler])
+    gs_handler.setLevel(logging.WARNING)
+    gf_handler.setLevel(logging.INFO)
+    init_native_logging()
+
+    from fapolicy_analyzer.ui.session_manager import sessionManager
 
     # Enable verbosity to stderr. The effective level may get set by --loglevel
     if args.verbose:
@@ -169,7 +170,21 @@ def show_banner():
 
 
 def main():
-    _parse_cmdline()
+    args = _parse_cmdline()
+    # GTK 3 opens its default display on import. A forwarded DISPLAY may be stale.
+    if Gdk.Display.get_default() is None:
+        sys.exit(
+            _(
+                "fapolicy-analyzer: Cannot open a graphical display. "
+                "Check your desktop session or reconnect with X11 forwarding (ssh -X)."
+            )
+        )
+
+    # Importing the session manager registers autosave cleanup at exit.
+    _configure(args)
+    from fapolicy_analyzer.ui.splash_screen import SplashScreen
+    from fapolicy_analyzer.ui.store import init_store
+
     _register_types()
     load_resources()
     show_banner()

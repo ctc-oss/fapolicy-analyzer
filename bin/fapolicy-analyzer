@@ -14,6 +14,19 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+# Help needs neither a display nor authorization.
+for arg in "$@"; do
+    if [[ $arg == -h || $arg == --help ]]; then
+        exec python3 -m fapolicy_analyzer.ui "$@"
+    fi
+done
+
+# The privileged launcher forwards X11. Check before starting the agent.
+if [[ -z ${DISPLAY:-} ]]; then
+    echo 'fapolicy-analyzer: DISPLAY is not set. Start a graphical session or reconnect with X11 forwarding (ssh -X).' >&2
+    exit 1
+fi
+
 # Initialize globals
 pidAgent=0
 strCallbackFile=/tmp/fapolicy-analyzer-dbus-callback.tmp
@@ -45,6 +58,7 @@ pkexec  --disable-internal-agent env NO_AT_BRIDGE=1 \
 	XAUTHORITY=$XAUTHORITY \
 	FAPD_LOGPATH=$FAPD_LOGPATH \
 	python3 -m fapolicy_analyzer.ui "$@"
+status=$?
 
 # Terminate pkttyagent if started
 if [[ $pidAgent != 0 ]]; then
@@ -52,3 +66,4 @@ if [[ $pidAgent != 0 ]]; then
     kill -SIGTERM $pidAgent
 fi
 rm -f $strCallbackFile
+exit "$status"
