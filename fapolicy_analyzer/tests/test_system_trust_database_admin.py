@@ -21,6 +21,7 @@ from unittest.mock import MagicMock
 
 from callee import Attrs, InstanceOf
 from gi.repository import Gtk
+from fapolicy_analyzer.tests.helpers import assert_literal_wrap
 from fapolicy_analyzer.tests.mocks import checked_trust, detail_text, mock_System
 from reactivex.subject import Subject
 
@@ -89,16 +90,14 @@ def test_status_markup(widget):
     )
 
 
-def test_long_trust_fields_wrap_without_resizing_the_window(widget):
+@pytest.mark.parametrize("algorithm", ["SHA-256", "SHA-512"])
+def test_long_trust_fields_wrap_without_resizing_the_window(widget, algorithm):
     details = widget.trustFileDetails
-    digest = "e" * 128
-    record = checked_trust(path="/" + "long/" * 100, hash=digest)
+    record = checked_trust(path="/" + "long/" * 100, algorithm=algorithm)
     widget.on_trust_selection_changed([record])
-    for name in ("inDatabaseView", "onFileSystemView", "fileTrustStatusView"):
-        view = details.get_object(name)
-        assert view.get_wrap_mode() == Gtk.WrapMode.WORD_CHAR
-        assert isinstance(view.get_parent(), Gtk.ScrolledWindow)
-    assert digest in detail_text(details, "inDatabaseView")
+    assert_literal_wrap(details.get_object("inDatabaseView"), record.hash)
+    assert_literal_wrap(details.get_object("onFileSystemView"), record.actual.hash)
+    assert_literal_wrap(details.get_object("fileTrustStatusView"), SYSTEM_TRUSTED_FILE_MESSAGE)
 
 
 def test_updates_trust_details(widget, mocker):
@@ -265,8 +264,7 @@ def test_opaque_and_malformed_records_are_diagnostic_only(widget, mocker):
     handler.assert_not_called()
     stat.assert_not_called()
     digest.assert_not_called()
-    text = widget.trustFileDetails.get_object("fileTrustStatusView").get_buffer()
-    assert text.get_text(*text.get_bounds(), True) == opaque.diagnostic
+    assert detail_text(widget.trustFileDetails, "fileTrustStatusView") == opaque.diagnostic
     row = widget.trust_file_list._row_data(opaque)
     assert row[1] != "Missing" and row[2] == key and row[6] == "RPM (1)"
 

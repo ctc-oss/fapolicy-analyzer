@@ -25,7 +25,22 @@ from fapolicy_analyzer.ui import DOMAIN, get_resource
 from fapolicy_analyzer.util.format import snake_to_camelcase
 
 gi.require_version("GtkSource", "3.0")
-from gi.repository import Gtk  # isort: skip
+from gi.repository import Gtk, Pango  # isort: skip
+
+
+def configure_literal_label(label: Gtk.Label, *, monospace=False):
+    # GtkTextView in GTK 3 cannot suppress the hyphens Pango adds at soft
+    # breaks. Keep the original text selectable and wrap long values as-is.
+    attrs = Pango.AttrList()
+    attrs.insert(Pango.attr_insert_hyphens_new(False))
+    if monospace:
+        attrs.insert(Pango.attr_family_new("monospace"))
+    label.set_attributes(attrs)
+    label.set_selectable(True)
+    label.set_line_wrap(True)
+    label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    label.set_xalign(0)
+    label.set_yalign(0)
 
 
 class _PostInitCaller(type):

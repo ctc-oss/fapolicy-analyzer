@@ -30,52 +30,14 @@ def test_creates_widget(widget):
     assert type(widget.get_ref()) is Gtk.Grid
 
 
-def test_sets_In_Database_View(widget):
-    textView = widget.get_object("inDatabaseView")
-    textBuffer = textView.get_buffer()
-    widget.set_in_database_view("foo")
-    assert (
-        textBuffer.get_text(
-            textBuffer.get_start_iter(), textBuffer.get_end_iter(), True
-        )
-        == "foo"
-    )
-
-
-def test_sets_On_File_System_View(widget):
-    textView = widget.get_object("onFileSystemView")
-    textBuffer = textView.get_buffer()
-    widget.set_on_file_system_view("foo")
-    assert (
-        textBuffer.get_text(
-            textBuffer.get_start_iter(), textBuffer.get_end_iter(), True
-        )
-        == "foo"
-    )
-
-
-def test_sets_trust_status(widget):
-    textView = widget.get_object("fileTrustStatusView")
-    textBuffer = textView.get_buffer()
-    widget.set_trust_status("foo")
-    assert (
-        textBuffer.get_text(
-            textBuffer.get_start_iter(), textBuffer.get_end_iter(), True
-        )
-        == "foo"
-    )
-
-
-def test_clear(widget):
-    widget.set_in_database_view("foo")
-    widget.set_on_file_system_view("foo")
-    widget.set_trust_status("foo")
-    widget.clear()
-    buffers = [
-        widget.get_object("inDatabaseView").get_buffer(),
-        widget.get_object("onFileSystemView").get_buffer(),
-        widget.get_object("fileTrustStatusView").get_buffer(),
+def test_set_and_clear_details(widget):
+    widget.set_in_database_view("stored")
+    widget.set_on_file_system_view("actual")
+    widget.set_trust_status("status")
+    fields = [
+        widget.get_object(name)
+        for name in ("inDatabaseView", "onFileSystemView", "fileTrustStatusView")
     ]
-    assert not any(
-        [b.get_text(b.get_start_iter(), b.get_end_iter(), True) for b in buffers]
-    )
+    assert [field.get_text() for field in fields] == ["stored", "actual", "status"]
+    widget.clear()
+    assert all(field.get_text() == "" for field in fields)

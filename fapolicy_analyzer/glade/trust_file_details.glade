@@ -43,16 +43,11 @@
             <property name="hscrollbar-policy">never</property>
             <property name="min-content-height">88</property>
             <child>
-              <object class="GtkTextView" id="inDatabaseView">
+              <object class="GtkLabel" id="inDatabaseView">
                 <property name="visible">True</property>
-                <property name="can-focus">True</property>
-                <property name="wrap-mode">word-char</property>
-                <property name="left-margin">10</property>
-                <property name="right-margin">6</property>
+                <property name="margin-start">10</property>
+                <property name="margin-end">6</property>
                 <property name="hexpand">True</property>
-                <property name="vexpand">False</property>
-                <property name="editable">False</property>
-                <property name="accepts-tab">False</property>
               </object>
             </child>
           </object>
@@ -85,16 +80,11 @@
             <property name="hscrollbar-policy">never</property>
             <property name="min-content-height">88</property>
             <child>
-              <object class="GtkTextView" id="onFileSystemView">
+              <object class="GtkLabel" id="onFileSystemView">
                 <property name="visible">True</property>
-                <property name="can-focus">True</property>
-                <property name="wrap-mode">word-char</property>
-                <property name="left-margin">10</property>
-                <property name="right-margin">6</property>
+                <property name="margin-start">10</property>
+                <property name="margin-end">6</property>
                 <property name="hexpand">True</property>
-                <property name="vexpand">False</property>
-                <property name="editable">False</property>
-                <property name="accepts-tab">False</property>
               </object>
             </child>
           </object>
@@ -127,16 +117,11 @@
             <property name="hscrollbar-policy">never</property>
             <property name="min-content-height">88</property>
             <child>
-              <object class="GtkTextView" id="fileTrustStatusView">
+              <object class="GtkLabel" id="fileTrustStatusView">
                 <property name="visible">True</property>
-                <property name="can-focus">True</property>
-                <property name="wrap-mode">word-char</property>
-                <property name="left-margin">10</property>
-                <property name="right-margin">6</property>
+                <property name="margin-start">10</property>
+                <property name="margin-end">6</property>
                 <property name="hexpand">True</property>
-                <property name="vexpand">False</property>
-                <property name="editable">False</property>
-                <property name="accepts-tab">False</property>
               </object>
             </child>
           </object>

@@ -47,8 +47,7 @@ def checked_trust(status="T", path="/tmp/foo", **fields):
 
 
 def detail_text(details, view):
-    buffer = details.get_object(view).get_buffer()
-    return buffer.get_text(*buffer.get_bounds(), True)
+    return details.get_object(view).get_text()
 
 
 def mock_trust():
