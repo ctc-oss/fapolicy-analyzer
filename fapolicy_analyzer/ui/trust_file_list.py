@@ -213,11 +213,11 @@ class TrustFileList(SearchableList):
         )
 
     def append_trust(self, trust):
-        def process_trust(trust, event):
+        def process_trust(trust, event, queue):
             for data in trust:
                 if event.is_set():
                     return
-                self.__queue.put(self._row_data(data))
+                queue.put(self._row_data(data))
 
         if not self.__event.is_set():
-            self.__executor.submit(process_trust, trust, self.__event)
+            self.__executor.submit(process_trust, trust, self.__event, self.__queue)

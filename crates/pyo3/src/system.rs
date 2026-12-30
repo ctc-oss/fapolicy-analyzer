@@ -105,6 +105,26 @@ impl PySystem {
             .collect()
     }
 
+    /// Read the daemon publication without replacing the editable sources,
+    /// deployment journal or pending changes. Release the borrow before GTK
+    /// can deliver a queued disk check on the original System.
+    fn refreshed_trust(
+        slf: Py<Self>,
+        py: Python<'_>,
+        previous: PySystem,
+    ) -> PyResult<(Self, bool)> {
+        let mut snapshot = slf.borrow(py).rs.clone();
+        py.detach(move || {
+            let confirmed = fapolicy_trust::load::refresh_published(
+                std::path::Path::new(&snapshot.config.system.trust_lmdb_path),
+                &mut snapshot.trust_db,
+                &previous.rs.trust_db,
+            )
+            .map_err(|e| exceptions::PyRuntimeError::new_err(e.to_string()))?;
+            Ok((snapshot.into(), confirmed))
+        })
+    }
+
     /// Editable file sources, including any pending changes.
     fn ancillary_trust(&self) -> Vec<PyTrust> {
         self.rs

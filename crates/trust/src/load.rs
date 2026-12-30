@@ -19,7 +19,9 @@ use crate::error::Error::{LmdbFailure, LmdbNotFound, LmdbPermissionDenied};
 
 mod publication;
 mod record;
+mod refresh;
 pub use publication::Publication;
+pub use refresh::refresh_published;
 #[cfg(test)]
 mod tests;
 

@@ -26,6 +26,8 @@ from fapolicy_analyzer.ui.actions import (
     ERROR_SYSTEM_INITIALIZATION,
     SYSTEM_CHECKPOINT_SET,
     SYSTEM_RECEIVED,
+    NotificationType,
+    add_notification,
     ancillary_trust_load_started,
     apply_changesets,
     deploy_system,
@@ -49,6 +51,7 @@ from fapolicy_analyzer.ui.actions import (
     request_system_trust,
     request_users,
     restore_system_checkpoint,
+    set_system_checkpoint,
     system_trust_load_started,
 )
 from fapolicy_analyzer.ui.changeset_wrapper import TrustChangeset
@@ -430,8 +433,43 @@ def test_deploy_system_epic_error(mocker, snapshot):
     mock_error_action.assert_called_with("deploy system error")
 
 
+@pytest.mark.parametrize("outcome", ["confirmed", "delayed", "unreadable"])
+def test_keep_uses_the_latest_publication_and_warns_on_refresh_failure(mocker, outcome):
+    notify = mocker.patch("fapolicy_analyzer.ui.features.system_feature.add_notification",
+                          wraps=add_notification)
+    original, draft, refreshed, change = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+    change.apply_to_system.return_value = draft
+    if outcome == "unreadable":
+        draft.refreshed_trust.side_effect = RuntimeError("permission denied")
+    else:
+        draft.refreshed_trust.return_value = refreshed, outcome == "confirmed"
+    init_store(original)
+    dispatch(apply_changesets(change))
+    states = []
+    subscription = store.get_system_feature().subscribe(states.append)
+    try:
+        dispatch(set_system_checkpoint())
+        draft.refreshed_trust.assert_called_once_with(original)
+        expected = draft if outcome == "unreadable" else refreshed
+        result = states[-1]["system"]
+        assert result.system is result.checkpoint is expected
+        assert result.error is None
+        if outcome == "confirmed":
+            notify.assert_not_called()
+        else:
+            text, level = notify.call_args.args
+            assert level == NotificationType.WARN
+            assert ("permission denied" if outcome == "unreadable" else "does not yet confirm") in text
+        edit = MagicMock()
+        dispatch(apply_changesets(edit))
+        edit.apply_to_system.assert_called_once_with(expected)
+    finally:
+        subscription.dispose()
+
+
 def test_failed_rollback_keeps_current_system_and_allows_retry(mocker):
     checkpoint = MagicMock()
+    checkpoint.refreshed_trust.return_value = checkpoint, True
     staged = MagicMock()
     changeset = MagicMock()
     changeset.apply_to_system.return_value = staged
@@ -462,6 +500,8 @@ def test_failed_rollback_keeps_current_system_and_allows_retry(mocker):
 @pytest.mark.parametrize("replay_fails", [False, True])
 def test_rollback_preserves_pending_edits_during_replay(mocker, replay_fails):
     checkpoint, staged, replayed = MagicMock(), MagicMock(), MagicMock()
+    refreshed = MagicMock()
+    checkpoint.refreshed_trust.return_value = refreshed, True
     change = MagicMock()
     change.apply_to_system.side_effect = [staged, RuntimeError("trust file gone") if replay_fails else replayed]
     rollback = mocker.patch("fapolicy_analyzer.ui.features.system_feature.rollback_fapolicyd")
@@ -472,7 +512,8 @@ def test_rollback_preserves_pending_edits_during_replay(mocker, replay_fails):
     try:
         dispatch(restore_system_checkpoint(change))
         rollback.assert_called_once_with(checkpoint)
-        assert change.apply_to_system.call_args_list == [call(checkpoint), call(checkpoint)]
+        checkpoint.refreshed_trust.assert_called_once_with(staged)
+        assert change.apply_to_system.call_args_list == [call(checkpoint), call(refreshed)]
         assert all(state["changesets"].changesets == [change] for state in states)
         system = states[-1]["system"]
         if replay_fails:
@@ -481,6 +522,7 @@ def test_rollback_preserves_pending_edits_during_replay(mocker, replay_fails):
             assert "trust file gone" in system.error
         else:
             assert system.system is replayed
+            assert system.checkpoint is refreshed
             assert system.error is None
     finally:
         subscription.dispose()
@@ -497,3 +539,50 @@ def test_deploy_system_epic_snapshot_error(mocker, snapshot):
     mock_logger.warning.assert_called_with(
         "Fapolicyd pre-deploy backup failed, continuing with deployment."
     )
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_publication_rechecks_completed_lists_without_a_trust_page(mocker, mock_idle_add, rollback):
+    queued = []
+    mock_idle_add.idle_add = lambda fn, *args: queued.append((fn, args))
+
+    def drain():
+        while queued:
+            fn, args = queued.pop(0)
+            fn(*args)
+
+    checks = [
+        mocker.patch(f"fapolicy_analyzer.ui.features.system_feature.check_{kind}_trust", return_value=1)
+        for kind in ("system", "ancillary")
+    ]
+    mocker.patch("fapolicy_analyzer.ui.features.system_feature.rollback_fapolicyd")
+    original, draft, refreshed, change = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+    change.apply_to_system.return_value = draft
+    original.refreshed_trust.return_value = refreshed, True
+    draft.refreshed_trust.return_value = refreshed, True
+    init_store(original)
+    states = []
+    subscription = store.get_system_feature().subscribe(states.append)
+    try:
+        dispatch(request_system_trust())
+        dispatch(request_ancillary_trust())
+        for check in checks:
+            _, update, done = check.call_args.args
+            update(["before"], 1)
+            done()
+        drain()
+        dispatch(apply_changesets(change))
+        dispatch(restore_system_checkpoint() if rollback else set_system_checkpoint())
+        drain()
+        for check in checks:
+            assert check.call_count == 2
+            target, update, done = check.call_args.args
+            assert target is refreshed
+            update(["after"], 1)
+            done()
+        drain()
+        assert refreshed.merge.call_count == 2
+        for kind in ("system_trust", "ancillary_trust"):
+            assert states[-1][kind].trust == ["after"]
+    finally:
+        subscription.dispose()

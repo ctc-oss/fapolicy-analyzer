@@ -121,6 +121,13 @@ def test_handle_trust_load_complete(initial_state):
     )
 
 
+def test_empty_publication_completes_without_a_batch(initial_state):
+    started = handle_trust_load_started(initial_state, MagicMock(payload=(0, 1)))
+    result = handle_trust_load_complete(started, MagicMock(payload=1))
+    assert result.percent_complete == 100
+    assert not result.loading and result.trust == []
+
+
 def test_handle_error_trust(initial_state):
     result = handle_error_trust(initial_state, MagicMock(payload="foo"))
     assert result == TrustState(
