@@ -41,7 +41,7 @@ from fapolicy_analyzer.ui.strings import (
 )
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk  # isort: skip
+from gi.repository import Gdk, Gtk  # isort: skip
 
 _mock_file = "foo"
 
@@ -798,6 +798,7 @@ def test_all_events_includes_missing_credentials_and_rejections(widget):
     assert "1 rejected" in widget.events.summary.get_text()
     assert "3 ignored" in widget.events.summary.get_text()
     assert widget.events.diagnostics.get_text() == "Line 4 · Bad record"
+    assert widget.events.import_details.get_visible()
     assert "reason=event-build" in _details(widget)
     assert not widget.events.go_to_rule.get_sensitive()
     widget.events.login.set_active_id("4294967295")
@@ -806,6 +807,40 @@ def test_all_events_includes_missing_credentials_and_rejections(widget):
     assert "fallback" in _details(widget)
     assert "trust=9" in _details(widget)
     assert not widget.events.go_to_rule.get_sensitive()
+
+
+def test_import_details_select_sample_and_reset(widget):
+    view = widget.events
+    log = mock_log()
+    log.imported, log.rejected = 0, 27
+    log.diagnostics = [(n, "Bad\nrecord") for n in range(1, 21)]
+    view.load(log, [])
+    button, messages = view.import_details, view.import_messages
+    assert "27 rejected" in view.summary.get_text()
+    assert button.get_visible() and button.get_can_focus() and "20 sampled" in button.get_label()
+    assert messages.get_ancestor(Gtk.Popover) is button.get_popover()
+    assert messages.get_can_focus() and not messages.get_editable()
+    assert Gtk.bindings_activate(messages, Gdk.KEY_a, Gdk.ModifierType.CONTROL_MASK)
+    buffer = messages.get_buffer()
+    assert buffer.get_text(*buffer.get_selection_bounds(), True) == "\n".join(
+        f"Line {n} · Bad\\nrecord" for n in range(1, 21)
+    )
+
+    log.rejected, log.diagnostics = 0, []
+    view.load(log, [])
+    assert view.diagnostics.get_text() == "No usable fapolicyd events were found."
+    assert not button.get_visible() and not buffer.get_char_count()
+    view.load(mock_log(), mock_events())
+    view.show_all()
+    assert not button.get_visible() and not view.diagnostics.get_visible()
+
+
+def test_import_warning_without_rejections(widget):
+    log = mock_log()
+    log.diagnostics = [(3, "Warning")]
+    widget.events.load(log, mock_events())
+    assert widget.events.import_details.get_visible()
+    assert widget.events.diagnostics.get_text() == "Line 3 · Warning"
 
 
 def test_verified_rule_link_and_repeated_paths(widget):
