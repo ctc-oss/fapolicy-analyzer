@@ -26,7 +26,7 @@ from fapolicy_analyzer.ui.reducers.stats_reducer import StatsStreamState
 from fapolicy_analyzer.ui.stats.views import CacheChart
 from fapolicy_analyzer.ui.store import dispatch, get_stats_feature
 from fapolicy_analyzer.ui.ui_page import UIAction, UIPage
-from fapolicy_analyzer.ui.ui_widget import UIConnectedWidget
+from fapolicy_analyzer.ui.ui_widget import UIConnectedWidget, configure_literal_label
 
 
 def _timestamp(time):
@@ -52,7 +52,8 @@ class StatsViewPage(UIConnectedWidget, UIPage, Events):
         }
         UIPage.__init__(self, actions)
         self.status = self.get_object("statsStatus")
-        self.summary = self.get_object("profilerOutput").get_buffer()
+        self.summary = self.get_object("profilerOutput")
+        configure_literal_label(self.summary, monospace=True)
         cache = (_("Hits"), _("Misses"))
         types = (_("Object"), _("Subject"))
         self.objects = CacheChart(_("Object Cache"), cache)

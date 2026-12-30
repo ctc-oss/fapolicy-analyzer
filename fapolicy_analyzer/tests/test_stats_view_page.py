@@ -22,12 +22,11 @@ from unittest.mock import Mock, call
 import pytest
 
 from fapolicy_analyzer import Rec, RecTs
-from fapolicy_analyzer.tests.helpers import refresh_gui
+from fapolicy_analyzer.tests.helpers import assert_literal_wrap, refresh_gui
 from fapolicy_analyzer.ui.actions import stop_stats
 from fapolicy_analyzer.ui.features import stats_feature
 from fapolicy_analyzer.ui.stats import StatsViewPage
 from fapolicy_analyzer.ui.stats.views import FigureCanvas
-from gi.repository import Gtk
 
 
 @pytest.fixture
@@ -50,8 +49,8 @@ def test_stream_updates_summary_and_cache_charts(page, start_stream):
     start_stream.assert_called_once_with(
         "/run/fapolicyd/fapolicyd.state", on_sample, "/run/fapolicyd/fapolicyd.metrics"
     )
-    output = page.get_object("profilerOutput").get_buffer()
-    assert output.get_char_count() == 0
+    output = page.get_object("profilerOutput")
+    assert output.get_text() == ""
 
     record = Mock(spec=Rec)
     record.summary.return_value = "Object hits: 20"
@@ -74,7 +73,7 @@ def test_stream_updates_summary_and_cache_charts(page, start_stream):
     on_sample((record, series))
     refresh_gui(delay=0)
 
-    assert output.get_text(*output.get_bounds(), False) == "Object hits: 20"
+    assert output.get_text() == "Object hits: 20"
     for timestamp in (103, 105):
         assert datetime.fromtimestamp(timestamp).strftime("%H:%M:%S") in page.status.get_text()
     charts = {}
@@ -115,10 +114,8 @@ def test_missing_and_reset_samples_break_the_lines(page, start_stream):
             getattr(series, key + "_" + field).return_value = [3_000_000_000, None, 3_000_000_001, 0]
     start_stream.call_args.args[1]((rec, series))
     refresh_gui(delay=0)
-    view = page.get_object("profilerOutput")
-    assert view.get_wrap_mode() == Gtk.WrapMode.WORD_CHAR
-    assert view.get_parent().get_policy()[0] == Gtk.PolicyType.NEVER
-    assert page.summary.get_text(*page.summary.get_bounds(), False) == error
+    assert_literal_wrap(page.summary, error)
+    assert page.summary.get_text() == error
     assert page.slots.empty.get_visible()
     assert not page.slots.boundaries.get_segments()
     assert "Retrying" in page.status.get_text()
@@ -146,7 +143,7 @@ def test_overlapping_views_share_one_stream_and_late_callback_is_ignored(start_s
     refresh_gui(delay=0)
     assert start_stream.call_count == 2
     stale.summary.assert_not_called()
-    assert reopened.summary.get_char_count() == 0
+    assert reopened.summary.get_text() == ""
     reopened.dispose()
     assert start_stream.return_value.kill.call_args_list == [call(), call()]
 
@@ -163,10 +160,10 @@ def test_stream_failure_does_not_disable_reopening(start_stream):
     handle = Mock()
     start_stream.side_effect = [RuntimeError("Watcher failed"), handle]
     first = StatsViewPage()
-    assert first.summary.get_text(*first.summary.get_bounds(), False) == "Watcher failed"
+    assert first.summary.get_text() == "Watcher failed"
     first.dispose()
     second = StatsViewPage()
-    assert second.summary.get_char_count() == 0
+    assert second.summary.get_text() == ""
     second.dispose()
     handle.kill.assert_called_once_with()
 
@@ -204,17 +201,17 @@ def test_real_reports_reconnect(fresh_store, monkeypatch, tmp_path):
         assert last(page.subjects) == 3_000_000_000
         metrics.unlink()
         wait_for(lambda: isnan(last(page.objects)))
-        assert str(metrics) in page.summary.get_text(*page.summary.get_bounds(), False)
+        assert str(metrics) in page.summary.get_text()
         assert last(page.slots) == 123
         assert "Retrying" in page.status.get_text()
         replace(metrics, "metrics.2")
         wait_for(lambda: last(page.objects) == 600)
         state.unlink()
         wait_for(lambda: isnan(last(page.slots)))
-        assert str(state) in page.summary.get_text(*page.summary.get_bounds(), False)
+        assert str(state) in page.summary.get_text()
         replace(state, "state.2")
         wait_for(lambda: last(page.slots) == 123)
-        assert str(tmp_path) not in page.summary.get_text(*page.summary.get_bounds(), False)
+        assert str(tmp_path) not in page.summary.get_text()
         assert "Retrying" not in page.status.get_text()
         assert list(page.objects.lines[0].get_ydata()).count(600) == 2
 

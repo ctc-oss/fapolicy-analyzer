@@ -17,7 +17,7 @@ import logging
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk
+from gi.repository import Gtk, Pango
 from time import sleep
 
 
@@ -29,3 +29,23 @@ def refresh_gui(delay=0.1, max_retries=1):
         refresh_gui(max_retries=max_retries - 1)
     elif Gtk.events_pending:
         logging.warning("helpers::refresh_gui::Exceeded max_retries")
+
+
+def assert_literal_wrap(label, value):
+    assert label.get_line_wrap() and label.get_line_wrap_mode() == Pango.WrapMode.WORD_CHAR
+    scroll = label.get_ancestor(Gtk.ScrolledWindow)
+    assert scroll.get_policy()[0] == Gtk.PolicyType.NEVER
+    start = label.get_text().index(value)
+    end = start + len(value)
+    label.select_region(start, end)
+    assert label.get_selection_bounds() == (True, start, end)
+
+    # Copying the text alone cannot detect Pango's display-only hyphens.
+    layout = label.get_layout().copy()
+    layout.set_width(110 * Pango.SCALE)
+    assert layout.is_wrapped()
+    assert not any(
+        run.item.analysis.flags & Pango.ANALYSIS_FLAG_NEED_HYPHEN
+        for line in layout.get_lines_readonly()
+        for run in line.runs
+    )

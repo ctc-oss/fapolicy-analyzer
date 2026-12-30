@@ -17,7 +17,7 @@ from locale import gettext as _
 from time import localtime, strftime
 
 import fapolicy_analyzer.ui.strings as strings
-from fapolicy_analyzer.ui.ui_widget import UIBuilderWidget
+from fapolicy_analyzer.ui.ui_widget import UIBuilderWidget, configure_literal_label
 
 _MESSAGES = {
     "st": {
@@ -74,6 +74,11 @@ def _metadata(data, algorithm):
 
 
 class TrustFileDetails(UIBuilderWidget):
+    def __init__(self):
+        super().__init__()
+        for name in ("inDatabaseView", "onFileSystemView", "fileTrustStatusView"):
+            configure_literal_label(self.get_object(name))
+
     def render(self, record, database, path=None):
         """Display the checker's snapshot. Never probe a selected path from GTK."""
         algorithm = record.algorithm if record else None
@@ -102,10 +107,10 @@ class TrustFileDetails(UIBuilderWidget):
         self.set_trust_status("")
 
     def set_in_database_view(self, text):
-        self.get_object("inDatabaseView").get_buffer().set_text(text)
+        self.get_object("inDatabaseView").set_text(text)
 
     def set_on_file_system_view(self, text):
-        self.get_object("onFileSystemView").get_buffer().set_text(text)
+        self.get_object("onFileSystemView").set_text(text)
 
     def set_trust_status(self, text):
-        self.get_object("fileTrustStatusView").get_buffer().set_text(text)
+        self.get_object("fileTrustStatusView").set_text(text)
