@@ -255,7 +255,6 @@ struct Journal {
     rules_warning: Option<String>,
     current: BTreeMap<Resource, Published>,
     previous: BTreeMap<Resource, Published>,
-    unavailable: BTreeMap<Resource, String>,
 }
 
 /// Immutable editor copies share only the record of what actually reached disk.
@@ -263,6 +262,9 @@ struct Journal {
 #[derive(Clone, Default)]
 pub(crate) struct History {
     edited: BTreeSet<Resource>,
+    // Capture errors never change. GTK must be able to read them while a
+    // deployment holds the journal and the worker logs through Python.
+    unavailable: BTreeMap<Resource, String>,
     skip_temporary: bool,
     revision: Arc<AtomicU64>,
     journal: Arc<Mutex<Journal>>,
@@ -271,6 +273,7 @@ pub(crate) struct History {
 impl History {
     pub fn capture(cfg: &Config, skip_temporary: bool) -> Self {
         let mut journal = Journal::default();
+        let mut unavailable = BTreeMap::new();
         for key in [
             Resource::Configuration,
             Resource::Filter,
@@ -288,12 +291,13 @@ impl History {
                     );
                 }
                 Err(error) => {
-                    journal.unavailable.insert(key, error.to_string());
+                    unavailable.insert(key, error.to_string());
                 }
             }
         }
         Self {
             journal: Arc::new(Mutex::new(journal)),
+            unavailable,
             skip_temporary,
             ..Self::default()
         }
@@ -354,7 +358,7 @@ fn plan(state: &State, journal: &Journal, rollback: bool) -> Result<Vec<Change>,
         state.history.edited.iter().copied().collect()
     };
     for key in keys {
-        if let Some(reason) = journal.unavailable.get(&key) {
+        if let Some(reason) = state.history.unavailable.get(&key) {
             return Err(io::Error::other(format!("Cannot deploy {}: {reason}", key.name())).into());
         }
         let base = journal
@@ -407,15 +411,10 @@ fn plan(state: &State, journal: &Journal, rollback: bool) -> Result<Vec<Change>,
 /// even if every underlying record was readable.
 pub fn trust_source_errors(state: &State) -> Vec<String> {
     let mut errors = state.trust_db.source_errors().to_vec();
-    match state.history.lock() {
-        Ok(journal) => {
-            if let Some(message) = journal.unavailable.get(&Resource::Trust) {
-                if !errors.contains(message) {
-                    errors.push(message.clone());
-                }
-            }
+    if let Some(message) = state.history.unavailable.get(&Resource::Trust) {
+        if !errors.contains(message) {
+            errors.push(message.clone());
         }
-        Err(e) => errors.push(e.to_string()),
     }
     errors
 }
@@ -469,7 +468,7 @@ pub fn deployment_plan(state: &State) -> Result<Vec<&'static str>, Error> {
 pub fn is_stale(state: &State) -> bool {
     state.history.lock().map_or(true, |journal| {
         state.history.revision.load(Ordering::Relaxed) != journal.revision
-            || !journal.unavailable.is_empty()
+            || !state.history.unavailable.is_empty()
             || journal.current.values().any(|p| p.files.check().is_err())
     })
 }
