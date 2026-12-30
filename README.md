@@ -1,174 +1,177 @@
-<div align="center">
-  <h1><samp>File Access Policy Analyzer</samp></h1>
+<h1 align="center">
+  <img src="doc/readme/banner.jpg" alt="File Access Policy Analyzer">
+</h1>
 
-
-<p>
-<a href="https://packages.fedoraproject.org/pkgs/fapolicy-analyzer/fapolicy-analyzer/"><img src="https://img.shields.io/fedora/v/fapolicy-analyzer?logo=fedora&label=Fedora&color=3c6eb4"></a>
-<a href="https://github.com/ctc-oss/fapolicy-analyzer/releases"><img src="https://img.shields.io/github/v/release/ctc-oss/fapolicy-analyzer?color=4078c0&include_prereleases&label=GitHub&logo=github"></a>
-<a href="https://copr.fedorainfracloud.org/coprs/ctc-oss/fapolicy-analyzer/"><img src="https://img.shields.io/badge/dynamic/json?color=B87333&logo=fedora&label=Copr&query=builds.latest.state&url=https%3A%2F%2Fcopr.fedorainfracloud.org%2Fapi_3%2Fpackage%3Fownername%3Dctc-oss%26projectname%3Dfapolicy-analyzer%26packagename%3Dfapolicy-analyzer%26with_latest_build%3DTrue"></a>
-<img src="https://badgen.net/github/checks/ctc-oss/fapolicy-analyzer?label=CI&icon=github">
-<a href="https://scan.coverity.com/projects/ctc-oss-fapolicy-analyzer"><img src="https://img.shields.io/coverity/scan/26261?label=Coverity"></a>
-<img src="https://img.shields.io/github/license/ctc-oss/fapolicy-analyzer?color=3c6eb4&label=License">
+<p align="center">
+  <a href="https://packages.fedoraproject.org/pkgs/fapolicy-analyzer/fapolicy-analyzer/"><img alt="Fedora package" src="https://img.shields.io/fedora/v/fapolicy-analyzer?logo=fedora&label=Fedora&color=3c6eb4"></a>
+  <a href="https://github.com/ctc-oss/fapolicy-analyzer/releases"><img alt="Latest GitHub release including prereleases" src="https://img.shields.io/github/v/release/ctc-oss/fapolicy-analyzer?color=4078c0&include_prereleases&label=GitHub&logo=github"></a>
+  <a href="https://copr.fedorainfracloud.org/coprs/ctc-oss/fapolicy-analyzer/"><img alt="Copr build status" src="https://img.shields.io/badge/dynamic/json?color=B87333&logo=fedora&label=Copr&query=builds.latest.state&url=https%3A%2F%2Fcopr.fedorainfracloud.org%2Fapi_3%2Fpackage%3Fownername%3Dctc-oss%26projectname%3Dfapolicy-analyzer%26packagename%3Dfapolicy-analyzer%26with_latest_build%3DTrue"></a>
+  <a href="https://github.com/ctc-oss/fapolicy-analyzer/actions"><img alt="CI status" src="https://badgen.net/github/checks/ctc-oss/fapolicy-analyzer?label=CI&icon=github"></a>
+  <a href="https://scan.coverity.com/projects/ctc-oss-fapolicy-analyzer"><img alt="Coverity Scan" src="https://img.shields.io/coverity/scan/26261?label=Coverity"></a>
+  <a href="LICENSE"><img alt="Repository license" src="https://img.shields.io/github/license/ctc-oss/fapolicy-analyzer?color=3c6eb4&label=License"></a>
 </p>
 
-<p>
-<strong>Tools to assist with the configuration and management of <a href="https://github.com/linux-application-whitelisting/fapolicyd">fapolicyd</a></strong>
+<p align="center">
+  <a href="#installation">Install</a> ·
+  <a href="https://github.com/ctc-oss/fapolicy-analyzer/wiki/User-Guide">Guide</a> ·
+  <a href="https://ctc-oss.github.io/fapolicy-analyzer/">Website</a> ·
+  <a href="BUILD.md">Build</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-</div>
+**File Access Policy Analyzer** is a Linux desktop application for [fapolicyd].
+Investigate denied requests, check which files are trusted, and review policy
+changes before deploying them.
 
-## Features
+<p align="center">
+  <a href="doc/readme/events.png"><img width="365" src="doc/readme/events.png" alt="Event viewer showing the files requested by cat, including a denial for sample.txt"></a>
+  <a href="doc/readme/rules.png"><img width="353" src="doc/readme/rules.png" alt="Rules Editor identifying an invalid permission on line 4 of 90-default.rules"></a>
+</p>
 
-1. Rule editor with syntax highlighting, syntax validation, and policy linting
-2. Trust database manager to synchronize what fapolicyd believes and what exists on disk
-3. Log analyzer provides insight to help understand and tune fapolicyd runtime behavior
-4. Disk access profiler to capture file access requests for an executing application
-5. Configuration file editor for fapolicyd, with syntax validation and linting
-6. DBUS based control of the fapolicyd daemon which is immune to bad policy lockout
-
-See the [**User Guide**][1] for details.
-
-## Building
-
-The Policy Analyzer builds and runs with [**`uv`**](https://github.com/astral-sh/uv?tab=readme-ov-file#installation).
-
-See [BUILD.md](BUILD.md) for environment setup and build instructions. 
+In **By Identity**, **D** shows that `cat` was denied access to `sample.txt`.
+The green **U** marks an unlisted file. The **Rules Editor** catches a typo
+in the permission field, `opne` instead of `open`.
 
 ## Installation
 
-You can install the Policy Analyzer in one of the following ways
+<a href="https://packages.fedoraproject.org/pkgs/fapolicy-analyzer/fapolicy-analyzer/"><img alt="Fedora package" src="https://img.shields.io/fedora/v/fapolicy-analyzer?logo=fedora&label=Fedora&color=3c6eb4"></a>
 
-<details>
-
-  <summary>From Fedora Packages</summary>
-
-<a href="https://packages.fedoraproject.org/pkgs/fapolicy-analyzer/fapolicy-analyzer/"><img src="https://img.shields.io/fedora/v/fapolicy-analyzer?logo=fedora&label=Fedora&color=3c6eb4"></a>
-
-This installation method is currently available for Fedora EPEL 8, EPEL 9, and Fedora 37 or later, including Rawhide.
+On Fedora, install the desktop application, command-line tools and user guide
+with one command. On Enterprise Linux, enable the matching EPEL repository
+first.
 
 ```sh
-dnf install fapolicy-analyzer
+sudo dnf install fapolicy-analyzer
 ```
 
-</details>
+Before first launch, make sure `fapolicyd` is configured and has run at least
+once to initialize its trust database. Open **File Access Policy Analyzer**
+from the applications menu or run `fapolicy-analyzer` in a graphical session.
+Follow the polkit authentication prompt.
+
+For the command-line tools alone, install `fapolicy-analyzer-cli`.
 
 <details>
-
-  <summary>From GitHub releases</summary>
+<summary>GitHub releases</summary>
 
 [![GitHub latest release](https://shields.io/github/v/release/ctc-oss/fapolicy-analyzer?color=3c6eb4&display_name=tag&sort=semver&label=Stable&logo=github)](https://github.com/ctc-oss/fapolicy-analyzer/releases/latest)
-[![GitHub Latest pre-release)](https://img.shields.io/github/v/release/ctc-oss/fapolicy-analyzer?color=3c6eb4&include_prereleases&label=Beta&logo=github)](https://github.com/ctc-oss/fapolicy-analyzer/releases)
+[![Latest release including prereleases](https://img.shields.io/github/v/release/ctc-oss/fapolicy-analyzer?color=3c6eb4&include_prereleases&label=Beta&logo=github)](https://github.com/ctc-oss/fapolicy-analyzer/releases)
 ![GitHub downloads](https://img.shields.io/github/downloads/ctc-oss/fapolicy-analyzer/total?color=3c6eb4&logo=github)
 
-You can install the Policy Analyzer through the installers available in
-the [latest release](https://github.com/ctc-oss/fapolicy-analyzer/releases). <br>
-Choose an RPM from the latest Fedora stable, Rawhide, and EPEL builds. <br>
+Choose the [latest stable release] or browse [all releases] for prereleases.
+The Beta badge includes stable releases, so the two versions can match.
 
-</details>
-
-<details>
-
-  <summary>From Fedora Copr</summary>
-
-<a href="https://copr.fedorainfracloud.org/coprs/ctc-oss/fapolicy-analyzer/"><img src="https://img.shields.io/badge/dynamic/json?color=B87333&logo=fedora&label=Copr&query=builds.latest.state&url=https%3A%2F%2Fcopr.fedorainfracloud.org%2Fapi_3%2Fpackage%3Fownername%3Dctc-oss%26projectname%3Dfapolicy-analyzer%26packagename%3Dfapolicy-analyzer%26with_latest_build%3DTrue"></a>
-
-The Copr repository contains the latest development builds and release builds prior to publishing to the Fedora
-repositories.
-
-Follow this method to install a prerelease package.
-
-### Add Copr repository
-
-Install the ctc-oss repo with
+Download the binary RPMs for `fapolicy-analyzer`, `fapolicy-analyzer-gui` and
+`fapolicy-analyzer-cli` into an empty directory. Choose the same version,
+distribution and architecture for all three. Install them together from that
+directory.
 
 ```sh
-dnf install dnf-plugins-core
-dnf copr enable ctc-oss/fapolicy-analyzer
+sudo dnf install ./*.rpm
 ```
 
-### Copr Release builds
-
-Releases packages of the Policy Analyzer are generally available from Copr a week before being available from Fedora.
-
-The Policy Analyzer can be installed from the ctc-oss repository with the normal process
-
-`dnf install fapolicy-analyzer`
-
-### Copr pre-release builds
-
-Pre-release packages of the Policy Analyzer for all targets are created using the latest commit to master.
-
-Use the `dev` tag + the commit number from the `master` branch, for example
-
-`dnf install fapolicy-analyzer-1.0.0~dev308`
-
-will install the prerelease 1.0.0 version at the 308th commit on the master branch.
-
 </details>
 
 <details>
+<summary>Development builds from Fedora Copr</summary>
 
-  <summary>From a containerized build environment</summary>
+<a href="https://copr.fedorainfracloud.org/coprs/ctc-oss/fapolicy-analyzer/"><img alt="Copr build status" src="https://img.shields.io/badge/dynamic/json?color=B87333&logo=fedora&label=Copr&query=builds.latest.state&url=https%3A%2F%2Fcopr.fedorainfracloud.org%2Fapi_3%2Fpackage%3Fownername%3Dctc-oss%26projectname%3Dfapolicy-analyzer%26packagename%3Dfapolicy-analyzer%26with_latest_build%3DTrue"></a>
 
-Follow this method only if you have cloned the GitHub repository and have Podman installed
+Check the [Copr builds] for your distribution before enabling the repository.
+Use a test host to evaluate development packages.
 
-- `make fc-rpm` to build a Rawhide RPM
-- `make el-rpm` to build a RHEL 8 RPM
-
-After a successful build the container will copy the RPMs into the host `/tmp` directory.
-
-</details>
-
-
-<details>
-
-  <summary>From a local development environment</summary>
-
-Follow this method only if you have installed all required build tools
-
-`make run`
-
-See [BUILD.md](BUILD.md) for required dependencies.
+```sh
+sudo dnf install dnf-plugins-core
+sudo dnf copr enable ctc-oss/fapolicy-analyzer
+sudo dnf install fapolicy-analyzer
+```
 
 </details>
+
+## Features
+
+- **Investigate events.** Open a debug log, syslog or Linux Audit records.
+  Search individual decisions in **All Events** or follow users, programs and
+  files in **By Identity**.
+- **Inspect trust.** Compare recorded sizes and digests with files on disk.
+  Review missing or changed files and choose where to store local trust entries.
+- **Edit policy.** Review rules in evaluation order with syntax highlighting
+  and lint checks. Validate rule files, the daemon configuration and the
+  trust filter before staging edits.
+- **Review and deploy.** Save a draft as a session, reopen it later and compare
+  pending changes with the files on disk. **Deploy** applies changes from
+  all tools. Confirm within 30 seconds or the Analyzer requests a rollback.
+- **Manage the daemon.** Check service status and start or stop `fapolicyd`
+  over D-Bus when authorized.
+- **Profile a program.** Capture its file access requests and open the results
+  in the event viewer.
+
+> [!WARNING]
+> Run the profiler on an isolated test system. It temporarily runs `fapolicyd`
+> in permissive mode across the host. Other programs can access files that the
+> policy would normally block.
 
 ## fapolicyd
 
-Compatible with v1.0+
-
-The [![fapolicyd-badge](https://img.shields.io/github/labels/ctc-oss/fapolicy-analyzer/fapolicyd-feature?style=flat)][2]
-label tracks support for specific [capability][3].
+The installed daemon version determines which rules and log fields you can
+use. See the [upstream changelog] for daemon changes. The
+[![fapolicyd-feature](https://img.shields.io/github/labels/ctc-oss/fapolicy-analyzer/fapolicyd-feature?style=flat)][features]
+label tracks support in the Analyzer.
 
 ### Analyzing events
 
-The default fapolicyd syslog format works without changing `fapolicyd.conf`.
-Custom layouts can include `auid`, multiple `uid` and `gid` values, and separate
-subject and object trust fields. The **All Events** view counts each record
-once and includes decisions with missing identity or path fields. A partial
-record is included in the imported total. Diagnostics give a sample of
-reasons for rejected records. Audit counts cover events returned by libauparse.
+The default `fapolicyd` syslog format works without changes. The Analyzer also
+reads custom layouts with `auid`, multiple `uid` and `gid` values, and separate
+subject and object trust fields.
 
-RFC 3339 timestamps include an offset and support absolute time filters.
-Traditional syslog dates lack a year and time zone. Their original text is
-shown when browsing the entire log. Clear **Limit to the last** to include
-records whose absolute time is unknown.
+- **Missing filename in Audit Log?** Linux Audit needs at least one loaded
+  audit rule for complete `fapolicyd` events. A `deny_audit` policy rule alone
+  does not supply it. See [upstream troubleshooting].
+- **Missing older events?** Clear **Limit to the last** to include records
+  without an absolute time. Traditional syslog timestamps omit the year and
+  time zone. RFC 3339 timestamps with an offset support time filtering.
+- **Unexpected counts?** **All Events** counts each imported record once,
+  including records missing an identity or path. **Import details** shows
+  sample diagnostics. Audit counts cover events returned by `libauparse`.
+- **Go To Rule disabled?** Rule numbers belong to a specific policy.
+  Navigation requires a verified policy match and a mapped rule. Requesting
+  a reload alone cannot establish which policy the daemon used.
 
-A recorded rule number is only a position within one policy. **Go To Rule**
-requires a matching ruleset identity and a mapped rule. A request to reload
-a policy alone cannot establish that the daemon used it.
+## Building
+
+The GTK 3 desktop uses Python and PyO3 bindings to the Rust libraries. See
+[BUILD.md](BUILD.md) for native dependencies, `uv` and Maturin setup, and RPM
+builds. Once the dependencies are installed, run `make run` from the repository
+root to launch the development version.
+
+The [RPM build matrix](.github/rpm-matrix.json) covers Fedora 43 through 46
+and EPEL 9 and 10. The RPM specs enable **Audit Log** and leave **Cache Stats**
+disabled. Check [Fedora Packages] for published versions.
 
 ## Getting Help
 
-- See the [Known Issues](https://github.com/ctc-oss/fapolicy-analyzer/wiki/Known-Issues)
-- Start a [Discussion](https://github.com/ctc-oss/fapolicy-analyzer/discussions)
-- Create a new [Issue](https://github.com/ctc-oss/fapolicy-analyzer/issues)
+- Open **Help > User Guide** or read the [online guide].
+- Check [open issues] or [start a discussion] for help with a configuration.
+- [Report a problem] with the version from **Help > About**, your distribution
+  and steps to reproduce it. Remove sensitive paths and account details from
+  logs and screenshots before sharing them.
 
 ## License
 
-GPL v3
+The desktop application and command-line tools use [GPL-3.0-or-later](LICENSE).
+The Rust library crates, including the PyO3 bindings, use
+[MPL-2.0](https://www.mozilla.org/MPL/2.0/). See the [crate manifests](crates)
+for individual declarations.
 
-[1]: https://github.com/ctc-oss/fapolicy-analyzer/wiki/User-Guide
-
-[2]: https://github.com/ctc-oss/fapolicy-analyzer/labels/fapolicyd-feature
-
-[3]: https://github.com/linux-application-whitelisting/fapolicyd/blob/main/ChangeLog
+[fapolicyd]: https://github.com/linux-application-whitelisting/fapolicyd
+[latest stable release]: https://github.com/ctc-oss/fapolicy-analyzer/releases/latest
+[all releases]: https://github.com/ctc-oss/fapolicy-analyzer/releases
+[Copr builds]: https://copr.fedorainfracloud.org/coprs/ctc-oss/fapolicy-analyzer/builds/
+[upstream changelog]: https://github.com/linux-application-whitelisting/fapolicyd/blob/main/ChangeLog
+[features]: https://github.com/ctc-oss/fapolicy-analyzer/labels/fapolicyd-feature
+[upstream troubleshooting]: https://github.com/linux-application-whitelisting/fapolicyd#troubleshooting
+[Fedora Packages]: https://packages.fedoraproject.org/pkgs/fapolicy-analyzer/fapolicy-analyzer/
+[online guide]: https://github.com/ctc-oss/fapolicy-analyzer/wiki/User-Guide
+[open issues]: https://github.com/ctc-oss/fapolicy-analyzer/issues
+[start a discussion]: https://github.com/ctc-oss/fapolicy-analyzer/discussions
+[report a problem]: https://github.com/ctc-oss/fapolicy-analyzer/issues/new/choose

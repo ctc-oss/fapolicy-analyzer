@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 550 370" fill="none">
+  <title>A file open request from cat to sample.txt was denied by rule 2</title>
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2=".92" y2=".45">
+      <stop stop-color="#96f1d5" stop-opacity=".64"/><stop offset="1" stop-color="#1e8c82" stop-opacity=".58"/>
+    </linearGradient>
+    <linearGradient id="edge"><stop stop-color="#6cd6bb"/><stop offset=".5" stop-color="#24665f"/><stop offset="1" stop-color="#5ab3b2"/></linearGradient>
+    <linearGradient id="base" x1="0" x2="1" y1="0" y2=".6"><stop stop-color="#357d82"/><stop offset="1" stop-color="#143a4c"/></linearGradient>
+    <linearGradient id="paper" x1=".2" y1="0" x2=".6" y2="1"><stop stop-color="#f1ffdd"/><stop offset="1" stop-color="#abebca"/></linearGradient>
+    <path id="plate" d="M81 -6 200 -64 Q212 -70 224 -64 L343 -6 Q355 0 343 6 L224 64 Q212 70 200 64 L81 6 Q69 0 81 -6Z"/>
+    <path id="rim" d="M75 0v9q0 3 6 6l119 58q12 6 24 0l119-58q6-3 6-6V0q0 3-6 6L224 64q-12 6-24 0L81 6q-6-3-6-6Z"/>
+    <g id="pin"><circle r="8" fill="currentColor" opacity=".15"/><circle r="3.6" fill="currentColor"/></g>
+  </defs>
+  <g stroke="#81c7c4" stroke-width="1" stroke-dasharray="4 6" opacity=".6">
+    <path d="M75 99v169m274-169v169M212 34v305M26 208l186 95 186-95M26 154l186-95 186 95"/>
+    <use href="#plate" y="284"/>
+  </g>
+  <g stroke-width="1.5" stroke-linejoin="round">
+    <use href="#rim" y="259" fill="url(#edge)" stroke="#66bcb2"/>
+    <use href="#plate" y="259" fill="url(#base)" stroke="#81cfc7"/>
+    <path d="m104 260 108 52 108-52" stroke="#90dad1" opacity=".55"/>
+    <use href="#rim" y="179" fill="url(#edge)" stroke="#74d6c6"/>
+    <use href="#plate" y="179" fill="url(#base)" stroke="#90e0d7"/>
+    <path d="m127 184 85 42 85-42" stroke="#99d2c9" opacity=".7"/>
+    <use href="#rim" y="99" fill="url(#edge)" stroke="#92eacf"/>
+    <use href="#plate" y="99" fill="url(#surface)" stroke="#b2f7da"/>
+  </g>
+  <g transform="matrix(.9 .44 -.9 .44 211 99)">
+    <path d="M-41-47H15L41-21V47H-41Z" fill="#164a4f" transform="translate(6 6)"/>
+    <path d="M-41-47H15L41-21V47H-41Z" fill="url(#paper)" stroke="#f3ffed" stroke-width="2"/>
+    <path d="M14-47V-20H41" fill="#61baa5"/>
+    <path d="M-24-9H4M-24 8H25M-24 25H13" stroke="#216357" stroke-width="6" stroke-linecap="round"/>
+  </g>
+  <g stroke="#a6efda" stroke-width="4" stroke-linecap="round">
+    <path d="m137 174 45 22m-29-30 45 22m44 6 29-14m-21 23 29-14" opacity=".9"/>
+    <path d="m138 252 54 26m-66-16 54 26m63-11 39-19m-27 29 39-19" opacity=".65"/>
+  </g>
+  <g stroke-width="1.5">
+    <path d="M314 82h33l29-29h115" stroke="#9eead2"/>
+    <path d="M316 176h40l20-20h141" stroke="#99d6e8"/>
+    <path d="M312 276h41l25 15h116" stroke="#ffa89b"/>
+    <use href="#pin" x="314" y="82" color="#a2f8cc"/>
+    <use href="#pin" x="316" y="176" color="#a2defc"/>
+    <use href="#pin" x="312" y="276" color="#ff9d90"/>
+  </g>
+  <g font-family="monospace" font-size="15" font-weight="bold" fill="#effff9">
+    <text x="378" y="43">/usr/bin/cat</text>
+    <text x="378" y="146">sample.txt</text>
+    <text x="378" y="280" fill="#ffb6a6">DENY · 2</text>
+  </g>
+  <g font-family="monospace" font-size="10.5" letter-spacing="1.9" fill="#b5d5d2">
+    <text x="378" y="72">SUBJECT</text><text x="378" y="175">OBJECT</text><text x="378" y="310">DECISION · RULE</text>
+  </g>
+</svg>

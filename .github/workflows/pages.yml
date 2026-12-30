@@ -27,11 +27,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v7
-        with:
-          go-version: stable
-          cache: false
-
       - name: Install Hugo Extended
         uses: peaceiris/actions-hugo@d1c81a15d4e6dca7086a17b9c2565cb70fd576bf # v3.3.0
         with:
@@ -48,12 +43,15 @@ jobs:
         env:
           BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
-          args=(--gc --minify --environment production)
+          args=(--gc --minify --panicOnWarning --environment production)
           if [[ -n "$BASE_URL" ]]; then
             args+=(--baseURL "${BASE_URL%/}/")
           fi
           hugo "${args[@]}"
           test -s public/index.html
+          test -s public/posts/index.html
+          test -s public/docs/index.html
+          test -s public/examples/access.log
 
       - uses: actions/upload-pages-artifact@v5
         with:

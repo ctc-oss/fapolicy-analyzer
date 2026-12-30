@@ -1,0 +1,44 @@
+{{ $articles := where site.RegularPages "Section" "posts" }}
+<section class="feed" id="articles">
+  <div class="feed-bar">
+    {{ if .IsHome }}<h2>Browse articles</h2>{{ else }}<h1>{{ .Title }}</h1>{{ end }}
+    <div class="filters enhanced">
+      <div role="group" aria-label="Article type">
+        <button data-series="" aria-pressed="true">All posts</button>
+        <button data-series="How-to" aria-pressed="false">How-tos</button>
+        <button data-series="Deep dive" aria-pressed="false">Deep dives</button>
+      </div>
+      <label class="topic">{{ partial "icon" "filter" }}
+        <select aria-label="Filter by topic">
+          <option value="">All topics</option>
+          {{ range $articles.GroupByParam "topic" }}<option>{{ .Key }}</option>{{ end }}
+        </select>
+      </label>
+    </div>
+  </div>
+  <div role="status" class="sr" id="count"></div>
+  <div class="cards">
+    {{ range $articles.GroupByDate "2006-01-02" "desc" }}
+      {{ range .Pages.ByWeight }}
+        {{ $pic := resources.Get (printf "images/%s" .Params.cover) }}
+        {{ if not $pic }}{{ errorf "Missing cover for %s" .Path }}{{ end }}
+        <article class="card" data-series="{{ .Params.series }}" data-topic="{{ .Params.topic }}">
+          <a href="{{ .RelPermalink }}" aria-label="{{ .Title }}">
+            <div class="cover" data-image="{{ .File.BaseFileName }}">
+              <img loading="lazy" width="{{ $pic.Width }}" height="{{ $pic.Height }}" src="{{ $pic.RelPermalink }}" alt="">
+            </div>
+            <div class="byline">{{ .Params.topic }} <i></i> {{ .Params.series }}</div>
+            {{ if $.IsHome }}<h3>{{ .Title }}</h3>{{ else }}<h2>{{ .Title }}</h2>{{ end }}
+            <p>{{ .Description }}</p>
+            <div class="card-foot">
+              <time datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "Jan 2, 2006" }}</time>
+              <span class="time">{{ partial "icon" "clock" }} {{ .ReadingTime }} min read</span>
+              {{ partial "icon" "arrow" }}
+            </div>
+          </a>
+        </article>
+      {{ end }}
+    {{ end }}
+  </div>
+  <div id="empty" hidden>No posts match both filters. <button>Show all articles</button></div>
+</section>

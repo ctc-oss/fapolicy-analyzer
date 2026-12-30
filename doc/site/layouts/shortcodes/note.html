@@ -1,0 +1,4 @@
+<aside class="note {{ .Get 0 | lower }}">
+  <strong>{{ partial "icon" "info" }} {{ .Get 0 }}</strong>
+  {{ .Page.RenderString (dict "display" "block") .Inner }}
+</aside>

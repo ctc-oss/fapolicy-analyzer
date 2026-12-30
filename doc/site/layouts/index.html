@@ -1,0 +1,21 @@
+{{ define "main" }}
+  {{ with site.GetPage site.Params.featured }}
+    <article class="feature">
+      <div class="feature-copy">
+        <div class="kicker">Featured walkthrough</div>
+        <h1>{{ .Title }}</h1>
+        <p>{{ .Description }}</p>
+        <div class="feature-actions">
+          <a class="primary" href="{{ .RelPermalink }}">Read the walkthrough {{ partial "icon" "arrow" }}</a>
+          <span class="time">{{ partial "icon" "clock" }} {{ .ReadingTime }} min read</span>
+        </div>
+      </div>
+      {{ with .Params.diagram }}
+        <img class="diagram" src="{{ . | relURL }}" alt="">
+      {{ else }}
+        {{ with resources.Get (printf "images/%s" .Params.cover) }}<img class="preview" src="{{ .RelPermalink }}" alt="">{{ end }}
+      {{ end }}
+    </article>
+  {{ end }}
+  {{ partial "feed" . }}
+{{ end }}

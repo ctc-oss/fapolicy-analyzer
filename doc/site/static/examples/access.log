@@ -1,0 +1,12 @@
+Starting to listen for events
+12/18/2026 09:42:10 [ DEBUG ]: rule=1 dec=allow perm=open uid=1000 gid=1000 auid=1000 pid=101 exe=/usr/bin/cat trust=1 : path=/opt/demo/catalog.json ftype=text/plain trust=1
+12/18/2026 09:42:11 [ DEBUG ]: rule=2 dec=deny perm=open uid=1000 gid=1000 auid=1000 pid=102 exe=/usr/bin/cat trust=1 : path=/opt/demo/defaults.conf ftype=text/plain trust=0
+12/18/2026 09:42:12 [ DEBUG ]: rule=1 dec=allow perm=open uid=1000 gid=1000 auid=1000 pid=103 exe=/usr/bin/cat trust=1 : path=/opt/demo/profile.ini ftype=text/plain trust=1
+12/18/2026 09:42:13 [ DEBUG ]: rule=2 dec=deny perm=open uid=1000 gid=1000 auid=1000 pid=104 exe=/usr/bin/cat trust=1 : path=/opt/demo/report.csv ftype=text/plain trust=0
+12/18/2026 09:42:14 [ DEBUG ]: rule=2 dec=deny perm=open uid=1000 gid=1000 auid=1000 pid=105 exe=/usr/bin/cat trust=1 : path=/opt/demo/sample.txt ftype=text/plain trust=0
+12/18/2026 09:42:15 [ DEBUG ]: rule=1 dec=allow perm=open uid=1000 gid=1000 auid=1000 pid=106 exe=/usr/bin/cat trust=1 : path=/opt/demo/summary.csv ftype=text/plain trust=1
+12/18/2026 09:42:16 [ DEBUG ]: rule=2 dec=deny perm=open uid=1000 gid=1000 auid=1000 pid=107 exe=/usr/bin/head trust=1 : path=/opt/demo/sample.txt ftype=text/plain trust=0
+12/18/2026 09:42:17 [ DEBUG ]: rule=1 dec=allow perm=open uid=1000 gid=1000 auid=1000 pid=108 exe=/usr/bin/head trust=1 : path=/opt/demo/profile.ini ftype=text/plain trust=1
+dec=deny reason=event-build
+rule=8 dec=deny : path=/opt/demo/budget.csv trailing
+rule=2 dec=deny uid=4294967296 : path=/opt/demo/note
