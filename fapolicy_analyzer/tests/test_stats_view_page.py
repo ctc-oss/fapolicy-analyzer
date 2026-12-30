@@ -27,6 +27,7 @@ from fapolicy_analyzer.ui.actions import stop_stats
 from fapolicy_analyzer.ui.features import stats_feature
 from fapolicy_analyzer.ui.stats import StatsViewPage
 from fapolicy_analyzer.ui.stats.views import FigureCanvas
+from gi.repository import Gtk
 
 
 @pytest.fixture
@@ -99,8 +100,9 @@ def test_stream_updates_summary_and_cache_charts(page, start_stream):
 
 def test_missing_and_reset_samples_break_the_lines(page, start_stream):
     rec = Mock(spec=Rec)
-    rec.error.return_value = "Permission denied"
-    rec.summary.return_value = "Permission denied"
+    error = f"/run/{'x' * 120}/fapolicyd.state: Permission denied (os error 13)"
+    rec.error.return_value = error
+    rec.summary.return_value = error
     rec.state_timestamp.return_value = None
     rec.metrics_timestamp.return_value = 104
     series = Mock(spec=RecTs)
@@ -113,6 +115,10 @@ def test_missing_and_reset_samples_break_the_lines(page, start_stream):
             getattr(series, key + "_" + field).return_value = [3_000_000_000, None, 3_000_000_001, 0]
     start_stream.call_args.args[1]((rec, series))
     refresh_gui(delay=0)
+    view = page.get_object("profilerOutput")
+    assert view.get_wrap_mode() == Gtk.WrapMode.WORD_CHAR
+    assert view.get_parent().get_policy()[0] == Gtk.PolicyType.NEVER
+    assert page.summary.get_text(*page.summary.get_bounds(), False) == error
     assert page.slots.empty.get_visible()
     assert not page.slots.boundaries.get_segments()
     assert "Retrying" in page.status.get_text()
@@ -198,14 +204,17 @@ def test_real_reports_reconnect(fresh_store, monkeypatch, tmp_path):
         assert last(page.subjects) == 3_000_000_000
         metrics.unlink()
         wait_for(lambda: isnan(last(page.objects)))
+        assert str(metrics) in page.summary.get_text(*page.summary.get_bounds(), False)
         assert last(page.slots) == 123
         assert "Retrying" in page.status.get_text()
         replace(metrics, "metrics.2")
         wait_for(lambda: last(page.objects) == 600)
         state.unlink()
         wait_for(lambda: isnan(last(page.slots)))
+        assert str(state) in page.summary.get_text(*page.summary.get_bounds(), False)
         replace(state, "state.2")
         wait_for(lambda: last(page.slots) == 123)
+        assert str(tmp_path) not in page.summary.get_text(*page.summary.get_bounds(), False)
         assert "Retrying" not in page.status.get_text()
         assert list(page.objects.lines[0].get_ydata()).count(600) == 2
 
