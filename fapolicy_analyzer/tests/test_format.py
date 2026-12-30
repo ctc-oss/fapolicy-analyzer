@@ -17,7 +17,6 @@ import fapolicy_analyzer
 from fapolicy_analyzer.util.format import f, snake_to_camelcase
 
 import pytest
-import context  # noqa: F401
 
 
 def test_snake_to_camelcase():

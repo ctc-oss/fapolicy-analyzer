@@ -13,7 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
 import locale
 import os
 import subprocess
@@ -23,7 +22,7 @@ from unittest.mock import MagicMock
 import gi
 import pytest
 from callee import Attrs, InstanceOf
-from mocks import mock_System
+from fapolicy_analyzer.tests.mocks import mock_System
 from reactivex import create
 from reactivex.subject import Subject
 
@@ -105,12 +104,11 @@ def mock_application_feature(mocker):
 
 
 @pytest.fixture
-def mock_dispatches(mocker):
+def mock_dispatches(mocker, mock_dispatch):
     mocker.patch("fapolicy_analyzer.ui.ancillary_trust_database_admin.dispatch")
     mocker.patch("fapolicy_analyzer.ui.system_trust_database_admin.dispatch")
     mocker.patch("fapolicy_analyzer.ui.policy_rules_admin_page.dispatch")
     mocker.patch("fapolicy_analyzer.ui.rules.rules_admin_page.dispatch")
-    mocker.patch("fapolicy_analyzer.ui.main_window.dispatch")
 
 
 @pytest.fixture
@@ -466,142 +464,43 @@ def test_on_saveMenu_activate_w_set_filename(mainWindow, mocker):
     )
 
 
-@pytest.mark.usefixtures(
-    "mock_init_store", "mock_dispatches", "mock_application_feature"
+@pytest.mark.usefixtures("mock_init_store", "mock_dispatches", "mock_application_feature")
+@pytest.mark.parametrize(
+    "found, response, restored, error",
+    [
+        pytest.param(False, None, None, None, id="no-session"),
+        pytest.param(True, Gtk.ResponseType.NO, None, None, id="declined"),
+        pytest.param(True, Gtk.ResponseType.YES, True, None, id="restored"),
+        pytest.param(True, Gtk.ResponseType.YES, None, IOError, id="exception"),
+        pytest.param(True, Gtk.ResponseType.YES, False, None, id="failed"),
+    ],
 )
-def test_on_start(mocker):
-    mockDetectAutosave = mocker.patch(
-        "fapolicy_analyzer.ui.main_window.sessionManager.detect_previous_session",
-        return_value=False,
+def test_on_start(found, response, restored, error, mock_dispatch, mocker):
+    detect = mocker.patch.object(sessionManager, "detect_previous_session", return_value=found)
+    restore = mocker.patch.object(
+        sessionManager, "restore_previous_session", return_value=restored, side_effect=error
     )
-    MainWindow()
-    mockDetectAutosave.assert_called()
-
-
-@pytest.mark.usefixtures(
-    "mock_init_store", "mock_dispatches", "mock_application_feature"
-)
-def test_on_start_w_declined_restore(mocker):
-    """
-    Test specifically for exercising the on_start() functionality.
-    Mocks:
-    1. The sessionManager::detect_previous_session() returning True simulating
-    the detection of an autosaved session file.
-    2. The sessionManager::restore_previous_session() to simulate successfully
-    loading the autosaved session file.
-    3. The Gtk.Dialog which will return Gtk.ResponseType.NO to circumvent
-    the blocking that would occur waiting for a user's response.
-    """
-
-    mockDetectAutosave = mocker.patch(
-        "fapolicy_analyzer.ui.main_window.sessionManager.detect_previous_session",
-        return_value=True,
-    )
-
-    mockGtkDialog = mocker.patch(
-        "gi.repository.Gtk.Dialog.run", return_value=Gtk.ResponseType.NO
-    )
+    ask = mocker.patch.object(Gtk.Dialog, "run", return_value=response)
 
     MainWindow()
-    mockDetectAutosave.assert_called()
-    mockGtkDialog.assert_called()
 
-
-@pytest.mark.usefixtures(
-    "mock_init_store", "mock_dispatches", "mock_application_feature"
-)
-def test_on_start_w_accepted_restore(mocker):
-    """
-    Test specifically for exercising the on_start() functionality.
-    Mocks:
-    1. The sessionManager::detect_previous_session() returning True simulating
-    the detection of an autosaved session file.
-    2. The sessionManager::restore_previous_session() to simulate successfully
-    loading the autosaved session file.
-    3. The Gtk.Dialog which will return Gtk.ResponseType.NO to circumvent
-    the blocking that would occur waiting for a user's response.
-    """
-
-    mockDetectAutosave = mocker.patch(
-        "fapolicy_analyzer.ui.main_window.sessionManager.detect_previous_session",
-        return_value=True,
-    )
-
-    mockRestoreAutosave = mocker.patch(
-        "fapolicy_analyzer.ui.main_window.sessionManager.restore_previous_session",
-        return_value=True,
-    )
-
-    mockGtkDialog = mocker.patch(
-        "gi.repository.Gtk.Dialog.run", return_value=Gtk.ResponseType.YES
-    )
-
-    MainWindow()
-    mockDetectAutosave.assert_called()
-    mockGtkDialog.assert_called()
-    mockRestoreAutosave.assert_called()
-
-
-@pytest.mark.usefixtures(
-    "mock_init_store", "mock_dispatches", "mock_application_feature"
-)
-def test_on_start_w_restore_exception(mocker):
-    """
-    Test specifically for exercising the on_start() functionality.
-    Mocks:
-    1. The sessionManager::detect_previous_session() returning True simulating
-    the detection of an autosaved session file.
-    2. The sessionManager::restore_previous_session() to simulate successfully
-    loading the autosaved session file.
-    3. The Gtk.Dialog which will return Gtk.ResponseType.NO to circumvent
-    the blocking that would occur waiting for a user's response.
-    """
-
-    mockDetectAutosave = mocker.patch(
-        "fapolicy_analyzer.ui.main_window.sessionManager.detect_previous_session",
-        return_value=True,
-    )
-
-    mockRestoreAutosave = mocker.patch(
-        "fapolicy_analyzer.ui.main_window.sessionManager.restore_previous_session",
-        side_effect=IOError,
-    )
-
-    mockGtkDialog = mocker.patch(
-        "gi.repository.Gtk.Dialog.run", return_value=Gtk.ResponseType.YES
-    )
-
-    MainWindow()
-    mockDetectAutosave.assert_called()
-    mockGtkDialog.assert_called()
-    mockRestoreAutosave.assert_called()
-
-
-@pytest.mark.usefixtures(
-    "mock_init_store", "mock_dispatches", "mock_application_feature"
-)
-def test_on_start_w_failed_restore(mock_dispatch, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.main_window.sessionManager.detect_previous_session",
-        return_value=True,
-    )
-    mocker.patch(
-        "fapolicy_analyzer.ui.main_window.sessionManager.restore_previous_session",
-        return_value=False,
-    )
-    mocker.patch("gi.repository.Gtk.Dialog.run", return_value=Gtk.ResponseType.YES)
-
-    MainWindow()
-    mock_dispatch.assert_called_with(
-        InstanceOf(Action)
-        & Attrs(
-            type=ADD_NOTIFICATION,
-            payload=Attrs(
-                type=NotificationType.ERROR,
-                text=AUTOSAVE_RESTORE_ERROR_MSG,
-            ),
+    detect.assert_called()
+    if found:
+        ask.assert_called()
+    else:
+        ask.assert_not_called()
+    if response == Gtk.ResponseType.YES:
+        restore.assert_called()
+    else:
+        restore.assert_not_called()
+    if restored is False:
+        mock_dispatch.assert_called_with(
+            InstanceOf(Action)
+            & Attrs(
+                type=ADD_NOTIFICATION,
+                payload=Attrs(type=NotificationType.ERROR, text=AUTOSAVE_RESTORE_ERROR_MSG),
+            )
         )
-    )
 
 
 @pytest.mark.usefixtures("mock_init_store", "mock_application_feature")

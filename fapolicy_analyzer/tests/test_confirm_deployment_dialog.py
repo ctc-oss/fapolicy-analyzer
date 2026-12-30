@@ -13,8 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
-
 import gi
 from fapolicy_analyzer.ui.changeset_wrapper import (
     TrustChangeset,
@@ -32,10 +30,9 @@ from fapolicy_analyzer.ui.strings import (
     CHANGESET_ACTION_FILTER,
 )
 from unittest.mock import MagicMock
-from helpers import delayed_gui_action
 
 gi.require_version("GtkSource", "3.0")
-from gi.repository import Gtk  # isort: skip
+from gi.repository import GLib, Gtk  # isort: skip
 
 
 def test_creates_widget():
@@ -51,9 +48,13 @@ def test_adds_dialog_to_parent():
 
 def test_dialog_actions_responses():
     dialog = ConfirmDeploymentDialog([], None, None, parent=Gtk.Window(), plan=[]).get_ref()
-    for expected in [Gtk.ResponseType.YES, Gtk.ResponseType.NO]:
+    for expected, label in (
+        (Gtk.ResponseType.YES, Gtk.STOCK_YES),
+        (Gtk.ResponseType.NO, Gtk.STOCK_NO),
+    ):
         button = dialog.get_widget_for_response(expected)
-        delayed_gui_action(button.clicked, delay=1)
+        assert button.get_label() == label
+        GLib.idle_add(button.clicked)
         response = dialog.run()
         assert response == expected
 

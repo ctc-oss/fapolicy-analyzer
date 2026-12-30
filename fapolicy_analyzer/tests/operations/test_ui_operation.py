@@ -20,35 +20,18 @@ from fapolicy_analyzer.ui.operations.ui_operation import UIOperation
 
 
 @pytest.fixture
-def op():
-    # trick it into thinking there are no abstract methods
-    UIOperation.__abstractmethods__ = set()
+def op(monkeypatch):
+    monkeypatch.setattr(UIOperation, "__abstractmethods__", set())
     return UIOperation()
 
 
-def test_get_text(op):
-    assert op.get_text() is None
+@pytest.mark.parametrize("method", ["get_text", "get_icon", "run", "dispose"])
+def test_default_operation(op, method):
+    assert getattr(op, method)() is None
 
 
-def test_get_icon(op):
-    assert op.get_icon() is None
-
-
-def test_run(op):
-    assert op.run() is None
-
-
-def test_dispose(op):
-    assert op.dispose() is None
-
-
-def test_calls_dispose():
-    mock_cleanup = MagicMock()
-
-    def dispose():
-        mock_cleanup()
-
-    UIOperation.__abstractmethods__ = set()
-    with UIOperation() as op:
-        op.dispose = dispose
-    mock_cleanup.assert_called_once()
+def test_calls_dispose(op):
+    cleanup = MagicMock()
+    with op as active:
+        active.dispose = cleanup
+    cleanup.assert_called_once_with()

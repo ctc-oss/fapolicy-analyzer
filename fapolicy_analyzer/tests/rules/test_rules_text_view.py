@@ -19,7 +19,6 @@ import gi
 import pytest
 from fapolicy_analyzer.ui.rules.rules_text_view import RulesTextView
 
-import context  # noqa: F401 # isort: skip
 
 
 gi.require_version("Gtk", "3.0")

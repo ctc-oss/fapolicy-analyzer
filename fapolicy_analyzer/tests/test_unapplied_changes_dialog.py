@@ -13,7 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
 import gi
 from fapolicy_analyzer.ui.unapplied_changes_dialog import UnappliedChangesDialog
 

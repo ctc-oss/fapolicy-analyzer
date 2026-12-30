@@ -13,7 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
 from unittest.mock import MagicMock
 
 import pytest
@@ -74,7 +73,8 @@ def test_handle_error_deploying_system(initial_state):
 
 
 def test_handle_add_changesets(initial_state):
-    result = handle_add_changesets(initial_state, MagicMock())
+    previous = initial_state._replace(error="previous failure", deployed=True)
+    result = handle_add_changesets(previous, MagicMock())
     assert result == SystemState(
         error=None, system=None, checkpoint=None, deployed=False
     )

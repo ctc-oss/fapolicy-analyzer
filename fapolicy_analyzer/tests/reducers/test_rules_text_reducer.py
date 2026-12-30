@@ -15,7 +15,6 @@
 
 from unittest.mock import MagicMock
 
-import context  # noqa: F401
 import pytest
 from fapolicy_analyzer.ui.reducers.rules_text_reducer import (
     RulesTextState,

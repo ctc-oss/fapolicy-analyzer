@@ -20,7 +20,6 @@ import pytest
 from fapolicy_analyzer.ui.configs import Colors, FontWeights
 from fapolicy_analyzer.ui.rules.rules_status_info import RulesStatusInfo
 
-import context  # noqa: F401 # isort: skip
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # isort: skip
