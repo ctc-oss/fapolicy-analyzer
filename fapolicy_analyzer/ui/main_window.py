@@ -177,8 +177,7 @@ class MainWindow(UIConnectedWidget):
         app_area.reorder_child(self.__toolbar, 1)
 
         banner = Notification(timer_duration=5).get_ref()
-        app_area.pack_start(banner, False, True, 0)
-        app_area.reorder_child(banner, 2)
+        self.get_object("overlay").add_overlay(banner)
 
     def __unapplied_changes(self):
         if not self.__pending and not self.__has_unsaved_edits():
