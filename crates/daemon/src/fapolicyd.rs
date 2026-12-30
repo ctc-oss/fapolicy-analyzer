@@ -55,7 +55,7 @@ impl Daemon {
         cancelled: &AtomicBool,
         timeout: Duration,
     ) -> Result<(), Error> {
-        self.0 = Some(
+        let child = self.0.insert(
             Command::new(program)
                 .args(["--debug", "--permissive", "--no-details"])
                 .stderr(events.try_clone()?)
@@ -81,12 +81,23 @@ impl Daemon {
             let n = events.read_at(&mut buf, offset)?;
             offset += n as u64;
             tail.extend_from_slice(&buf[..n]);
-            if !self.active()? {
+            if let Some(status) = child.try_wait()? {
                 self.0 = None;
-                return Err(Error::ServiceCheckFailure(format!(
-                    "Profiling daemon exited before readiness: {}",
-                    String::from_utf8_lossy(&tail).trim()
-                )));
+                let mut message = format!("Profiling daemon exited before readiness ({status})");
+                // The daemon may have written its last diagnostic between
+                // read_at and try_wait. Recheck the bounded tail after exit.
+                let end = events.metadata().map(|m| m.len()).unwrap_or(offset);
+                let start = end.saturating_sub(buf.len() as u64);
+                let detail = match events.read_at(&mut buf, start) {
+                    Ok(n) => &buf[..n],
+                    Err(_) => &tail[..],
+                };
+                let detail = String::from_utf8_lossy(detail);
+                if !detail.trim().is_empty() {
+                    message.push_str(": ");
+                    message.push_str(detail.trim());
+                }
+                return Err(Error::ServiceCheckFailure(message));
             }
             if tail.windows(ready.len()).any(|w| w == ready) {
                 return Ok(());
