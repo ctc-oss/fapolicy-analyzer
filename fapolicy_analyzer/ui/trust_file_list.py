@@ -80,6 +80,7 @@ class TrustFileList(SearchableList):
         self.markup_func = markup_func
         self.__executor = ThreadPoolExecutor(max_workers=100)
         self.__event = Event()
+        self.__rows = None
         self.refresh()
         self.selection_changed += self.__handle_selection_changed
         self.get_ref().connect("destroy", self.on_destroy)
@@ -188,13 +189,17 @@ class TrustFileList(SearchableList):
                 self._update_progress(pct)
                 return True
             else:
-                super(TrustFileList, self).load_store(store)
+                if self.search.get_text():
+                    self._apply_search()
+                else:
+                    self._update_list_status(count)
                 self._update_progress(100)
                 self.search.set_sensitive(True)
                 self.search.set_tooltip_text(None)
                 return False
 
         self.__event.set()  # cancel any processing currently running
+        self.__rows = store
         super().load_store(store, filterable=False)
         self._update_loading_status("Loading trust 0% complete...")
         self.set_loading(False)
@@ -211,6 +216,43 @@ class TrustFileList(SearchableList):
             self._store,
             self.__event,
         )
+
+    def on_search_activate(self, *args):
+        if self.__rows is not None and self.search.get_sensitive():
+            self._apply_search()
+
+    def _filter_view(self, model, treeiter, data):
+        return self.__query in model.get_value(treeiter, self.searchColumnIndex)
+
+    def _apply_search(self):
+        # Refiltering a live sorted view emits a change for every row that
+        # comes or goes. Build the new view off-screen and swap it in once.
+        selection = self.treeSelection
+        model, paths = selection.get_selected_rows()
+        if model is not self.__rows:
+            paths = [
+                self._store.convert_path_to_child_path(model.convert_path_to_child_path(path))
+                for path in paths
+            ]
+        # ListStore iters survive sorting, even for duplicate file paths.
+        selected = [self.__rows.get_iter(p) for p in paths]
+        self.__query = self.search.get_text()
+        selection.handler_block_by_func(self.on_view_selection_changed)
+        try:
+            super().load_store(self.__rows, filterable=bool(self.__query))
+            model = self.treeView.get_model()
+            for row in selected:
+                path = self.__rows.get_path(row)
+                if self.__query:
+                    path = self._store.convert_child_path_to_path(path)
+                    if path is None:
+                        continue
+                    path = model.convert_child_path_to_path(path)
+                selection.select_path(path)
+        finally:
+            selection.handler_unblock_by_func(self.on_view_selection_changed)
+        if selected:
+            self.on_view_selection_changed(selection)
 
     def append_trust(self, trust):
         def process_trust(trust, event, queue):
