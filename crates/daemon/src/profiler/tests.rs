@@ -189,22 +189,44 @@ fn validation_failure_never_stops_service_or_writes_rules() {
 }
 
 #[test]
-fn readiness_failure_timeout_and_spawn_failure_prevent_target_execution() {
-    for script in [
-        "echo 'pidfile failed' >&2; exit 1",
-        "exec sleep 60",
-        "missing",
+fn early_exit_reports_status_and_any_diagnostic_before_recovery() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    for (script, status, detail) in [
+        ("exit 42", 42 << 8, ""),
+        ("echo '   ' >&2; exit 0", 0, ""),
+        ("kill -TERM $$", libc::SIGTERM, ""),
+        (
+            "printf '%8192s' '' >&2; echo 'pidfile failed' >&2; exit 1",
+            1 << 8,
+            ": pidfile failed",
+        ),
     ] {
+        let mut f = Fixture::new(true, script);
+        let error = f
+            .profiler
+            .activate_with_rules(Some(&rules("deny")))
+            .unwrap_err();
+        let status = ExitStatus::from_raw(status);
+        assert_eq!(
+            error.to_string(),
+            format!("Profiling daemon exited before readiness ({status}){detail}")
+        );
+        f.assert_restored(true);
+    }
+}
+
+#[test]
+fn timeout_and_spawn_failure_prevent_target_execution() {
+    for script in ["exec sleep 60", "missing"] {
         let mut f = Fixture::new(true, script);
         let p = &mut f.profiler;
         if script == "missing" {
             fs::remove_file(&p.program).unwrap();
         }
         p.timeout = Duration::from_millis(300);
-        let error = p.activate_with_rules(Some(&rules("deny"))).unwrap_err();
-        if script.starts_with("echo") {
-            assert!(error.to_string().contains("pidfile failed"), "{error}");
-        }
+        p.activate_with_rules(Some(&rules("deny"))).unwrap_err();
         f.assert_restored(true);
     }
 }
