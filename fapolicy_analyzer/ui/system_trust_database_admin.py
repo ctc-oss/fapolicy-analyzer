@@ -70,6 +70,7 @@ class SystemTrustDatabaseAdmin(UIConnectedWidget, Events):
         self.__loading = False
         self.__loading_timestamp = None
         self.__loading_percent = -1
+        self.__checkpoint = None
 
         self.trust_file_list = _PublishedTrustList(
             trust_func=self.__load_trust, markup_func=status_markup
@@ -113,6 +114,15 @@ class SystemTrustDatabaseAdmin(UIConnectedWidget, Events):
             return (
                 self.__loading and not state.loading and state.percent_complete >= 100
             )
+
+        # A draft edit alone cannot change the published rows. A new
+        # checkpoint can, even when the previous load already finished.
+        checkpoint = getattr(system.get("system"), "checkpoint", None)
+        previous = self.__checkpoint
+        self.__checkpoint = checkpoint
+        if previous is not None and checkpoint is not previous:
+            self.__load_trust()
+            return
 
         trust_state = system.get("system_trust")
 

@@ -357,3 +357,20 @@ fn padded_package_and_file_digests_use_their_individual_backends() {
                 .is_some_and(|msg| msg.contains("unavailable"))
     );
 }
+
+#[test]
+fn refresh_reopens_the_current_slot_even_without_file_edits() {
+    let dir = tempdir().unwrap();
+    {
+        let env = environment(dir.path());
+        records(&env, LEGACY_DB, &["/old"]);
+        records(&env, SLOT, &["/one", "/two"]);
+    }
+    let old = from_lmdb(dir.path()).unwrap();
+    let mut target = old.clone();
+    metadata(&environment(dir.path()), b"current", CURRENT);
+    assert!(refresh_published(dir.path(), &mut target, &old).unwrap());
+    assert_eq!(target.active().len(), 2);
+    assert!(target.active_for("/old").is_empty());
+    assert_eq!(old.active_for("/old").len(), 1);
+}

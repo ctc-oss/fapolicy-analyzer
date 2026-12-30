@@ -26,7 +26,7 @@ from mocks import checked_trust, detail_text, mock_System
 from reactivex.subject import Subject
 
 from fapolicy_analyzer.redux import Action
-from fapolicy_analyzer.ui.actions import ADD_NOTIFICATION, NotificationType
+from fapolicy_analyzer.ui.actions import ADD_NOTIFICATION, NotificationType, request_system_trust
 from fapolicy_analyzer.ui.configs import Colors
 from fapolicy_analyzer.ui.store import init_store
 from fapolicy_analyzer.ui.strings import (
@@ -60,6 +60,22 @@ def widget(mock_dispatch):
 
 def test_creates_widget(widget):
     assert type(widget.get_ref()) is Gtk.Box
+
+
+def test_refreshes_a_completed_view_on_checkpoint_change_only(mock_system_feature, mock_dispatch):
+    widget = SystemTrustDatabaseAdmin()
+    system = MagicMock()
+    state = dict(system=system, system_trust=MagicMock(error=None, loading=False, percent_complete=100))
+    mock_system_feature.on_next(state)
+    mock_dispatch.reset_mock()
+    system.system = MagicMock()
+    mock_system_feature.on_next(state)
+    mock_dispatch.assert_not_called()
+    system.checkpoint = MagicMock()
+    mock_system_feature.on_next(state)
+    mock_system_feature.on_next(state)
+    mock_dispatch.assert_called_once_with(request_system_trust())
+    widget.get_ref().destroy()
 
 
 def test_status_markup(widget):

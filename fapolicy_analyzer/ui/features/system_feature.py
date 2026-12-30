@@ -17,6 +17,7 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+from locale import gettext as _
 from typing import Callable, Dict, Sequence
 
 import gi
@@ -53,7 +54,9 @@ from fapolicy_analyzer.ui.actions import (
     REQUEST_USERS,
     RESTORE_SYSTEM_CHECKPOINT,
     SET_SYSTEM_CHECKPOINT,
+    NotificationType,
     add_changesets,
+    add_notification,
     ancillary_trust_load_complete,
     ancillary_trust_load_started,
     error_ancillary_trust,
@@ -155,16 +158,18 @@ def create_system_feature(
                 else request_ancillary_trust()
             )
 
-    def _set_system(system: System):
+    def _set_system(system: System, *, refresh_trust=False):
         global _system
         if system is _system:
             return
         # Invalidate queued responses before scheduling fresh checks for views
         # still waiting. A rollback can restore the very same draft object.
-        interrupted = tuple(trust_checks)
+        # Analysis uses these lists even after the Trust Admin page closes.
+        # Recheck a new publication even if both previous checks finished.
+        checks = (REQUEST_SYSTEM_TRUST, REQUEST_ANCILLARY_TRUST) if refresh_trust else tuple(trust_checks)
         trust_checks.clear()
         _system = system
-        for kind in interrupted:
+        for kind in checks:
             GLib.idle_add(_resume_check, kind)
 
     def _draft(base: System, changesets) -> System:
@@ -252,20 +257,48 @@ def create_system_feature(
         deployment_task(partial(_publish, _system))
         return system_deployed()
 
+    def _refresh_trust(target: System, previous: System) -> System:
+        # A publication read failure cannot undo a successful file operation.
+        try:
+            refreshed, confirmed = deployment_task(
+                partial(target.refreshed_trust, previous)
+            )
+        except RuntimeError as error:
+            refreshed = target
+            warning = _(
+                "Could not refresh System Trust. Showing the previous snapshot. {error}"
+            ).format(error=error)
+        else:
+            if confirmed:
+                return refreshed
+            warning = _(
+                "The published database does not yet confirm the file changes. "
+                "System Trust shows the last available publication."
+            )
+        logging.warning("%s", warning)
+        dispatch(add_notification(warning, NotificationType.WARN))
+        return refreshed
+
     def _set_checkpoint(action: Action) -> Action:
         global _checkpoint
+        _set_system(_refresh_trust(_system, _checkpoint), refresh_trust=True)
         _checkpoint = _system
+        dispatch(system_received(_system))
         return system_checkpoint_set(_checkpoint)
 
     def _restore_checkpoint(action: Action) -> Action:
+        global _checkpoint
         deployment_task(partial(rollback_fapolicyd, _checkpoint))
+        restored = _refresh_trust(_checkpoint, _system)
         # A pending trust edit can fail to read a file after rollback. Keep the
         # old draft and its edit queue intact until all changes replay.
         try:
-            candidate = _draft(_checkpoint, action.payload or ())
+            candidate = _draft(restored, action.payload or ())
         except Exception as error:
             return error_deploying_system(REAPPLY_CHANGESETS_ERROR_MSG.format(error=error))
-        _set_system(candidate)
+        _set_system(candidate, refresh_trust=True)
+        _checkpoint = restored
+        dispatch(system_checkpoint_set(restored))
         return system_received(_system)
 
     def _get_events(action: Action) -> Action:

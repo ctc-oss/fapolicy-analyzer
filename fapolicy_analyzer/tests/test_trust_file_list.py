@@ -174,3 +174,19 @@ def test_tree_count_partial(widget, mocker):
     widget.on_search_activate()
     refresh_gui(delay=0.3)
     assert widget.treeCount.get_text() == "1 / 2 files"
+
+
+def test_interrupted_worker_cannot_append_to_the_replacement_queue(widget, mocker):
+    # Run the worker inline and interrupt it after its cancellation check.
+    mocker.patch.object(widget._TrustFileList__executor, "submit", side_effect=lambda fn, *args: fn(*args))
+    widget.init_list(1)
+    old = widget._TrustFileList__queue
+
+    def replace(_data):
+        widget.init_list(0)
+        return "stale"
+
+    mocker.patch.object(widget, "_row_data", side_effect=replace)
+    widget.append_trust(_trust)
+    assert old.get_nowait() == "stale"
+    assert widget._TrustFileList__queue.empty()

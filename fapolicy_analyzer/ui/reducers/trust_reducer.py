@@ -91,7 +91,8 @@ def handle_trust_load_complete(state: TrustState, action: Action) -> TrustState:
         return state
 
     return _create_state(
-        state, error=None, loading=False, last_set_completed=None, timestamp=timestamp
+        state, error=None, loading=False, percent_complete=100,
+        last_set_completed=None, timestamp=timestamp
     )
 
 
