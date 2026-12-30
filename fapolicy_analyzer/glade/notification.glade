@@ -31,9 +31,18 @@
         <property name="valign">start</property>
         <property name="spacing">20</property>
         <child>
-          <object class="GtkLabel" id="message">
+          <object class="GtkScrolledWindow" id="messageScroll">
             <property name="visible">True</property>
-            <property name="can-focus">False</property>
+            <property name="hscrollbar-policy">never</property>
+            <property name="propagate-natural-width">True</property>
+            <property name="overlay-scrolling">False</property>
+            <property name="min-content-height">68</property>
+            <child>
+              <object class="GtkLabel" id="message">
+                <property name="visible">True</property>
+                <property name="max-width-chars">90</property>
+              </object>
+            </child>
           </object>
           <packing>
             <property name="expand">False</property>
@@ -44,6 +53,8 @@
         <child>
           <object class="GtkButton" id="closeBtn">
             <property name="label" translatable="yes">x</property>
+            <property name="tooltip-text" translatable="yes">Dismiss notification</property>
+            <property name="valign">center</property>
             <property name="visible">True</property>
             <property name="can-focus">True</property>
             <property name="receives-default">True</property>
