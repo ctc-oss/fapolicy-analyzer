@@ -24,6 +24,7 @@ from callee.types import InstanceOf
 from fapolicy_analyzer.tests.mocks import checked_trust
 
 from fapolicy_analyzer.redux import Action
+from fapolicy_analyzer.ui import get_resource
 from fapolicy_analyzer.ui.actions import APPLY_CHANGESETS
 from fapolicy_analyzer.ui.changeset_wrapper import TrustChangeset
 from fapolicy_analyzer.ui.configs import Colors
@@ -55,6 +56,31 @@ def widget():
 
 def test_creates_widget(widget):
     assert type(widget.get_ref()) is Gtk.Box
+
+
+def test_selected_trust_contrast(widget):
+    def luminance(color):
+        def linear(v):
+            return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+        return 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+
+    widget.get_ref().get_style_context().add_class("fapolicy-analyzer")
+    provider = Gtk.CssProvider()
+    provider.load_from_data(get_resource("analyzer.css").encode())
+    style = widget.get_object("treeView").get_style_context()
+    style.add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    # Pango keeps explicit foregrounds when GTK replaces the row background.
+    for state in (Gtk.StateFlags.NORMAL, Gtk.StateFlags.FOCUSED, Gtk.StateFlags.BACKDROP):
+        selected = state | Gtk.StateFlags.SELECTED
+        background = style.get_property("background-color", selected)
+        assert background.alpha == 1
+        for ink in (Colors.GREEN, Colors.RED, Colors.TEXT, Colors.ORANGE, Colors.BLUE, Colors.MUTED):
+            foreground = Gdk.RGBA()
+            assert foreground.parse(ink)
+            ratio = (luminance(background) + 0.05) / (luminance(foreground) + 0.05)
+            assert ratio >= 4.5, (selected, ink, background)
 
 
 def test_loads_store(widget):
@@ -151,30 +177,19 @@ def test_access_markup(widget):
 def test_path_color(widget):
     view = widget.get_object("treeView")
 
-    # Allowed
-    widget.load_store([_mock_subject(access="A")])
-    assert view.get_model()[0][4] == Colors.LIGHT_GREEN
-    assert view.get_model()[0][5] == Colors.BLACK
-    # Partial
-    widget.load_store([_mock_subject(access="P")])
-    assert view.get_model()[0][4] == Colors.ORANGE
-    assert view.get_model()[0][5] == Colors.BLACK
-    # Denied
-    widget.load_store([_mock_subject(access="D")])
-    assert view.get_model()[0][4] == Colors.LIGHT_RED
-    assert view.get_model()[0][5] == Colors.WHITE
-    # Bad data
-    widget.load_store([_mock_subject(access="foo")])
-    assert view.get_model()[0][4] == Colors.LIGHT_RED
-    assert view.get_model()[0][5] == Colors.WHITE
-    # Empty data
-    widget.load_store([_mock_subject()])
-    assert view.get_model()[0][4] == Colors.LIGHT_RED
-    assert view.get_model()[0][5] == Colors.WHITE
-    # Lowercase
-    widget.load_store([_mock_subject(access="a")])
-    assert view.get_model()[0][4] == Colors.LIGHT_GREEN
-    assert view.get_model()[0][5] == Colors.BLACK
+    for access, background in (
+        ("A", Colors.LIGHT_GREEN),
+        ("P", Colors.LIGHT_ORANGE),
+        ("D", Colors.LIGHT_RED),
+        ("?", Colors.LIGHT_GRAY),
+        ("F", Colors.LIGHT_GRAY),
+        ("foo", Colors.LIGHT_RED),
+        ("", Colors.LIGHT_RED),
+        ("a", Colors.LIGHT_GREEN),
+    ):
+        widget.load_store([_mock_subject(access=access)])
+        row = view.get_model()[0]
+        assert (row[4], row[5]) == (background, Colors.TEXT), access
 
 
 def test_update_tree_count(widget):

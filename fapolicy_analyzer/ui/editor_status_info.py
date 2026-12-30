@@ -32,7 +32,7 @@ class EditorStatusInfo(UIBuilderWidget):
 
     def _status_text_style(self, count: int, category: str) -> Tuple[str, int]:
         return (
-            (Colors.BLACK, FontWeights.NORMAL)
+            (Colors.TEXT, FontWeights.NORMAL)
             if not count
             else (Colors.RED, FontWeights.BOLD)
             if category.lower() == "e"
@@ -40,7 +40,7 @@ class EditorStatusInfo(UIBuilderWidget):
             if category.lower() == "w"
             else (Colors.BLUE, FontWeights.BOLD)
             if category.lower() == "i"
-            else (Colors.BLACK, FontWeights.NORMAL)
+            else (Colors.TEXT, FontWeights.NORMAL)
         )
 
     def on_row_collapsed(self, view, iter, path):

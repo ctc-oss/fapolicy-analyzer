@@ -53,10 +53,10 @@ def epoch_to_string(secsEpoch):
 def status_markup(status):
     status = status.upper()
     if status == "T":
-        return "<b><u>T</u></b> / D", Colors.LIGHT_GREEN
+        return f'<span color="{Colors.GREEN}"><b><u>T</u></b></span> / D', Colors.LIGHT_GREEN
     if status == "D":
-        return "T / <b><u>D</u></b>", Colors.LIGHT_RED, Colors.WHITE
-    return (status if status in ("E", "U") else "?"), Colors.ORANGE
+        return f'T / <span color="{Colors.RED}"><b><u>D</u></b></span>', Colors.LIGHT_RED
+    return (status if status in ("E", "U") else "?"), Colors.LIGHT_ORANGE
 
 
 class TrustFileList(SearchableList):
@@ -143,8 +143,8 @@ class TrustFileList(SearchableList):
         status, *rest = (
             self.markup_func(data.status) if self.markup_func else (data.status,)
         )
-        bg_color, *rest = rest if rest else (Colors.WHITE,)
-        txt_color, *rest = rest if rest else (Colors.BLACK,)
+        bg_color, *rest = rest if rest else (Colors.SURFACE,)
+        txt_color, *rest = rest if rest else (Colors.TEXT,)
         actual = data.actual
         date_time = (
             _("Missing")

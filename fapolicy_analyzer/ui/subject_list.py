@@ -182,14 +182,14 @@ class SubjectList(SearchableList):
 
     def __colors(self, access):
         if access in ("?", "F"):
-            return Colors.LIGHT_GRAY, Colors.BLACK, _("No allow or deny decision recorded")
+            return Colors.LIGHT_GRAY, Colors.TEXT, _("No allow or deny decision recorded")
         a = access.upper()
         return (
-            (Colors.LIGHT_GREEN, Colors.BLACK, ACCESS_ALLOWED_TOOLTIP)
+            (Colors.LIGHT_GREEN, Colors.TEXT, ACCESS_ALLOWED_TOOLTIP)
             if a == "A"
-            else (Colors.ORANGE, Colors.BLACK, ACCESS_PARTIAL_TOOLTIP)
+            else (Colors.LIGHT_ORANGE, Colors.TEXT, ACCESS_PARTIAL_TOOLTIP)
             if a == "P"
-            else (Colors.LIGHT_RED, Colors.WHITE, ACCESS_DENIED_TOOLTIP)
+            else (Colors.LIGHT_RED, Colors.TEXT, ACCESS_DENIED_TOOLTIP)
         )
 
     def __handle_selection_changed(self, data):

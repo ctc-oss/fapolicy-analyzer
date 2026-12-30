@@ -177,31 +177,19 @@ def test_access_markup(widget):
 def test_path_color(widget):
     view = widget.get_object("treeView")
 
-    # Denied
-    widget.load_store(_events([{0: _mock_object(access="D", perm="any")}]))
-    assert view.get_model()[0][4] == Colors.LIGHT_RED
-    assert view.get_model()[0][5] == Colors.WHITE
-    # Allowed and trusted
-    trusted = _mock_object(trust="ST", trust_status="T", access="A", perm="any")
-    widget.load_store(_events([{0: trusted}]))
-    assert view.get_model()[0][4] == Colors.LIGHT_GREEN
-    assert view.get_model()[0][5] == Colors.BLACK
-    # Allowed without trust
-    widget.load_store(_events([{0: _mock_object(access="A", perm="any")}]))
-    assert view.get_model()[0][4] == Colors.ORANGE
-    assert view.get_model()[0][5] == Colors.BLACK
-    # Bad data
-    widget.load_store(_events([{0: _mock_object(access="foo")}]))
-    assert view.get_model()[0][4] == Colors.LIGHT_RED
-    assert view.get_model()[0][5] == Colors.WHITE
-    # Empty data
-    widget.load_store(_events([{0: _mock_object()}]))
-    assert view.get_model()[0][4] == Colors.LIGHT_RED
-    assert view.get_model()[0][5] == Colors.WHITE
-    # Lowercase
-    widget.load_store(_events([{0: _mock_object(access="a", perm="any")}]))
-    assert view.get_model()[0][4] == Colors.ORANGE
-    assert view.get_model()[0][5] == Colors.BLACK
+    for obj, background in (
+        (_mock_object(access="D", perm="any"), Colors.LIGHT_RED),
+        (_mock_object(trust="ST", trust_status="T", access="A", perm="any"), Colors.LIGHT_GREEN),
+        (_mock_object(access="A", perm="any"), Colors.LIGHT_ORANGE),
+        (_mock_object(access="?"), Colors.LIGHT_GRAY),
+        (_mock_object(access="F"), Colors.LIGHT_GRAY),
+        (_mock_object(access="foo"), Colors.LIGHT_RED),
+        (_mock_object(), Colors.LIGHT_RED),
+        (_mock_object(access="a", perm="any"), Colors.LIGHT_ORANGE),
+    ):
+        widget.load_store(_events([{0: obj}]))
+        row = view.get_model()[0]
+        assert (row[4], row[5]) == (background, Colors.TEXT), obj.access
 
 
 def test_update_tree_count(widget):

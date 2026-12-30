@@ -20,59 +20,39 @@
     <author>File Access Policy Analyzer team</author>
     <_description>File Access Policy Daemon color scheme</_description>
 
-    <!-- Palette -->
-    <color name="black" value="#000000"/>
-    <color name="white" value="#FFFFFF"/>
-    <color name="blue" value="#0000FF"/>
-    <color name="magenta" value="#FF00FF"/>
-    <color name="violet" value="#6A5ACD"/>
-    <color name="cyan" value="#008A8C"/>
-    <color name="gray" value="#BEBEBE"/>
-    <color name="green" value="#2E8B57"/>
-    <color name="bordeaux" value="#A52A2A"/>
-    <color name="red" value="#FF0000"/>
-    <color name="yellow" value="#FFFF00"/>
-    <color name="purple" value="#A020F0"/>
+    <color name="paper" value="#F7F6F2"/>
+    <color name="ink" value="#263443"/>
+    <color name="muted" value="#506070"/>
+    <color name="green" value="#10613D"/>
+    <color name="red" value="#9B2637"/>
+    <color name="blue" value="#1C5288"/>
+    <color name="teal" value="#155D64"/>
+    <color name="violet" value="#604480"/>
+    <color name="ochre" value="#784906"/>
 
-    <!-- Global Settings -->
-    <style name="current-line" background="#eeeeec"/>
-    <style name="current-line-number" background="#eeeeec"/>
-    <style name="draw-spaces" foreground="#babdb6"/>
-    <style name="background-pattern" background="#f3f3f3"/>
+    <style name="text" foreground="ink" background="paper"/>
+    <style name="selection" foreground="ink" background="#C3DEF7"/>
+    <style name="selection-unfocused" foreground="ink" background="#D9E5EF"/>
+    <style name="line-numbers" foreground="muted" background="#E9ECEC"/>
+    <style name="current-line" background="#ECEFEA"/>
+    <style name="current-line-number" foreground="ink" background="#DFE6E8"/>
+    <style name="draw-spaces" foreground="muted"/>
+    <style name="background-pattern" background="#ECEFEA"/>
+    <style name="right-margin" foreground="muted" background="muted"/>
+    <style name="search-match" foreground="ink" background="#F9E3A9"/>
+    <style name="def:comment" foreground="muted" italic="true"/>
 
-    <!-- Right Margin -->
-    <style name="right-margin" foreground="#000000" background="#000000"/>
-
-    <!-- Search Matching -->
-    <style name="search-match" background="yellow"/>
-
-    <!-- Comments -->
-    <style name="def:comment" foreground="gray" italic="true" bold="false"/>
-
-    <!-- fapolicyd settings -->
-
-    <!-- Misc -->
-    <style name="fapolicyd-rules:sep" background="red" bold="true"/>
-    <style name="fapolicyd-rules:set" background="gray" foreground="yellow"/>
-    <style name="fapolicyd-rules:wildcard" foreground="magenta" bold="true"/>
-
-    <!-- Decisions -->
-    <style name="fapolicyd-rules:allow" foreground="green"/>
-    <style name="fapolicyd-rules:deny" foreground="red"/>
-
-    <!-- Permissions -->
-    <style name="fapolicyd-rules:perm" foreground="black"/>
+    <style name="fapolicyd-rules:sep" foreground="ink" bold="true"/>
+    <style name="fapolicyd-rules:set" foreground="teal" bold="true"/>
+    <style name="fapolicyd-rules:wildcard" foreground="violet" bold="true"/>
+    <style name="fapolicyd-rules:allow" foreground="green" bold="true"/>
+    <style name="fapolicyd-rules:deny" foreground="red" bold="true"/>
+    <style name="fapolicyd-rules:perm" foreground="ink"/>
     <style name="fapolicyd-rules:permission" foreground="violet" bold="true"/>
+    <style name="fapolicyd-rules:subject" foreground="blue"/>
+    <style name="fapolicyd-rules:object" foreground="blue"/>
+    <style name="fapolicyd-rules:marker" foreground="ochre" bold="true" italic="true"/>
 
-    <!-- Permissions -->
-    <style name="fapolicyd-rules:subject" foreground="bordeaux"/>
-    <style name="fapolicyd-rules:object" foreground="bordeaux"/>
-
-    <!-- File markers -->
-    <style name="fapolicyd-rules:marker" foreground="#AAAA00" bold="true" italic="true"/>
-
-    <!-- Config keys -->
-    <style name="fapolicyd-config:config-key" foreground="black" underline="true"/>
+    <style name="fapolicyd-config:config-key" foreground="blue" bold="true"/>
     <style name="fapolicyd-config:config-eq-sign" bold="true"/>
-
 </style-scheme>
