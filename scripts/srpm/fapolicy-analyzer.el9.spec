@@ -177,7 +177,7 @@ cargo build --frozen --release -p fapolicy-tools --bins
 pybabel compile -f -d locale -D fapolicy-analyzer
 %{python3} help build
 # EPEL 9 lacks maturin, so build the PyO3 extension directly.
-cargo build --frozen --release -p fapolicy-pyo3 --features pyo3/extension-module
+cargo build --frozen --release -p fapolicy-pyo3 --features pyo3/extension-module,audit
 %endif
 
 %{cargo_license_summary}

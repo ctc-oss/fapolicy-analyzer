@@ -182,7 +182,7 @@ cargo build --frozen --release -p fapolicy-tools --bins --features pretty
 %if %{with gui}
 pybabel compile -f -d locale -D fapolicy-analyzer
 %{python3} help build
-maturin build --frozen --release --skip-auditwheel -o dist
+maturin build --frozen --release --skip-auditwheel -o dist --features pyo3/extension-module,audit
 %endif
 
 %if %{with cli}
