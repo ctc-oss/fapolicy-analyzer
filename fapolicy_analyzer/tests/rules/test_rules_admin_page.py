@@ -26,9 +26,8 @@ from fapolicy_analyzer.ui.actions import (
     ADD_NOTIFICATION,
     APPLY_CHANGESETS,
     MODIFY_RULES_TEXT,
-    REMOVE_NOTIFICATION,
-    Notification,
     NotificationType,
+    remove_notification,
 )
 from fapolicy_analyzer.ui.changeset_wrapper import RuleChangeset
 from fapolicy_analyzer.ui.rules import RulesAdminPage
@@ -263,22 +262,37 @@ def test_validate_clicked_warning(widget, mock_dispatch):
     )
 
 
-def test_clears_validation_notifications(
-    widget, mock_notifications_feature, mock_dispatch
+@pytest.mark.parametrize(
+    "line,reason,count",
+    [
+        ("%ids=1", "Set %ids is already defined", 0),
+        ("allow perm=open all : path=glob:relative", "Expected an absolute path after glob:", 1),
+    ],
+)
+def test_rule_diagnostics_clear_on_correction(
+    widget, mock_notifications_feature, mock_dispatch, line, reason, count
 ):
-    mock_notifications_feature.on_next(
-        [Notification(0, "error", NotificationType.ERROR, "invalid rules")]
-    )
-    # valid to clear notification
-    widget._text_view.rules_changed("allow perm=open all : all")
+    text = f"[10-site.rules]\n%ids=0\n{line}\nallow perm=open all : all\n"
+    editor = widget._text_view
+    status = widget._RulesAdminPage__status_info.get_object("statusList")
+    editor._buffer.set_text(text)
     widget.on_validate_clicked()
-    mock_dispatch.assert_any_call(
-        InstanceOf(Action)
-        & Attrs(
-            type=REMOVE_NOTIFICATION,
-            payload=Notification(id=0, text="", type=None, category=None),
-        )
-    )
+    assert editor._get_text() == text
+    assert status.get_model()[0][0] == f"{count} rule syntax error(s)"
+    [notice] = [
+        call.args[0].payload for call in mock_dispatch.call_args_list
+        if call.args[0].type == ADD_NOTIFICATION
+    ]
+    assert notice.type == NotificationType.ERROR
+    assert notice.text == f"Policy validation failed. 10-site.rules:2: {reason}"
+    mock_notifications_feature.on_next([notice])
+
+    mock_dispatch.reset_mock()
+    editor._buffer.set_text(text.replace(line, "# corrected"))
+    widget.on_validate_clicked()
+    assert status.get_model()[0][0] == "0 rule syntax error(s)"
+    mock_dispatch.assert_any_call(remove_notification(notice.id))
+    mock_dispatch.assert_not_any_call(InstanceOf(Action) & Attrs(type=ADD_NOTIFICATION))
 
 
 def test_validate_updates_rules_list(widget, mock_system_feature, mocker):
@@ -452,19 +466,6 @@ def test_preserve_list_row_collapse(widget):
     widget.on_validate_clicked()
     iter = model.get_iter_first()
     assert widget._list_view.treeView.row_expanded(model.get_path(iter)) is False
-
-
-def test_validation_reports_set_error_alongside_valid_rule(widget, mock_dispatch):
-    widget._text_view.rules_changed(
-        "[10-site.rules]\n%ids=0\n%ids=1\nallow perm=open all : all\n"
-    )
-    widget.on_validate_clicked()
-    errors = [
-        c.args[0].payload.text
-        for c in mock_dispatch.call_args_list
-        if c.args and c.args[0].type == ADD_NOTIFICATION
-    ]
-    assert any("10-site.rules:2:" in text and "%ids" in text for text in errors)
 
 
 def test_rule_document_uses_cached_version_and_preserves_sources():

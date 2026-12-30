@@ -45,6 +45,7 @@ from fapolicy_analyzer.ui.store import (
 )
 from fapolicy_analyzer.ui.strings import (
     APPLY_CHANGESETS_ERROR_MESSAGE,
+    POLICY_VALIDATION_ERROR,
     RULES_CHANGESET_PARSE_ERROR,
     RULES_LOAD_ERROR,
     RULES_TEXT_LOAD_ERROR,
@@ -180,6 +181,7 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
     ) -> Tuple[Optional[RuleChangeset], bool]:
         changeset = RuleChangeset(self.__system)
         valid = True
+        self.__clear_validation_notifications()
 
         try:
             changeset.parse(self.__modified_rules_text)
@@ -189,12 +191,12 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
                 add_notification(
                     f"{RULES_CHANGESET_PARSE_ERROR} {e}" if str(e) else RULES_CHANGESET_PARSE_ERROR,
                     NotificationType.ERROR,
+                    category=VALIDATION_NOTE_CATEGORY,
                 )
             )
             return None, False
 
         self.__rules_validated = True
-        self.__clear_validation_notifications()
         rules = changeset.rules()
 
         # A broken set or fragment can have no rule row. Surface the
@@ -204,7 +206,7 @@ class RulesAdminPage(UIConnectedWidget, UIPage, Events):
             if error or show_notifications:
                 dispatch(
                     add_notification(
-                        error or RULES_VALIDATION_ERROR,
+                        POLICY_VALIDATION_ERROR.format(error=error) if error else RULES_VALIDATION_ERROR,
                         NotificationType.ERROR,
                         category=VALIDATION_NOTE_CATEGORY,
                     )

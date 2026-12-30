@@ -30,6 +30,7 @@ RULES_CHANGESET_PARSE_ERROR = _(
 RULES_VALIDATION_ERROR = _(
     "The current rule text is not valid and cannot be saved. See Status Information for details."
 )
+POLICY_VALIDATION_ERROR = _("Policy validation failed. {error}")
 RULES_VALIDATION_WARNING = _(
     "The current rule text has warnings. See Status Information for details."
 )
@@ -242,9 +243,7 @@ regexp: "RSYSLOG_TraditionalFileFormat"
 replace: "RSYSLOG_FileFormat"
     """
 )
-RULES_OVERRIDE_MESSAGE = _(
-    """There are syntax errors in the text editor.\n\nProceed only if you are sure you know what you are doing."""
-)
+RULES_OVERRIDE_MESSAGE = _("This draft failed validation. Save it anyway?")
 CONFIG_TEXT_LOAD_ERROR = _("Error loading Config text")
 CONFIG_CHANGESET_PARSE_ERROR = _(
     "Error parsing the config text. See log for more details."

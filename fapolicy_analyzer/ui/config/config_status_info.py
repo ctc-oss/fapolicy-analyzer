@@ -36,7 +36,7 @@ class ConfigStatusInfo(EditorStatusInfo):
         )
 
         self._STATUS_HEADERS = {
-            "e": _("invalid config(s) found"),
+            "e": _("configuration syntax error(s)"),
             "w": _("warning(s) found"),
             "i": _("informational message(s)"),
         }

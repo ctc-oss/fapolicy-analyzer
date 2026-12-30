@@ -56,7 +56,7 @@ def test_renders_status_info(widget):
     model = widget.get_object("statusList").get_model()
 
     expected = [
-        (1, "1 invalid rule(s) found"),
+        (1, "1 rule syntax error(s)"),
         (2, "rule 1: error message"),
         (1, "1 warning(s) found"),
         (2, "rule 2: warning message"),

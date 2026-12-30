@@ -145,14 +145,20 @@ def test_save_click_invalid(widget, mock_dispatch, mocker):
 
 
 def test_validate_clicked_valid(widget, mock_dispatch):
-    widget._text_view.config_changed("permissive = 1")
+    text = "permissive = 1\nuid = offline-user\n"
+    widget._text_view._buffer.set_text(text)
     widget.on_validate_clicked()
+    status = widget._ConfigAdminPage__status_info.get_object("statusList")
+    assert status.get_model()[0][0] == "0 configuration syntax error(s)"
+    assert widget._text_view._get_text() == text
     mock_dispatch.assert_not_any_call(InstanceOf(Action) & Attrs(type=ADD_NOTIFICATION))
 
 
 def test_validate_clicked_invalid(widget, mock_dispatch):
     widget._text_view.config_changed("permissive = foo")
     widget.on_validate_clicked()
+    status = widget._ConfigAdminPage__status_info.get_object("statusList")
+    assert status.get_model()[0][0] == "1 configuration syntax error(s)"
     mock_dispatch.assert_not_any_call(
         InstanceOf(Action)
         & Attrs(
