@@ -32,7 +32,6 @@ from fapolicy_analyzer.ui.changeset_wrapper import (
 )
 from fapolicy_analyzer.ui.session_manager import SessionManager
 
-import context  # noqa: F401
 
 test_changes = [
     {

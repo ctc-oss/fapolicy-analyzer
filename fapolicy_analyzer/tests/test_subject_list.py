@@ -13,7 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
 import re
 from unittest.mock import MagicMock
 
@@ -22,7 +21,7 @@ import pytest
 from callee.attributes import Attrs
 from callee.collections import Sequence
 from callee.types import InstanceOf
-from mocks import checked_trust
+from fapolicy_analyzer.tests.mocks import checked_trust
 
 from fapolicy_analyzer.redux import Action
 from fapolicy_analyzer.ui.actions import APPLY_CHANGESETS
@@ -321,34 +320,37 @@ def test_shows_change_trust_dialog_from_context_menu(subject, widget, mocker):
 
 
 @pytest.mark.parametrize(
-    "subjects",
+    "trust, status, action",
     [
-        [
-            _mock_subject(trust="st", access="a", file="/st/foo"),
-            _mock_subject(trust="st", access="a", file="/st/bar"),
-        ],
-        [
-            _mock_subject(trust="at", access="a", file="/at/foo"),
-            _mock_subject(trust="at", access="a", file="/at/bar"),
-        ],
-        [
-            _mock_subject(trust="u", access="a", file="/u/foo"),
-            _mock_subject(trust="u", access="a", file="/u/bar"),
-        ],
+        pytest.param("st", "D", "Add", id="subjects0"),
+        pytest.param("at", "T", "Del", id="subjects1"),
+        pytest.param("u", None, "Add", id="subjects2"),
     ],
 )
-def test_right_click_menu_and_select(subjects, widget):
+def test_right_click_menu_and_select(trust, status, action, widget, mocker):
+    paths = [f"/{trust}/foo", f"/{trust}/bar"]
+    subjects = [_mock_subject(trust=trust, access="a", file=path) for path in paths]
+    records = [checked_trust(status, path) for path in paths] if status else []
     widget.load_store(
-        subjects, systemTrust=_systemTrust, ancillaryTrust=_ancillaryTrust
+        subjects,
+        systemTrust=records if trust == "st" else [],
+        ancillaryTrust=records if trust == "at" else [],
     )
-    widget.get_object("treeView")
-    widget.get_object("treeSelection").select_all()
-    event = Gdk.EventButton
-    event.type = Gdk.EventType.BUTTON_PRESS
-    event.button = 3
-    event.x = 15
-    event.y = 30
-    widget.on_view_button_press_event(widget, event)
+    view = widget.get_object("treeView")
+    view.get_selection().select_all()
+    hit = (Gtk.TreePath.new_first(), view.get_column(0), 0, 0)
+    mocker.patch.object(view, "get_path_at_pos", return_value=hit)
+    menu = widget.fileChangeContextMenu
+    popup = mocker.patch.object(menu, "popup_at_pointer")
+    event = MagicMock(type=Gdk.EventType.BUTTON_PRESS, button=3, x=15, y=30)
+
+    assert widget.on_view_button_press_event(view, event) is True
+    popup.assert_called_once()
+    item = menu.trustItem if action == "Add" else menu.untrustItem
+    assert menu.get_children() == [item]
+    count, changeset = item.selection_data
+    assert count == len(paths)
+    assert changeset.action_map() == {path: action for path in paths}
 
 
 def test_get_selected_row_by_file(widget):
@@ -356,9 +358,9 @@ def test_get_selected_row_by_file(widget):
     view = widget.get_object("treeView")
     view.get_selection().select_path(Gtk.TreePath.new_first())
     actual = widget.get_selected_row_by_file("/tmp/foo")
-    _, paths = view.get_selection().get_selected_rows()
-    expected = paths[0]
-    assert expected.compare(actual)
+    assert actual is not None
+    assert view.get_model()[actual][2] == "/tmp/foo"
+    assert widget.get_selected_row_by_file("/tmp/missing") is None
 
 
 def test_duplicate_log_path_does_not_reconcile_an_arbitrary_source(widget, mocker):

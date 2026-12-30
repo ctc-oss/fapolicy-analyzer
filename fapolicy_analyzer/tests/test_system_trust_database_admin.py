@@ -13,7 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401
 import gi
 import pytest
 
@@ -22,7 +21,7 @@ from unittest.mock import MagicMock
 
 from callee import Attrs, InstanceOf
 from gi.repository import Gtk
-from mocks import checked_trust, detail_text, mock_System
+from fapolicy_analyzer.tests.mocks import checked_trust, detail_text, mock_System
 from reactivex.subject import Subject
 
 from fapolicy_analyzer.redux import Action

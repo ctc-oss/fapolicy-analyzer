@@ -25,7 +25,6 @@ import pytest
 from fapolicy_analyzer.ui.session_manager import sessionManager
 from fapolicy_analyzer.util.xdg_utils import app_state_dir_prefix
 
-import context  # noqa: F401
 
 # Importing the entry point opens the application log in write mode.
 with TemporaryDirectory() as logdir, patch(

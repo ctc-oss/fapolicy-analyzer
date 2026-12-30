@@ -13,8 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
-
 from unittest.mock import MagicMock
 
 import gi
@@ -23,7 +21,7 @@ from fapolicy_analyzer.ui.splash_screen import SplashScreen
 from fapolicy_analyzer.ui.store import init_store
 from reactivex.subject import Subject
 
-from mocks import mock_System
+from fapolicy_analyzer.tests.mocks import mock_System
 
 gi.require_version("GtkSource", "3.0")
 from gi.repository import Gtk  # isort: skip

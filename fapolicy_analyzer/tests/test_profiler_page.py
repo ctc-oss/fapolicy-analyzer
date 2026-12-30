@@ -29,7 +29,7 @@ from fapolicy_analyzer.ui.actions import (
 )
 from fapolicy_analyzer.ui.reducers.profiler_reducer import profiler_state, ProfilerState
 from fapolicy_analyzer.ui.store import init_store
-from mocks import mock_System
+from fapolicy_analyzer.tests.mocks import mock_System
 from fapolicy_analyzer.ui.profiler_page import (
     ProfilerPage,
     FaProfArgs,

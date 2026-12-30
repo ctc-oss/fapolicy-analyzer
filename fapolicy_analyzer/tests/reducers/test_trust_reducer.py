@@ -27,7 +27,6 @@ from fapolicy_analyzer.ui.reducers.trust_reducer import (
     handle_trust_load_started,
 )
 
-import context  # noqa: F401 # isort: skip
 
 
 @pytest.fixture()

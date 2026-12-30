@@ -16,13 +16,12 @@
 import gi
 import pytest
 
-import context  # noqa: F401
 
 gi.require_version("Gtk", "3.0")
 from unittest.mock import MagicMock
 
 from gi.repository import Gtk
-from mocks import checked_trust, detail_text
+from fapolicy_analyzer.tests.mocks import checked_trust, detail_text
 
 from fapolicy_analyzer.ui.strings import (
     ANCILLARY_DISCREPANCY_FILE_MESSAGE,
