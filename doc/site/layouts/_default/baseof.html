@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ .Title }} · {{ site.Title }}</title>
+  <meta name="description" content="{{ .Description | default site.Params.description }}">
+  <link rel="canonical" href="{{ .Permalink }}">
+  <link rel="icon" href="{{ "mark.svg" | relURL }}" type="image/svg+xml">
+  <link rel="alternate" type="application/rss+xml" title="Analyzer journal" href="{{ "posts/index.xml" | relURL }}">
+  <script>
+    document.documentElement.classList.add('js');
+    try {
+      if (matchMedia("(prefers-color-scheme: dark)").matches && !localStorage.getItem("analyzer-theme")) document.documentElement.classList.add("system-dark");
+      const choice = localStorage.getItem('analyzer-theme');
+      if (choice === 'dark' || choice === 'light') document.documentElement.dataset.theme = choice;
+    } catch {}
+  </script>
+  {{ with resources.Get "journal.css" | minify | fingerprint }}
+    <link rel="stylesheet" href="{{ .RelPermalink }}">
+  {{ end }}
+  {{ with resources.Get "journal.js" | resources.ExecuteAsTemplate "journal.js" site | minify | fingerprint }}
+    <script defer src="{{ .RelPermalink }}"></script>
+  {{ end }}
+</head>
+<body id="top">
+  <a href="#main" class="skip">Skip to content</a>
+  <header class="mast">
+    <div class="wrap mast-row">
+      <a class="brand" href="{{ site.Home.RelPermalink }}">
+        <img src="{{ "mark.svg" | relURL }}" width="34" height="38" alt="">
+        <span>File Access Policy Analyzer</span>
+      </a>
+      <nav id="navigation" aria-label="Main">
+        <a href="{{ site.Home.RelPermalink }}" {{ if or .IsHome (eq .Section "posts") }}aria-current="true"{{ end }}>Journal</a>
+        <a href="{{ "docs/" | relURL }}" {{ if eq .Section "docs" }}aria-current="true"{{ end }}>GUI map</a>
+        <a href="{{ site.Params.project }}/wiki/User-Guide">User guide {{ partial "icon" "external" }}</a>
+        <a href="{{ site.Params.project }}">GitHub {{ partial "icon" "external" }}</a>
+      </nav>
+      <div class="tools enhanced">
+        <button id="open-search" aria-label="Search articles" title="Search articles (/)">{{ partial "icon" "search" }}<kbd>/</kbd></button>
+        <button id="theme" aria-label="Toggle dark mode" title="Toggle dark mode"><span class="moon">{{ partial "icon" "moon" }}</span><span class="sun">{{ partial "icon" "sun" }}</span></button>
+        <button id="menu" aria-label="Menu" aria-expanded="false" aria-controls="navigation">{{ partial "icon" "menu" }}</button>
+      </div>
+    </div>
+  </header>
+  <main id="main" class="wrap" tabindex="-1">
+    {{ block "main" . }}{{ end }}
+  </main>
+  <footer>
+    <div class="wrap">
+      <a href="#top">{{ site.Title }} ↑</a>
+      <a href="{{ "docs/installation/" | relURL }}">Installation</a>
+      <a href="{{ "docs/contributing/" | relURL }}">Contribute</a>
+      <a href="{{ "posts/index.xml" | relURL }}">{{ partial "icon" "rss" }} RSS</a>
+    </div>
+  </footer>
+  {{ partial "search" . }}
+</body>
+</html>

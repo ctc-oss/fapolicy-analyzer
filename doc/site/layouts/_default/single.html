@@ -1,0 +1,45 @@
+{{ define "main" }}
+<div class="reading">
+  <header class="story-head">
+    <div class="byline">
+      {{ if eq .Section "posts" }}
+        <a href="{{ "posts/" | relURL }}">Articles</a><i></i>{{ .Params.topic }}<i></i>{{ .Params.series }}
+      {{ else }}
+        <a href="{{ "docs/" | relURL }}">GUI map</a><i></i>Reference
+      {{ end }}
+    </div>
+    <h1>{{ .Title }}</h1>
+    <p class="intro">{{ .Description }}</p>
+    <div class="story-meta"><time datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "January 2, 2006" }}</time> <span class="time">{{ partial "icon" "clock" }} {{ .ReadingTime }} min read</span></div>
+  </header>
+  <div class="contents">
+    <strong>In this article</strong>
+    {{ .TableOfContents }}
+    <a class="back" href="#top">Back to top ↑</a>
+  </div>
+  <article class="prose">
+    {{ .Content }}
+    <nav class="further" aria-label="Further reading">
+      <h2>Keep reading</h2>
+      {{ $others := where (where site.RegularPages "Section" "posts") "Permalink" "ne" .Permalink }}
+      {{ $same := where $others "Params.topic" .Params.topic }}
+      {{ $linked := slice }}
+      {{ range $others }}{{ if in $.RawContent (printf "posts/%s.md" .File.BaseFileName) }}{{ $linked = $linked | append . }}{{ end }}{{ end }}
+      {{ range first 2 (union (union $linked $same) $others) }}
+        <a href="{{ .RelPermalink }}">{{ .Title }} {{ partial "icon" "arrow" }}</a>
+      {{ end }}
+    </nav>
+  </article>
+</div>
+<dialog id="gallery" aria-label="Screenshot viewer">
+  <div class="dialog-head">
+    <span id="position"></span>
+    <button id="actual" aria-pressed="false">Actual size</button>
+    <button id="previous" aria-label="Previous screenshot">{{ partial "icon" "arrow" }}</button>
+    <button id="next" aria-label="Next screenshot">{{ partial "icon" "arrow" }}</button>
+    <button data-close aria-label="Close screenshot">{{ partial "icon" "close" }}</button>
+  </div>
+  <div class="view" role="region" aria-label="Enlarged image" tabindex="0"></div>
+  <p aria-live="polite"></p>
+</dialog>
+{{ end }}

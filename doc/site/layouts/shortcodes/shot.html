@@ -1,0 +1,10 @@
+{{- $file := .Get 0 -}}
+{{- $image := resources.Get (print "images/" $file) -}}
+{{- if not $image }}{{ errorf "Screenshot %s missing at %s" $file .Position }}{{ end -}}
+<figure>
+  <a class="shot" href="{{ $image.RelPermalink }}" aria-label="Enlarge screenshot. {{ .Get 1 }}">
+    <img src="{{ $image.RelPermalink }}" loading="lazy" width="{{ $image.Width }}" height="{{ $image.Height }}" alt="{{ .Get 1 }}">
+    <span>{{ partial "icon" "zoom" }}</span>
+  </a>
+  <figcaption>{{ .Get 2 }}</figcaption>
+</figure>

@@ -1,0 +1,15 @@
+<dialog id="search" aria-label="Search the journal">
+  <form method="dialog" class="dialog-head">
+    {{ partial "icon" "search" }}
+    <input type="search" placeholder="Search the journal" aria-label="Search the journal" autocomplete="off" autofocus>
+    <button type="button" data-close aria-label="Close search">{{ partial "icon" "close" }}</button>
+  </form>
+  <p role="status"></p>
+  <div class="hits">
+    {{ range site.RegularPages }}
+      <a data-key="{{ .File.BaseFileName }}" href="{{ .RelPermalink }}">
+        <b>{{ .Title }}</b><small>{{ .Description }}</small>
+      </a>
+    {{ end }}
+  </div>
+</dialog>
