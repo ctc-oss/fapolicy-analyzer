@@ -290,3 +290,29 @@ def test_published_duplicates_keep_their_own_origin(widget):
         "File (2)",
         "RPM (1)",
     ]
+
+
+def test_published_list_uses_one_line_per_record_and_fits_late_metadata(widget):
+    view = widget.trust_file_list
+    tree = view.treeView
+    assert tree.get_fixed_height_mode()
+    trust, source, mtime, path = tree.get_columns()
+    assert path.get_expand()
+    view.init_list(2)
+    store = view._store
+    ordinary = store.append(view._row_data(checked_trust("E", "/a", source="RPM", source_id=1)))
+    record = checked_trust(path="/b\nsecond line", source="Unsupported", source_id=4294967295)
+    late = store.append(view._row_data(record))
+
+    # A short first row must not determine the available space for every record.
+    for column in (trust, source, mtime):
+        cell = column.get_cells()[0]
+        for row in (ordinary, late, ordinary):
+            column.cell_set_cell_data(store, row, False, False)
+            assert column.get_min_width() >= cell.get_preferred_width(tree)[1]
+
+    path.cell_set_cell_data(store, late, False, False)
+    assert path.get_cells()[0].get_property("single-paragraph-mode")
+    assert store[late][2] == record.path
+    tree.get_selection().select_iter(late)
+    assert record.path in detail_text(widget.trustFileDetails, "inDatabaseView")
