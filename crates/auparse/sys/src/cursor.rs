@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::event::Event;
 use crate::{
     auparse_destroy, auparse_first_record, auparse_get_type, auparse_next_event,
-    auparse_next_record, auparse_state_t,
+    auparse_next_record, auparse_state_t, with_auparse,
 };
 use std::ptr::NonNull;
 
@@ -35,17 +35,18 @@ impl Cursor {
         // references escape a call or survive a move to the next event.
         unsafe {
             loop {
-                match auparse_next_event(au) {
+                match with_auparse(|| auparse_next_event(au)) {
                     1 => (),
                     0 => return Ok(None),
                     _ => return Err(Error::GeneralFail("Failed to read audit event".into())),
                 }
-                if auparse_first_record(au) == 1 {
+                if with_auparse(|| auparse_first_record(au)) == 1 {
                     loop {
-                        if keep(auparse_get_type(au) as u32) {
-                            return Ok(Some(Event::new(self.au)));
+                        let kind = with_auparse(|| auparse_get_type(au) as u32);
+                        if keep(kind) {
+                            return Ok(Some(with_auparse(|| Event::new(self.au))));
                         }
-                        if auparse_next_record(au) != 1 {
+                        if with_auparse(|| auparse_next_record(au)) != 1 {
                             break;
                         }
                     }
@@ -66,8 +67,6 @@ impl Iterator for Cursor {
 
 impl Drop for Cursor {
     fn drop(&mut self) {
-        unsafe {
-            auparse_destroy(self.au.as_ptr());
-        }
+        with_auparse(|| unsafe { auparse_destroy(self.au.as_ptr()) });
     }
 }
