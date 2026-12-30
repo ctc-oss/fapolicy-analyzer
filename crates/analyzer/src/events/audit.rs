@@ -265,6 +265,48 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_imports_keep_audit_groups_intact() {
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..16 {
+                        let report = sample();
+                        let serials: Vec<_> = report
+                            .events
+                            .iter()
+                            .map(|event| event.field("serial").unwrap())
+                            .collect();
+                        assert_eq!(serials, ["100", "101", "102", "105", "105"]);
+                        assert_eq!((report.rejected, report.ignored), (1, 1));
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn filter_can_read_an_independent_cursor() {
+        let mut cursor = audit::file(Path::new(SAMPLE)).unwrap();
+        let group = cursor
+            .next_matching(
+                |kind| {
+                    if !is_fanotify(kind) {
+                        return false;
+                    }
+                    let mut other = audit::file(Path::new(SAMPLE)).unwrap();
+                    other.next().unwrap().serial == 100
+                },
+                &mut 0,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(group.serial, 100);
+        assert_eq!(cursor.next().unwrap().serial, 101);
+    }
+
+    #[test]
     fn audit_rule_and_trust_are_optional() {
         let report = sample();
         let e = &report.events[1];
