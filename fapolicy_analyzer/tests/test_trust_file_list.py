@@ -189,3 +189,54 @@ def test_interrupted_worker_cannot_append_to_the_replacement_queue(widget, mocke
     widget.append_trust(_trust)
     assert old.get_nowait() == "stale"
     assert widget._TrustFileList__queue.empty()
+
+
+def test_search_replaces_view_and_retains_exact_selected_rows(widget, mocker):
+    duplicate = MagicMock(status="e", path="/tmp/foo", actual=None)
+    timer = mocker.patch("fapolicy_analyzer.ui.trust_file_list.GLib.timeout_add")
+
+    def load(records):
+        store = Gtk.ListStore(str, str, str, object, str, str)
+        for record in records:
+            store.append(widget._row_data(record))
+        widget.load_store(len(records), store)
+        widget.on_search_activate()
+        assert not widget.search.get_sensitive()
+        _, tick, *args = timer.call_args.args
+        assert not tick(*args)
+
+    load([*_trust, duplicate])
+    rows = widget.treeView.get_model()
+    rows.set_sort_column_id(0, Gtk.SortType.DESCENDING)
+    widget.select_rows(Gtk.TreePath.new_from_indices([0]), Gtk.TreePath.new_from_indices([2]))
+    handler = MagicMock()
+    widget.trust_selection_changed += handler
+
+    def search(query):
+        widget.search.set_text(query)
+        widget.on_search_activate()
+        return widget.treeView.get_model()
+
+    matching = search("foo")
+    assert [r[3] for r in matching] == [_trust[1], duplicate]
+    assert widget.treeCount.get_text() == "2 / 3 files"
+    handler.assert_called_once_with([duplicate])
+    # A live refilter would emit a deletion for every hidden row.
+    deleted = MagicMock()
+    matching.connect("row-deleted", deleted)
+    assert len(search("/tmp/foo")) == 2
+    assert search("") is rows
+    deleted.assert_not_called()
+    handler.assert_called_with([duplicate])
+    assert len(search("absent")) == 0
+    handler.assert_called_with(None)
+    assert widget.treeCount.get_text() == "0  files"
+    assert [r[0] for r in search("")] == ["u", "t", "e"]
+    handler.reset_mock()
+    widget.select_rows(Gtk.TreePath.new_first())
+    handler.assert_called_once_with([_trust[0]])
+
+    widget.search.set_text("foo")
+    load(_trust)
+    assert [row[3] for row in widget.treeView.get_model()] == [_trust[1]]
+    assert widget.treeCount.get_text() == "1 / 2 files"

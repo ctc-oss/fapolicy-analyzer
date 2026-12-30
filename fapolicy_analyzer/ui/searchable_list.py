@@ -61,6 +61,7 @@ class SearchableList(UIBuilderWidget, Events):
         self.defaultSortDirection = defaultSortDirection
         self.treeCount = self.get_object("treeCount")
         self.treeView, self.treeSelection = init_tree_view()
+        self.treeSelection.connect("changed", self.on_view_selection_changed)
         self.search = self.get_object("search")
         self.viewSwitcher = self.get_object("viewStack")
         self.viewSwitcher.add_named(Loader().get_ref(), "loader")
@@ -103,12 +104,10 @@ class SearchableList(UIBuilderWidget, Events):
     def load_store(self, store, filterable=True, **kwargs):
         def apply_prev_sort(model):
             currentModel = self.treeView.get_model()
-            currentSort = (
-                currentModel.get_sort_column_id()
-                if currentModel and all(currentModel)
-                else (self.defaultSortIndex, self.defaultSortDirection)
-            )
-            model.set_sort_column_id(*currentSort)
+            column, direction = currentModel.get_sort_column_id() if currentModel is not None else (None, None)
+            if column is None:
+                column, direction = self.defaultSortIndex, self.defaultSortDirection
+            model.set_sort_column_id(column, direction)
             return model
 
         if filterable:
@@ -120,10 +119,6 @@ class SearchableList(UIBuilderWidget, Events):
             model = apply_prev_sort(store)
 
         self.treeView.set_model(model)
-        if self.treeView.get_selection():
-            self.treeView.get_selection().connect(
-                "changed", self.on_view_selection_changed
-            )
         self._update_list_status(self._get_tree_count())
         self.set_loading(False)
 
