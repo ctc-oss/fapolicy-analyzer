@@ -25,7 +25,7 @@ from fapolicy_analyzer.ui.actions import (
     remove_notification,
 )
 from fapolicy_analyzer.ui.store import dispatch, get_notifications_feature
-from fapolicy_analyzer.ui.ui_widget import UIConnectedWidget
+from fapolicy_analyzer.ui.ui_widget import UIConnectedWidget, configure_literal_label
 
 gi.require_version("GtkSource", "3.0")
 from gi.repository import Gtk  # isort: skip
@@ -37,6 +37,8 @@ class Notification(UIConnectedWidget):
             get_notifications_feature(), on_next=self.on_next_notifications
         )
         self.__message = self.get_object("message")
+        configure_literal_label(self.__message)
+        self.__message.set_yalign(0.5)
         self.__container = self.get_object("container")
         self.__closeBtn = self.get_object("closeBtn")
         self.timerDuration = timer_duration
@@ -75,6 +77,8 @@ class Notification(UIConnectedWidget):
         notification_type = notification.type
         self.__set_notification_style(notification_type)
         self.__message.set_label(message)
+        if self.__notification_id != notification.id:
+            self.get_object("messageScroll").get_vadjustment().set_value(0)
         self.__notification_id = notification.id
 
     def on_next_notifications(self, notifications: Sequence[Notification]):

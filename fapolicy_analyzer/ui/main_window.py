@@ -126,8 +126,6 @@ class MainWindow(UIConnectedWidget):
         self.__page = None
         self.__help = None
 
-        toaster = Notification(timer_duration=5)
-        self.get_object("overlay").add_overlay(toaster.get_ref())
         self.mainContent = self.get_object("mainContent")
         # Set menu items in default initial state
         self.get_object("restoreMenu").set_sensitive(False)
@@ -149,7 +147,7 @@ class MainWindow(UIConnectedWidget):
         self.get_object("auditlogMenu").set_sensitive(is_audit_available())
         self.get_object("statsViewMenuItem").set_sensitive(is_stats_available())
 
-        self.__add_toolbar()
+        self.__add_toolbar_and_notifications()
 
         # load app config
         dispatch(request_app_config())
@@ -160,7 +158,7 @@ class MainWindow(UIConnectedWidget):
 
         self.window.show_all()
 
-    def __add_toolbar(self):
+    def __add_toolbar_and_notifications(self):
         # Set of actions available to all UIPages
         self.__actions = {
             "actions": [
@@ -177,6 +175,10 @@ class MainWindow(UIConnectedWidget):
         app_area = self.get_object("appArea")
         app_area.pack_start(self.__toolbar, False, True, 0)
         app_area.reorder_child(self.__toolbar, 1)
+
+        banner = Notification(timer_duration=5).get_ref()
+        app_area.pack_start(banner, False, True, 0)
+        app_area.reorder_child(banner, 2)
 
     def __unapplied_changes(self):
         if not self.__pending and not self.__has_unsaved_edits():

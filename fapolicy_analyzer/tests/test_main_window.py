@@ -29,12 +29,12 @@ from reactivex.subject import Subject
 from fapolicy_analyzer.redux import Action
 from fapolicy_analyzer.tests.helpers import refresh_gui
 from fapolicy_analyzer.ui import DOMAIN
-from fapolicy_analyzer.ui.actions import ADD_NOTIFICATION
+from fapolicy_analyzer.ui.actions import ADD_NOTIFICATION, add_notification
 from fapolicy_analyzer.ui.changeset_wrapper import TrustChangeset
 from fapolicy_analyzer.ui.fapd_manager import ServiceStatus
 from fapolicy_analyzer.ui.main_window import MainWindow
 from fapolicy_analyzer.ui.session_manager import NotificationType, sessionManager
-from fapolicy_analyzer.ui.store import init_store
+from fapolicy_analyzer.ui.store import dispatch, init_store
 from fapolicy_analyzer.ui.strings import AUTOSAVE_RESTORE_ERROR_MSG
 
 gi.require_version("GtkSource", "3.0")
@@ -697,6 +697,38 @@ def test_profiler_ui_default(mainWindow):
 def test_profiler_ui_file_override(profiler_file_override, mainWindow):
     menu_item = mainWindow.get_object("profileExecMenu")
     assert menu_item.get_sensitive()
+
+
+def test_error_banner_keeps_toolbar_and_dismiss_accessible(mainWindow):
+    window = mainWindow.get_ref()
+    _, toolbar, banner, content, _ = mainWindow.get_object("appArea").get_children()
+    banner.set_transition_duration(0)
+    window.check_resize()
+    original_y = content.get_allocation().y
+
+    message = "Rejected\n" + "x" * 300 + "\nreason" * 30
+    dispatch(add_notification(message, NotificationType.ERROR))
+    window.check_resize()
+    scroll, dismiss = banner.get_child().get_children()
+    assert toolbar.get_allocation().y + toolbar.get_allocated_height() <= banner.get_allocation().y
+    assert banner.get_allocation().y + banner.get_allocated_height() <= content.get_allocation().y
+    x, y = dismiss.translate_coordinates(window, 0, 0)
+    assert 0 <= x <= window.get_allocated_width() - dismiss.get_allocated_width()
+    assert original_y <= y <= content.get_allocation().y - dismiss.get_allocated_height()
+    assert banner.child_focus(Gtk.DirectionType.TAB_FORWARD)
+    if window.get_focus() != dismiss:
+        assert banner.child_focus(Gtk.DirectionType.TAB_FORWARD)
+    assert window.get_focus() == dismiss
+
+    offset = scroll.get_vadjustment()
+    offset.set_value(60)
+    dispatch(add_notification(message, NotificationType.ERROR))
+    assert offset.get_value() == 60
+    dismiss.clicked()
+    assert offset.get_value() == 0
+    dismiss.clicked()
+    window.check_resize()
+    assert content.get_allocation().y == original_y
 
 
 def test_added_page_specific_toolbar_buttons(mainWindow):
