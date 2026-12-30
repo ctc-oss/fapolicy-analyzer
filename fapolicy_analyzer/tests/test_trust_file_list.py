@@ -21,7 +21,6 @@ from time import localtime, mktime, strftime
 from unittest.mock import MagicMock
 
 from gi.repository import Gtk
-from fapolicy_analyzer.tests.helpers import refresh_gui
 
 from fapolicy_analyzer.ui.trust_file_list import TrustFileList, epoch_to_string
 
@@ -59,36 +58,63 @@ def test_uses_custom_markup_func(mocker):
     markup_func.assert_called_with("t")
 
 
-def test_loads_trust_store(widget, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.trust_file_list.ThreadPoolExecutor",
-        return_value=MagicMock(submit=lambda x: x()),
-    )
-    mocker.patch(
-        "fapolicy_analyzer.ui.trust_file_list.GLib.idle_add",
-        side_effect=lambda x, args: x(args),
-    )
-    widget.init_list(2)
+@pytest.fixture
+def start_load(widget, mocker):
+    # Drive the timer and producer independently without sleeps.
+    timer = mocker.patch("fapolicy_analyzer.ui.trust_file_list.GLib.timeout_add")
+    mocker.patch.object(widget._TrustFileList__executor, "submit", side_effect=lambda fn, *args: fn(*args))
+    mocker.patch("fapolicy_analyzer.ui.trust_file_list.monotonic", return_value=0)
+
+    def start(total):
+        widget.init_list(total)
+        interval, callback, *args = timer.call_args.args
+        assert 0 < interval <= 20
+        return lambda: callback(*args)
+
+    return start
+
+
+def test_ready_rows_are_not_limited_to_200_per_tick(widget, start_load):
+    tick = start_load(202)
+    widget.append_trust(_trust * 101)
+    assert not tick()
+    model = widget.treeView.get_model()
+    assert [row[0] for row in model] == ["u"] * 101 + ["t"] * 101
+    assert [row[2] for row in model] == ["/tmp/bar"] * 101 + ["/tmp/foo"] * 101
+    assert widget.treeCount.get_text() == "202  files"
+    assert widget.search.get_sensitive() and widget.search.get_tooltip_text() is None
+
+
+def test_slow_insert_yields_and_delayed_rows_complete_the_filter(widget, start_load, mocker):
+    tick = start_load(3)
     widget.append_trust(_trust)
-    refresh_gui(delay=0.5)
-    view = widget.get_object("treeView")
-    assert [t.status for t in _trust] == [x[0] for x in view.get_model()]
-    assert [t.path for t in _trust] == [x[2] for x in view.get_model()]
+    clock = mocker.patch("fapolicy_analyzer.ui.trust_file_list.monotonic", side_effect=[0, 0.010])
+    assert tick() and widget._get_tree_count() == 1
+    clock.side_effect = None
+    clock.return_value = 1
+    assert widget.progress_bar.get_fraction() == pytest.approx(0.33)
+    assert tick() and widget._get_tree_count() == 2
+    assert tick() and not widget.search.get_sensitive()
+    widget.append_trust(_trust[:1])
+    assert not tick()
+    assert widget.progress_bar not in widget.view_container.get_children()
+    widget.search.set_text("foo")
+    widget.on_search_activate()
+    assert widget.treeCount.get_text() == "1 / 3 files"
 
 
-def test_cancels_load_trust_store(widget, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.trust_file_list.ThreadPoolExecutor",
-        return_value=MagicMock(submit=lambda x: x()),
-    )
-    mockIdleAdd = mocker.patch("fapolicy_analyzer.ui.trust_file_list.GLib.idle_add")
-    widget.init_list(2)
-    # trust_file_list._executorCanceled = True
+def test_replaced_and_destroyed_timers_leave_queued_rows_alone(widget, start_load):
+    stale = start_load(2)
+    widget.append_trust(_trust)
+    tick = start_load(1)
+    widget.append_trust(_trust[:1])
+    assert not stale()
+    assert widget._get_tree_count() == 0 and not widget.search.get_sensitive()
     widget.on_destroy()
-
     widget.append_trust(_trust)
-    refresh_gui(delay=0.5)
-    mockIdleAdd.assert_not_called()
+    assert not tick()
+    assert widget._get_tree_count() == 0
+    assert widget._TrustFileList__queue.qsize() == 1
 
 
 def test_fires_trust_selection_changed(widget):
@@ -126,53 +152,11 @@ def test_only_missing_checks_are_labelled_missing(widget, status, date):
     assert widget._row_data(record)[1] == date
 
 
-def test_tree_count_full(widget, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.trust_file_list.ThreadPoolExecutor",
-        return_value=MagicMock(submit=lambda x: x()),
-    )
-    mocker.patch(
-        "fapolicy_analyzer.ui.trust_file_list.GLib.idle_add",
-        side_effect=lambda x, args: x(args),
-    )
-    widget.init_list(2)
-    widget.append_trust(_trust)
-    refresh_gui(delay=0.5)
-    assert widget.treeCount.get_text() == "2  files"
-
-
-def test_tree_count_empty(widget, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.trust_file_list.ThreadPoolExecutor",
-        return_value=MagicMock(submit=lambda x: x()),
-    )
-    mocker.patch(
-        "fapolicy_analyzer.ui.trust_file_list.GLib.idle_add",
-        side_effect=lambda x, args: x(args),
-    )
-    widget.init_list(0)
-    widget.append_trust([])
-    refresh_gui(delay=0.5)
+def test_tree_count_empty(widget, start_load):
+    tick = start_load(0)
+    assert not tick()
     assert widget.treeCount.get_text() == "0  files"
-
-
-def test_tree_count_partial(widget, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.trust_file_list.ThreadPoolExecutor",
-        return_value=MagicMock(submit=lambda x: x()),
-    )
-    mocker.patch(
-        "fapolicy_analyzer.ui.trust_file_list.GLib.idle_add",
-        side_effect=lambda x, args: x(args),
-    )
-    widget.init_list(2)
-    widget.append_trust(_trust)
-    refresh_gui(delay=0.5)
-    viewFilter = widget.get_object("search")
-    viewFilter.set_text("foo")
-    widget.on_search_activate()
-    refresh_gui(delay=0.3)
-    assert widget.treeCount.get_text() == "1 / 2 files"
+    assert widget.search.get_sensitive()
 
 
 def test_interrupted_worker_cannot_append_to_the_replacement_queue(widget, mocker):
