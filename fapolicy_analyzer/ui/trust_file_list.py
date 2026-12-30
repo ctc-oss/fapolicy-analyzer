@@ -15,9 +15,9 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from locale import gettext as _  # skip
-from queue import Queue
+from queue import Empty, Queue
 from threading import Event
-from time import localtime, mktime, strftime, strptime
+from time import localtime, mktime, monotonic, strftime, strptime
 
 import gi
 
@@ -91,10 +91,6 @@ class TrustFileList(SearchableList):
         self.trust_selection_changed(trust)
 
     def _columns(self):
-        def txt_color_func(col, renderer, model, iter, *args):
-            color = model.get_value(iter, 5)
-            renderer.set_property("foreground", color)
-
         # trust status column
         trustColumn = Gtk.TreeViewColumn(
             strings.FILE_LIST_TRUST_HEADER,
@@ -110,8 +106,8 @@ class TrustFileList(SearchableList):
             mtimeRenderer,
             text=1,
             cell_background=4,
+            foreground=5,
         )
-        mtimeColumn.set_cell_data_func(mtimeRenderer, txt_color_func)
         mtimeColumn.set_sort_column_id(1)
 
         # fullpath column
@@ -123,8 +119,8 @@ class TrustFileList(SearchableList):
             fileRenderer,
             text=2,
             cell_background=4,
+            foreground=5,
         )
-        fileColumn.set_cell_data_func(fileRenderer, txt_color_func)
         fileColumn.set_sort_column_id(2)
         fileColumn.set_expand(True)
         fileColumn.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
@@ -170,14 +166,25 @@ class TrustFileList(SearchableList):
         self.load_store(count_of_trust_entries, store)
 
     def load_store(self, count_of_trust_entries, store):
+        # Aim to spend half of each interval draining ready rows, leaving
+        # time for input, progress updates and repaints on the GTK thread.
+        interval_ms = 12
+        budget_seconds = (interval_ms / 1000) / 2
+        last_percent = -1
+        columns = range(store.get_n_columns())
+
         def process_rows(queue, total, store, event):
-            columns = range(store.get_n_columns())
-            for i in range(200):
-                if queue.empty() or event.is_set():
+            nonlocal last_percent
+            deadline = monotonic() + budget_seconds
+            while not event.is_set():
+                try:
+                    row = queue.get_nowait()
+                except Empty:
                     break
-                row = queue.get()
                 store.insert_with_valuesv(-1, columns, row)
                 queue.task_done()
+                if monotonic() >= deadline:
+                    break
 
             if event.is_set():
                 return False
@@ -185,6 +192,9 @@ class TrustFileList(SearchableList):
             count = self._get_tree_count()
             if count < total:
                 pct = int(count / total * 100)
+                if pct == last_percent:
+                    return True
+                last_percent = pct
                 self._update_loading_status(f(_("Loading trust {pct}% complete...")))
                 self._update_progress(pct)
                 return True
@@ -209,7 +219,7 @@ class TrustFileList(SearchableList):
         self.__queue = Queue()
         self.__event = Event()
         GLib.timeout_add(
-            200,
+            interval_ms,
             process_rows,
             self.__queue,
             count_of_trust_entries,
