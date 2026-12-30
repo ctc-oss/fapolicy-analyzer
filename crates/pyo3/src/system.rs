@@ -351,10 +351,10 @@ impl PySystem {
 fn config_difference(lhs: &PySystem, rhs: &PySystem) -> String {
     log::debug!("config_difference");
 
-    config_diff(&lhs.config_text(), &rhs.config_text())
+    text_diff(&lhs.config_text(), &rhs.config_text())
 }
 
-fn config_diff(previous: &str, current: &str) -> String {
+fn text_diff(previous: &str, current: &str) -> String {
     let diff = TextDiff::from_lines(previous, current);
     let mut output = String::new();
     for line in diff.iter_all_changes() {
@@ -376,28 +376,14 @@ fn config_diff(previous: &str, current: &str) -> String {
 
 #[pyfunction]
 fn trust_filter_difference(lhs: &PySystem, rhs: &PySystem) -> String {
-    config_diff(&lhs.trust_filter_text(), &rhs.trust_filter_text())
+    text_diff(&lhs.trust_filter_text(), &rhs.trust_filter_text())
 }
 
-// todo;; this should become more advanced and be based on rule db rather than text
 #[pyfunction]
 fn rules_difference(lhs: &PySystem, rhs: &PySystem) -> String {
     log::debug!("rules_difference");
 
-    let ltxt = lhs.rules_text();
-    let rtxt = rhs.rules_text();
-    let diff = TextDiff::from_lines(&ltxt, &rtxt);
-
-    let mut diff_lines = vec![];
-    for line in diff.iter_all_changes() {
-        let sign = match line.tag() {
-            ChangeTag::Delete => "-",
-            ChangeTag::Insert => "+",
-            ChangeTag::Equal => " ",
-        };
-        diff_lines.push(format!("{sign}{line}"));
-    }
-    diff_lines.join("")
+    text_diff(&lhs.rules_text(), &rhs.rules_text())
 }
 
 /// Creates a [PySystem] that has all trust entries checked against disk
@@ -448,7 +434,7 @@ mod tests {
     #[test]
     fn configuration_diff_preserves_formatting_and_marks_a_missing_line_ending() {
         assert_eq!(
-            super::config_diff("\n# header  \nuid = root\n", "\n# header  \nuid = root"),
+            super::text_diff("\n# header  \nuid = root\n", "\n# header  \nuid = root"),
             " \n # header  \n-uid = root\n+uid = root\n\\ No newline at end of file\n"
         );
     }
