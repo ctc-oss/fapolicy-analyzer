@@ -222,6 +222,10 @@ jobs:
           python3 -c 'import fapolicy_analyzer.rust, reactivex, gi; print(fapolicy_analyzer.__version__)'
           test -s /usr/share/help/C/fapolicy-analyzer/User-Guide.html
 
+      - name: Verify the installed GUI enables Audit Log
+        run: |
+          python3 -I -c 'import fapolicy_analyzer as app; assert app.is_audit_available(), "Audit Log is disabled"'
+
   copr:
     name: Build in COPR (${{ matrix.dist }})
     needs: [sources, install]
