@@ -909,3 +909,20 @@ fn only_check_changed_live_configuration_and_preserve_the_draft() {
         "permissive = 0\n"
     );
 }
+
+#[test]
+fn trust_diagnostics_are_available_during_publication() {
+    let (_dir, mut state) = fixture();
+    state
+        .history
+        .unavailable
+        .insert(Resource::Trust, "unreadable fragment".into());
+    let (send, recv) = std::sync::mpsc::channel();
+    let journal = state.history.lock().unwrap();
+    let reader = state.clone();
+    let worker = std::thread::spawn(move || send.send(trust_source_errors(&reader)));
+    let result = recv.recv_timeout(std::time::Duration::from_secs(2));
+    drop(journal);
+    worker.join().unwrap().unwrap();
+    assert_eq!(result.unwrap(), ["unreadable fragment"]);
+}
