@@ -176,6 +176,30 @@ class RulesListView(SearchableList):
             self.treeView.expand_row(store.get_path(iter), False)
             iter = store.iter_next(iter)
 
+    def _filter_view(self, model, treeiter, data):
+        query = self.search.get_text()
+        if not query:
+            return True
+
+        # Keep the file heading and diagnostics with each matching rule.
+        depth = model.iter_depth(treeiter)
+        if depth == 0:
+            return any(query in rule[0] for rule in model[treeiter].iterchildren())
+        return depth > 1 or query in model[treeiter][0]
+
+    def on_search_activate(self, *args):
+        super().on_search_activate(*args)
+        # File headings share the same sort key. Reapply the sort in file
+        # order so a returning group isn't appended after later matches.
+        model = Gtk.TreeModelSort(model=self._store)
+        model.set_sort_column_id(self.defaultSortIndex, self.defaultSortDirection)
+        self.treeView.set_model(model)
+        self.__set_default_view(self._store)
+
+    def _get_tree_count(self):
+        # Only direct children of the filtered file headings are rules.
+        return sum(self._store.iter_n_children(group.iter) for group in self._store)
+
     def _update_list_status(self, count):
         label = RULE_LABEL if count == 1 else RULES_LABEL
         self.treeCount.set_text(" ".join([str(count), label]))

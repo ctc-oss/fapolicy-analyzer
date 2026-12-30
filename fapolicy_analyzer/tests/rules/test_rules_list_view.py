@@ -19,6 +19,7 @@ import gi
 import pytest
 from fapolicy_analyzer.ui.configs import Colors
 from fapolicy_analyzer.ui.rules.rules_list_view import RulesListView
+from fapolicy_analyzer.ui.strings import RULE_LABEL, RULES_LABEL
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # isort: skip
@@ -132,3 +133,37 @@ def test_renders_info_rows(widget):
     model.foreach(get_assertion_info)
     assert info_messages == expected_messages
     assert info_colors == expected_colors
+
+
+def test_counts_rules_independently_of_expansion(widget):
+    widget.render_rules(mock_rules)
+    assert widget.treeCount.get_text() == f"4 {RULES_LABEL}"
+    widget.treeView.collapse_all()
+    assert widget.treeCount.get_text() == f"4 {RULES_LABEL}"
+    widget.treeView.expand_all()
+    assert widget.treeCount.get_text() == f"4 {RULES_LABEL}"
+
+
+def test_counts_filtered_rules(widget):
+    widget.render_rules(mock_rules)
+    for text, expected in [
+        ("Number 3", [3]),
+        ("Number", [1, 2, 3, 4]),
+        ("Rule File", []),
+        ("warning message", []),
+        ("", [1, 2, 3, 4]),
+    ]:
+        widget.search.set_text(text)
+        widget.search.emit("activate")
+        model = widget.treeView.get_model()
+        assert [rule[1] for group in model for rule in group.iterchildren()] == expected
+        assert all(widget.treeView.row_expanded(group.path) for group in model)
+        label = RULE_LABEL if len(expected) == 1 else RULES_LABEL
+        assert widget.treeCount.get_text() == f"{len(expected)} {label}"
+
+
+def test_updates_count_when_replacing_rules(widget):
+    widget.render_rules([mock_rules[3]])
+    assert widget.treeCount.get_text() == f"1 {RULE_LABEL}"
+    widget.render_rules([])
+    assert widget.treeCount.get_text() == f"0 {RULES_LABEL}"
