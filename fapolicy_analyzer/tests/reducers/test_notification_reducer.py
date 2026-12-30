@@ -13,8 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
-
 from unittest.mock import MagicMock
 
 from fapolicy_analyzer.ui.actions import Notification, NotificationType

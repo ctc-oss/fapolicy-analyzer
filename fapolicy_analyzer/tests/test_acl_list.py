@@ -16,7 +16,6 @@
 import gi
 import pytest
 
-import context  # noqa: F401
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk

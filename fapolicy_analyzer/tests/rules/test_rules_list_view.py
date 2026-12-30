@@ -13,7 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
 from unittest.mock import MagicMock
 
 import gi
@@ -109,7 +108,10 @@ def test_renders_rules(widget):
 
 def test_highlight_row(widget):
     widget.render_rules(mock_rules)
-    widget.highlight_row_from_data(1)
+    widget.highlight_row_from_data(3)
+    model, row = widget.get_object("treeView").get_selection().get_selected()
+    assert row is not None
+    assert model[row][1] == 3
 
 
 def test_renders_info_rows(widget):

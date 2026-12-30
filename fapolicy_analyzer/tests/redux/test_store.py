@@ -20,17 +20,9 @@
 
 import unittest
 from unittest import TestCase
-from os.path import dirname
 from fapolicy_analyzer.redux import create_store, ReduxRootStore, select
 from reactivex.operators import map, first, filter
 from .init.feature import create_init_feature, select_init_feature_module
-
-# Current directory
-HERE = dirname(__file__)
-
-
-def raise_error(error):
-    raise error
 
 
 class TestReduxStore(TestCase):

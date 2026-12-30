@@ -13,8 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
-
 from unittest.mock import MagicMock
 
 import gi
@@ -22,7 +20,7 @@ import pytest
 from callee import Contains
 from fapolicy_analyzer.ui.searchable_list import SearchableList
 
-from helpers import refresh_gui
+from fapolicy_analyzer.tests.helpers import refresh_gui
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # isort: skip

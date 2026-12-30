@@ -18,7 +18,6 @@ import re
 import gi
 import pytest
 
-import context  # noqa: F401
 
 gi.require_version("Gtk", "3.0")
 from unittest.mock import MagicMock
@@ -182,11 +181,12 @@ def test_path_color(widget):
     widget.load_store(_events([{0: _mock_object(access="D", perm="any")}]))
     assert view.get_model()[0][4] == Colors.LIGHT_RED
     assert view.get_model()[0][5] == Colors.WHITE
-    # Full Access
-    widget.load_store(_events([{0: _mock_object(access="A", perm="any")}]))
-    assert view.get_model()[0][4] == Colors.ORANGE
+    # Allowed and trusted
+    trusted = _mock_object(trust="ST", trust_status="T", access="A", perm="any")
+    widget.load_store(_events([{0: trusted}]))
+    assert view.get_model()[0][4] == Colors.LIGHT_GREEN
     assert view.get_model()[0][5] == Colors.BLACK
-    # Partical Access
+    # Allowed without trust
     widget.load_store(_events([{0: _mock_object(access="A", perm="any")}]))
     assert view.get_model()[0][4] == Colors.ORANGE
     assert view.get_model()[0][5] == Colors.BLACK

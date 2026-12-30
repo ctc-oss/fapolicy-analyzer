@@ -13,7 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401
 import gi
 import pytest
 
@@ -22,7 +21,7 @@ from time import localtime, mktime, strftime
 from unittest.mock import MagicMock
 
 from gi.repository import Gtk
-from helpers import refresh_gui
+from fapolicy_analyzer.tests.helpers import refresh_gui
 
 from fapolicy_analyzer.ui.trust_file_list import TrustFileList, epoch_to_string
 

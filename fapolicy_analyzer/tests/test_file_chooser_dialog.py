@@ -37,45 +37,25 @@ def test_creates_dialog(parent):
     assert dialog.get_do_overwrite_confirmation()
 
 
-def test_get_filename(parent, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.file_chooser_dialog.Gtk.FileChooserDialog.run",
-        return_value=Gtk.ResponseType.OK,
-    )
-    mocker.patch(
-        "fapolicy_analyzer.ui.add_file_button.Gtk.FileChooserDialog.get_filename",
-        return_value="foo",
-    )
+@pytest.mark.parametrize(
+    "method, response, value, expected",
+    [
+        ("get_filename", Gtk.ResponseType.OK, "foo", "foo"),
+        ("get_filename", Gtk.ResponseType.CANCEL, "foo", None),
+        ("get_filenames", Gtk.ResponseType.OK, ["foo"], ["foo"]),
+        ("get_filenames", Gtk.ResponseType.CANCEL, ["foo"], []),
+    ],
+    ids=["single-ok", "single-cancel", "multiple-ok", "multiple-cancel"],
+)
+def test_selection(parent, mocker, method, response, value, expected):
+    mocker.patch.object(Gtk.FileChooserDialog, "run", return_value=response)
+    getter = mocker.patch.object(Gtk.FileChooserDialog, method, return_value=value)
     dialog = FileChooserDialog(title="", parent=parent)
-    assert dialog.get_filename() == "foo"
-
-
-def test_get_filename_cancel(parent, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.file_chooser_dialog.Gtk.FileChooserDialog.run",
-        return_value=Gtk.ResponseType.CANCEL,
-    )
-    dialog = FileChooserDialog(title="", parent=parent)
-    assert dialog.get_filename() is None
-
-
-def test_get_filenames(parent, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.file_chooser_dialog.Gtk.FileChooserDialog.run",
-        return_value=Gtk.ResponseType.OK,
-    )
-    mocker.patch(
-        "fapolicy_analyzer.ui.add_file_button.Gtk.FileChooserDialog.get_filenames",
-        return_value=["foo"],
-    )
-    dialog = FileChooserDialog(title="", parent=parent)
-    assert dialog.get_filenames() == ["foo"]
-
-
-def test_get_filenames_cancel(parent, mocker):
-    mocker.patch(
-        "fapolicy_analyzer.ui.file_chooser_dialog.Gtk.FileChooserDialog.run",
-        return_value=Gtk.ResponseType.CANCEL,
-    )
-    dialog = FileChooserDialog(title="", parent=parent)
-    assert dialog.get_filenames() == []
+    result = getattr(dialog, method)()
+    if expected is None:
+        assert result is None
+    else:
+        assert result == expected
+    if response == Gtk.ResponseType.CANCEL:
+        getter.assert_not_called()
+    assert dialog.get_select_multiple() == (method == "get_filenames")

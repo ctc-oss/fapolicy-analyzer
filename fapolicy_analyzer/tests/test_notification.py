@@ -13,7 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
 from time import sleep
 
 import gi
@@ -26,7 +25,6 @@ from fapolicy_analyzer.ui.actions import REMOVE_NOTIFICATION
 from fapolicy_analyzer.ui.actions import Notification as Note
 from fapolicy_analyzer.ui.actions import NotificationType
 from fapolicy_analyzer.ui.notification import Notification
-from fapolicy_analyzer.ui.session_manager import sessionManager
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # isort: skip
@@ -59,13 +57,6 @@ def widget(mock_notifications_feature, notifications):
     return widget
 
 
-@pytest.fixture
-def state():
-    yield sessionManager
-    sessionManager.systemNotification = None
-
-
-@pytest.mark.usefixtures("mock_notifications_feature")
 @pytest.mark.parametrize(
     "notifications, notification_type",
     [([Note(0, "foo", t, None)], t) for t in list(NotificationType)],
@@ -80,7 +71,6 @@ def test_shows_notification(widget, notification_type):
     )
 
 
-@pytest.mark.usefixtures("mock_notifications_feature")
 @pytest.mark.parametrize(
     "notifications",
     [[Note(0, "foo", t, None)] for t in list(NotificationType)],
@@ -95,7 +85,6 @@ def test_closes_notification(widget, mock_dispatch, mock_notifications_feature):
     assert not widget.get_ref().get_child_revealed()
 
 
-@pytest.mark.usefixtures("mock_notifications_feature")
 @pytest.mark.parametrize(
     "notifications",
     [
@@ -125,7 +114,6 @@ def test_notification_times_out(widget, mock_dispatch, mock_notifications_featur
     assert not widget.get_ref().get_child_revealed()
 
 
-@pytest.mark.usefixtures("mock_notifications_feature")
 @pytest.mark.parametrize(
     "notifications",
     [[Note(0, "foo", t, None)] for t in [NotificationType.ERROR]],

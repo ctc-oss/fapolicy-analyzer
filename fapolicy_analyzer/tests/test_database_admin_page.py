@@ -13,13 +13,12 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401
 import gi
 import pytest
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
-from mocks import mock_System
+from fapolicy_analyzer.tests.mocks import mock_System
 from fapolicy_analyzer.ui.database_admin_page import DatabaseAdminPage
 from fapolicy_analyzer.ui.store import init_store
 

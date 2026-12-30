@@ -15,7 +15,6 @@
 
 import gi
 
-import context  # noqa: F401
 
 gi.require_version("Gtk", "3.0")
 from fapolicy_analyzer.ui.deploy_revert_dialog import DeployRevertDialog

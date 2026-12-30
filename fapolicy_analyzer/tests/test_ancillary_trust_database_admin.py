@@ -13,7 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
 from unittest.mock import MagicMock
 
 import gi
@@ -21,7 +20,7 @@ import pytest
 from callee import InstanceOf
 from callee.attributes import Attrs
 from callee.collections import Sequence
-from mocks import checked_trust, detail_text, mock_System
+from fapolicy_analyzer.tests.mocks import checked_trust, detail_text, mock_System
 from reactivex.subject import Subject
 
 from fapolicy_analyzer.redux import Action
@@ -44,6 +43,8 @@ from fapolicy_analyzer.ui.strings import (
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # isort: skip
 
+FILE_PATHS = ("/tmp/first", "/tmp/second file")
+
 
 def mock_changesets_state(changesets=[], error=False):
     return MagicMock(spec=TrustChangeset, changesets=changesets, error=error)
@@ -57,7 +58,9 @@ def mock_dispatch(mocker):
 @pytest.fixture
 def widget(mock_dispatch):
     init_store(mock_System())
-    return AncillaryTrustDatabaseAdmin()
+    admin = AncillaryTrustDatabaseAdmin()
+    mock_dispatch.reset_mock()
+    return admin
 
 
 def test_creates_widget(widget):
@@ -109,23 +112,26 @@ def test_clears_trust_details(widget, mocker):
     widget.trustFileDetails.clear.assert_called()
 
 
-def test_add_trusted_files(widget, mock_dispatch):
-    widget.add_trusted_files("foo")
-    mock_dispatch.assert_called_with(
-        InstanceOf(Action)
-        & Attrs(type=APPLY_CHANGESETS, payload=Sequence(of=InstanceOf(TrustChangeset)))
+def assert_file_edits(mock_dispatch, operation, destination=None):
+    mock_dispatch.assert_called_once()
+    (action,) = mock_dispatch.call_args.args
+    assert isinstance(action, Action)
+    assert action.type == APPLY_CHANGESETS
+    (changeset,) = action.payload
+    assert isinstance(changeset, TrustChangeset)
+    assert changeset.edits() == tuple(
+        (path, operation, destination) for path in FILE_PATHS
     )
+
+
+def test_add_trusted_files(widget, mock_dispatch):
+    widget.add_trusted_files(*FILE_PATHS)
+    assert_file_edits(mock_dispatch, "Add")
 
 
 def test_delete_trusted_files(widget, mock_dispatch):
-    widget.add_trusted_files("foo")
-    mock_dispatch.assert_called_with(
-        InstanceOf(Action)
-        & Attrs(
-            type=APPLY_CHANGESETS,
-            payload=Sequence(of=InstanceOf(TrustChangeset)),
-        )
-    )
+    widget.delete_trusted_files(*FILE_PATHS)
+    assert_file_edits(mock_dispatch, "Del")
 
 
 def test_on_trustBtn_clicked(widget, mock_dispatch):
@@ -220,35 +226,25 @@ def test_on_untrustBtn_clicked_empty(widget, mock_dispatch):
 
 
 def test_on_file_added(widget, mock_dispatch):
-    widget.on_files_added("foo")
-    mock_dispatch.assert_called_with(
-        InstanceOf(Action)
-        & Attrs(type=APPLY_CHANGESETS, payload=Sequence(of=InstanceOf(TrustChangeset)))
-    )
+    widget.on_files_added(list(FILE_PATHS), destination="nested/file")
+    assert_file_edits(mock_dispatch, "Add", "nested/file")
 
 
 def test_on_file_added_empty(widget, mock_dispatch):
     widget.on_files_added(None)
-    mock_dispatch.assert_not_any_call(
-        InstanceOf(Action)
-        & Attrs(type=APPLY_CHANGESETS, payload=Sequence(of=InstanceOf(TrustChangeset)))
-    )
+    widget.on_files_added([])
+    mock_dispatch.assert_not_called()
 
 
 def test_on_file_deleted(widget, mock_dispatch):
-    widget.on_files_deleted("foo")
-    mock_dispatch.assert_called_with(
-        InstanceOf(Action)
-        & Attrs(type=APPLY_CHANGESETS, payload=Sequence(of=InstanceOf(TrustChangeset)))
-    )
+    widget.on_files_deleted(list(FILE_PATHS))
+    assert_file_edits(mock_dispatch, "Del")
 
 
 def test_on_file_deleted_empty(widget, mock_dispatch):
     widget.on_files_deleted(None)
-    mock_dispatch.assert_not_any_call(
-        InstanceOf(Action)
-        & Attrs(type=APPLY_CHANGESETS, payload=Sequence(of=InstanceOf(TrustChangeset)))
-    )
+    widget.on_files_deleted([])
+    mock_dispatch.assert_not_called()
 
 
 def test_reloads_trust_w_changeset_change(mock_dispatch, mocker):

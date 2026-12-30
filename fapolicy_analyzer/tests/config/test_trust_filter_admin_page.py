@@ -13,14 +13,13 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
 from unittest.mock import MagicMock
 
 import gi
 import pytest
 
 from callee import Attrs, InstanceOf
-from mocks import mock_System
+from fapolicy_analyzer.tests.mocks import mock_System
 from reactivex.subject import Subject
 
 from fapolicy_analyzer import filter_text_error_check

@@ -13,7 +13,6 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import context  # noqa: F401 # isort: skip
 from unittest.mock import MagicMock
 
 import gi
@@ -21,7 +20,7 @@ import pytest
 from callee import Attrs, InstanceOf
 
 from fapolicy_analyzer.ui.types import LogType
-from mocks import mock_events, mock_groups, mock_log, mock_System, mock_users
+from fapolicy_analyzer.tests.mocks import mock_events, mock_groups, mock_log, mock_System, mock_users
 from reactivex.subject import Subject
 from pytest_lazy_fixtures import lf
 
