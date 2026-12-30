@@ -76,15 +76,15 @@ def test_uses_custom_markup_func():
     widget.append_trust(_trust)
     refresh_gui(delay=0.5)
     view = widget.get_object("treeView")
-    assert ["T / <b><u>D</u></b>", "<b><u>T</u></b> / D", "U"] == [
-        x[0] for x in view.get_model()
-    ]
-    assert [Colors.LIGHT_RED, Colors.LIGHT_GREEN, Colors.ORANGE] == [
+    assert [
+        f'T / <span color="{Colors.RED}"><b><u>D</u></b></span>',
+        f'<span color="{Colors.GREEN}"><b><u>T</u></b></span> / D',
+        "U",
+    ] == [x[0] for x in view.get_model()]
+    assert [Colors.LIGHT_RED, Colors.LIGHT_GREEN, Colors.LIGHT_ORANGE] == [
         x[4] for x in view.get_model()
     ]
-    assert [Colors.WHITE, Colors.BLACK, Colors.BLACK] == [
-        x[5] for x in view.get_model()
-    ]
+    assert all(row[5] == Colors.TEXT for row in view.get_model())
 
 
 def test_fires_files_added(widget, mocker):

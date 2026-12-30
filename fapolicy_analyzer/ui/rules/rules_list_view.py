@@ -69,12 +69,12 @@ class RulesListView(SearchableList):
             if "w" in info_cats
             else (Colors.BLUE, FontWeights.BOLD)
             if "i" in info_cats
-            else (Colors.BLACK, FontWeights.NORMAL)
+            else (Colors.TEXT, FontWeights.NORMAL)
         )
 
     def __info_cat_text_color(self, cat: str) -> str:
         color_map = {"e": Colors.RED, "w": Colors.ORANGE, "i": Colors.BLUE}
-        return color_map.get(cat, Colors.BLACK)
+        return color_map.get(cat, Colors.TEXT)
 
     def __append_origin(self, store, origin):
         return store.append(
@@ -82,8 +82,8 @@ class RulesListView(SearchableList):
             [
                 f"[{origin}]",
                 -1,
-                Colors.WHITE,
-                Colors.DARK_GRAY,
+                Colors.SURFACE,
+                Colors.MUTED,
                 FontWeights.BOLD,
                 "",
                 Pango.Style.ITALIC,
@@ -92,15 +92,12 @@ class RulesListView(SearchableList):
         )
 
     def __append_rule(self, store, rule, parent):
-        row_color = (
-            Colors.WHITE
-        )  # Colors.SHADED if store.iter_n_children(parent) % 2 else Colors.WHITE
         return store.append(
             parent,
             [
                 rule.text,
                 rule.id,
-                row_color,
+                Colors.SURFACE,
                 *self.__rule_text_style(rule),
                 str(rule.id),
                 Pango.Style.NORMAL,

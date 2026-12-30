@@ -80,13 +80,12 @@ def test_refreshes_a_completed_view_on_checkpoint_change_only(mock_system_featur
 
 def test_status_markup(widget):
     assert widget.trust_file_list.markup_func("T") == (
-        "<b><u>T</u></b> / D",
+        f'<span color="{Colors.GREEN}"><b><u>T</u></b></span> / D',
         Colors.LIGHT_GREEN,
     )
     assert widget.trust_file_list.markup_func("D") == (
-        "T / <b><u>D</u></b>",
+        f'T / <span color="{Colors.RED}"><b><u>D</u></b></span>',
         Colors.LIGHT_RED,
-        Colors.WHITE,
     )
 
 

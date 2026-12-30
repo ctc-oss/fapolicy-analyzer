@@ -15,17 +15,19 @@
 
 
 class Colors:
-    BLACK = "black"
-    DARK_GRAY = "dark gray"
-    GREEN = "#008000"
-    LIGHT_RED = "#FF3333"
-    LIGHT_GRAY = "light gray"
-    LIGHT_GREEN = "light green"
-    ORANGE = "#E69F00"
-    RED = "#FF0000"
-    SHADED = "gainsboro"
-    WHITE = "white"
-    BLUE = "blue"
+    # Foreground colors must stay legible on both the row and its selection.
+    TEXT = "#263443"
+    MUTED = "#506070"
+    GREEN = "#10613D"
+    RED = "#9B2637"
+    ORANGE = "#784906"
+    BLUE = "#1C5288"
+
+    SURFACE = "#F7F6F2"
+    LIGHT_GRAY = "#E9ECEC"
+    LIGHT_GREEN = "#DDEFE3"
+    LIGHT_RED = "#F7DEDE"
+    LIGHT_ORANGE = "#FAEACB"
 
 
 class FontWeights:

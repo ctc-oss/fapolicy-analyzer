@@ -108,7 +108,10 @@ class UIBuilderWidget(UIWidget, ABC):
             self._builder.add_from_string(glade)
 
         self._builder.connect_signals(self)
-        UIWidget.__init__(self, self.get_object(snake_to_camelcase(name)))
+        root = self.get_object(snake_to_camelcase(name))
+        if isinstance(root, Gtk.Window):
+            root.get_style_context().add_class("fapolicy-analyzer")
+        UIWidget.__init__(self, root)
 
     def get_object(self, name):
         return self._builder.get_object(name)

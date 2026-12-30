@@ -66,11 +66,11 @@ class ObjectList(SubjectList, Events):
         return seperator.join([wrap(o) if o in matches else o for o in options])
 
     def __colors(self, access, status, trust):
-        green = (Colors.LIGHT_GREEN, Colors.BLACK, ACCESS_ALLOWED_TOOLTIP)
-        orange = (Colors.ORANGE, Colors.BLACK, ACCESS_ALLOWED_TOOLTIP)
-        red = (Colors.LIGHT_RED, Colors.WHITE, ACCESS_DENIED_TOOLTIP)
+        green = (Colors.LIGHT_GREEN, Colors.TEXT, ACCESS_ALLOWED_TOOLTIP)
+        orange = (Colors.LIGHT_ORANGE, Colors.TEXT, ACCESS_ALLOWED_TOOLTIP)
+        red = (Colors.LIGHT_RED, Colors.TEXT, ACCESS_DENIED_TOOLTIP)
         if access in ("?", "F"):
-            return Colors.LIGHT_GRAY, Colors.BLACK, _("No allow or deny decision recorded")
+            return Colors.LIGHT_GRAY, Colors.TEXT, _("No allow or deny decision recorded")
         if access.upper() != "A":
             return red
         elif trust.lower() in ["at", "st"] and status.lower() == "t":

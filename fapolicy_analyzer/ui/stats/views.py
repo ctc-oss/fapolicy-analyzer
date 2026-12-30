@@ -22,6 +22,8 @@ from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 
+from fapolicy_analyzer.ui.configs import Colors
+
 
 def _points(times, values, resets):
     """Break the line before a reset and at each unavailable measurement."""
@@ -37,11 +39,11 @@ def _points(times, values, resets):
 
 class CacheChart:
     def __init__(self, title, labels):
-        figure = Figure(figsize=(4, 2), dpi=100)
+        figure = Figure(figsize=(4, 2), dpi=100, facecolor=Colors.SURFACE)
         self.canvas = FigureCanvas(figure)
         self.canvas.set_size_request(250, 158)
         figure.subplots_adjust(left=0.15, right=0.90, bottom=0.20, top=0.78)
-        self.axis = figure.add_subplot()
+        self.axis = figure.add_subplot(facecolor=Colors.SURFACE)
         self.axis.set_title(title, fontsize=10)
         self.axis.tick_params(labelsize=8)
         self.axis.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))

@@ -24,7 +24,7 @@ import gi
 
 from fapolicy_analyzer import __version__ as app_version
 from fapolicy_analyzer import init_native_logging
-from fapolicy_analyzer.ui import load_resources
+from fapolicy_analyzer.ui import get_resource, load_resources
 from fapolicy_analyzer.util.xdg_utils import (
     app_data_dir_prefix,
     app_state_dir_prefix,
@@ -187,6 +187,11 @@ def main():
 
     _register_types()
     load_resources()
+    provider = Gtk.CssProvider()
+    provider.load_from_data(get_resource("analyzer.css").encode())
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
     show_banner()
     init_store()
     SplashScreen()
