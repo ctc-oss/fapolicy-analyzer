@@ -19,21 +19,18 @@ from fapolicy_analyzer.ui.ui_widget import UIBuilderWidget
 from fapolicy_analyzer.ui.searchable_list import SearchableList
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk  # isort: skip
+from gi.repository import Gtk, Pango  # isort: skip
 
 
 def filter_rule_diff(previous_system, current_system):
-    diffs = rules_difference(previous_system, current_system).split("\n")
-    for d in diffs:
-        if (
-            d.startswith("+")
-            and d.split("+")[-1] + "\n" in previous_system.rules_text()
-        ) or (
-            d.startswith("-")
-            and d.split("-")[-1].split("\n")[0] in current_system.rules_text()
-        ):
-            diffs.remove(d)
-    return diffs
+    # Keep unchanged context so a move shows the new order on both sides.
+    rows = []
+    for line in rules_difference(previous_system, current_system).split("\n"):
+        if line.startswith((" ", "-", "+")):
+            rows.append(line)
+        elif line.startswith("\\ ") and rows:
+            rows[-1] += "\n" + line
+    return rows
 
 
 class RulesDifferenceDialog(UIBuilderWidget):
@@ -47,31 +44,30 @@ class RulesDifferenceDialog(UIBuilderWidget):
         if parent:
             self.get_ref().set_transient_for(parent)
 
-        self.new_list = SearchableList(self.__columns())
-        self.prev_list = SearchableList(self.__columns())
-        self.get_object("newContent").add(self.new_list.get_ref())
-        self.get_object("prevContent").add(self.prev_list.get_ref())
-        new_store = Gtk.ListStore(str)
-        prev_store = Gtk.ListStore(str)
+        rows = filter_rule_diff(previous_system, current_system)
+        self.prev_list = self._pane("prevContent", rows, "-")
+        self.new_list = self._pane("newContent", rows, "+")
 
-        diffs = filter_rule_diff(previous_system, current_system)
-        for d in diffs:
-            if d.startswith("+") and d.split("+")[-1] in current_system.rules_text():
-                new_store.append([d])
-            elif d.startswith("-") and d.split("-")[-1] in current_system.rules_text():
-                new_store.append([d])
-            elif d.startswith("-") and d.split("-")[-1] in previous_system.rules_text():
-                prev_store.append([d])
+    def _pane(self, container, rows, marker):
+        # SearchableList sorts the model. Sort on source position, never policy text.
+        column = Gtk.TreeViewColumn("", Gtk.CellRendererText(), text=0, weight=2)
+        pane = SearchableList([column], defaultSortIndex=1, view_headers_visible=False)
+        # A clipped path should have a visible scrollbar even before pointer movement.
+        pane.treeView.get_ancestor(Gtk.ScrolledWindow).set_overlay_scrolling(False)
+        # The generic row count includes headings, comments and blank lines.
+        pane.treeCount.get_parent().hide()
+        self.get_object(container).pack_start(pane.get_ref(), True, True, 0)
+        store = Gtk.ListStore(str, int, int)
+        first_change = None
+        for line in rows:
+            if first_change is None and line[0] != " ":
+                first_change = len(store)
+            if line[0] in (" ", marker):
+                weight = Pango.Weight.BOLD if line[0] == marker else Pango.Weight.NORMAL
+                store.append((line, len(store), weight))
 
-        self.new_list.load_store(new_store)
-        self.prev_list.load_store(prev_store)
-
-    def __columns(self):
-        merged_col = Gtk.TreeViewColumn("")
-        left_renderer = Gtk.CellRendererText()
-
-        merged_col.pack_start(left_renderer, True)
-
-        merged_col.add_attribute(left_renderer, "text", 0)
-
-        return [merged_col]
+        pane.load_store(store)
+        if first_change is not None and len(store):
+            path = Gtk.TreePath.new_from_indices([min(first_change, len(store) - 1)])
+            pane.treeView.scroll_to_cell(path, None, True, 0.25, 0)
+        return pane
