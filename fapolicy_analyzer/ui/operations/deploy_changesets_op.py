@@ -21,6 +21,8 @@ import gi
 
 from fapolicy_analyzer import System
 from fapolicy_analyzer.ui.actions import (
+    CONFIG_CHECK,
+    RULES_CHECK,
     NotificationType,
     add_notification,
     clear_changesets,
@@ -51,6 +53,17 @@ from fapolicy_analyzer.util.fapd_dbase import fapd_dbase_snapshot
 
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # isort: skip
+
+
+def _deployment_error(error, *, reverting=False):
+    # Both the plan and publication can fail a native check. Keep the original
+    # source location and checker output after the translated operation name.
+    detail = str(error).removeprefix("Deployment failed: ")
+    template = REVERT_SYSTEM_ERROR_MSG if reverting else DEPLOY_SYSTEM_ERROR_MSG
+    check = None
+    if not reverting:
+        check = next((key for key in (CONFIG_CHECK, RULES_CHECK) if key in detail), None)
+    return add_notification(template.format(error=detail), NotificationType.ERROR, category=check)
 
 
 class DeployChangesetsOp(UIOperation):
@@ -131,12 +144,11 @@ class DeployChangesetsOp(UIOperation):
 
         reverting = self.__reverting_from is not None
         if systemState.error is not None and (self.__deploying or reverting):
-            template = REVERT_SYSTEM_ERROR_MSG if reverting else DEPLOY_SYSTEM_ERROR_MSG
-            message = template.format(error=systemState.error)
+            notice = _deployment_error(systemState.error, reverting=reverting)
             self.__deploying = False
             self.__reverting_from = None
-            logging.error("%s", message)
-            dispatch(add_notification(message, NotificationType.ERROR))
+            logging.error("%s", notice.payload.text)
+            dispatch(notice)
         elif self.__deploying and systemState.deployed:
             self.__deploying = False
             self.__display_deploy_revert_dialog(systemState.system, changesetState.changesets)
@@ -167,14 +179,7 @@ class DeployChangesetsOp(UIOperation):
         try:
             plan = deployment_task(system.deployment_plan)
         except RuntimeError as error:
-            # The translated notification already identifies the failed operation.
-            detail = str(error).removeprefix("Deployment failed: ")
-            dispatch(
-                add_notification(
-                    DEPLOY_SYSTEM_ERROR_MSG.format(error=detail),
-                    NotificationType.ERROR,
-                )
-            )
+            dispatch(_deployment_error(error))
             return
 
         if not plan:

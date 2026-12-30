@@ -109,7 +109,18 @@ def test_on_confirm_deployment(operation, confirm_dialog, mock_dispatch):
 
 @pytest.mark.usefixtures("confirm_dialog")
 @pytest.mark.parametrize("confirm_resp", [Gtk.ResponseType.YES])
-def test_deploy_w_exception(mock_dispatch, mocker):
+@pytest.mark.parametrize(
+    "prefix,detail,category",
+    [
+        ("", "foo", None),
+        (
+            "Deployment failed: ",
+            "10-end.rules:3: fapolicyd-cli --check-rules (exit status: 5): user missing is unknown",
+            "fapolicyd-cli --check-rules",
+        ),
+    ],
+)
+def test_deploy_w_exception(mock_dispatch, mocker, prefix, detail, category):
     system_features_mock = Subject()
     mocker.patch(
         "fapolicy_analyzer.ui.operations.deploy_changesets_op.get_system_feature",
@@ -125,14 +136,16 @@ def test_deploy_w_exception(mock_dispatch, mocker):
         )
         operation.run([], mock_System(), None)
         system_features_mock.on_next(
-            {"changesets": MagicMock(), "system": MagicMock(error="foo")}
+            {"changesets": MagicMock(), "system": MagicMock(error=prefix + detail)}
         )
     mock_dispatch.assert_any_call(
         InstanceOf(Action)
         & Attrs(
             type=ADD_NOTIFICATION,
             payload=Attrs(
-                type=NotificationType.ERROR, text=DEPLOY_SYSTEM_ERROR_MSG.format(error="foo")
+                type=NotificationType.ERROR,
+                text=DEPLOY_SYSTEM_ERROR_MSG.format(error=detail),
+                category=category,
             ),
         )
     )
@@ -285,6 +298,11 @@ def test_on_neg_revert_deployment(mock_dispatch, mocker):
             NotificationType.ERROR,
             "Invalid configuration. Line 2: Duplicated: permissive",
         ),
+        (
+            RuntimeError("Deployment failed: fapolicyd-cli --check-config: user offline-user is unknown - line 10"),
+            NotificationType.ERROR,
+            "fapolicyd-cli --check-config: user offline-user is unknown - line 10",
+        ),
     ],
 )
 def test_empty_or_invalid_plan_stops_before_confirmation(
@@ -302,9 +320,10 @@ def test_empty_or_invalid_plan_stops_before_confirmation(
         InstanceOf(Action) & Attrs(type=ADD_NOTIFICATION, payload=Attrs(type=notification))
     )
     if error:
-        assert mock_dispatch.call_args.args[0].payload.text == DEPLOY_SYSTEM_ERROR_MSG.format(
-            error=detail
-        )
+        notice = mock_dispatch.call_args.args[0].payload
+        assert notice.text == DEPLOY_SYSTEM_ERROR_MSG.format(error=detail)
+        if "--check-config" in detail:
+            assert notice.category == "fapolicyd-cli --check-config"
     dialog.assert_not_called()
     snapshot.assert_not_called()
     system.deploy.assert_not_called()

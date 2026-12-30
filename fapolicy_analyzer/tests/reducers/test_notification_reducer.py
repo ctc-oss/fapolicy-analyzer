@@ -15,16 +15,36 @@
 
 from unittest.mock import MagicMock
 
-from fapolicy_analyzer.ui.actions import Notification, NotificationType
+from fapolicy_analyzer.ui.actions import (
+    CONFIG_CHECK,
+    RULES_CHECK,
+    Notification,
+    NotificationType,
+    add_changesets,
+    add_notification,
+    clear_changesets,
+    system_deployed,
+)
+from fapolicy_analyzer.ui.changeset_wrapper import ConfigChangeset, RuleChangeset
 from fapolicy_analyzer.ui.reducers.notification_reducer import (
-    handle_add_notification,
     handle_remove_notification,
+    notification_reducer,
 )
 
 
-def test_handle_add_notification():
-    result = handle_add_notification([], MagicMock(payload="foo"))
-    assert list(result) == ["foo"]
+def test_native_checks_follow_the_saved_draft():
+    other = add_notification("unrelated", NotificationType.ERROR)
+    rules = add_notification("bad rule", NotificationType.ERROR, RULES_CHECK)
+    config = add_notification("unknown user", NotificationType.ERROR, CONFIG_CHECK)
+    state = []
+    for notice in (other, rules, config, config):
+        state = notification_reducer(state, notice)
+    assert list(state) == [other.payload, rules.payload, config.payload]
+    for done in (clear_changesets(), system_deployed()):
+        assert notification_reducer(state, done) == [other.payload]
+    state = notification_reducer(state, add_changesets([ConfigChangeset()]))
+    assert state == [other.payload, rules.payload]
+    assert notification_reducer(state, add_changesets([RuleChangeset()])) == [other.payload]
 
 
 def test_handle_remove_notification():

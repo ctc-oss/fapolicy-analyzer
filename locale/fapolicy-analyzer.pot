@@ -113,6 +113,11 @@ msgid ""
 msgstr ""
 
 #: fapolicy_analyzer/ui/strings.py:33
+#, python-brace-format
+msgid "Policy validation failed. {error}"
+msgstr ""
+
+#: fapolicy_analyzer/ui/strings.py:34
 msgid "The current rule text has warnings. See Status Information for details."
 msgstr ""
 
@@ -547,11 +552,8 @@ msgid ""
 "    "
 msgstr ""
 
-#: fapolicy_analyzer/ui/strings.py:244
-msgid ""
-"There are syntax errors in the text editor.\n"
-"\n"
-"Proceed only if you are sure you know what you are doing."
+#: fapolicy_analyzer/ui/strings.py:246
+msgid "This draft failed validation. Save it anyway?"
 msgstr ""
 
 #: fapolicy_analyzer/ui/strings.py:247
@@ -568,7 +570,7 @@ msgid "Loading trust {pct}% complete..."
 msgstr ""
 
 #: fapolicy_analyzer/ui/config/config_status_info.py:39
-msgid "invalid config(s) found"
+msgid "configuration syntax error(s)"
 msgstr ""
 
 #: fapolicy_analyzer/ui/config/config_status_info.py:40
@@ -586,7 +588,7 @@ msgid "Deploy Changes"
 msgstr ""
 
 #: fapolicy_analyzer/ui/rules/rules_status_info.py:39
-msgid "invalid rule(s) found"
+msgid "rule syntax error(s)"
 msgstr ""
 
 #: fapolicy_analyzer/glade/ancillary_trust_database_admin.glade:75

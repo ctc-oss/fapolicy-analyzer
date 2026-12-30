@@ -36,7 +36,7 @@ class RulesStatusInfo(EditorStatusInfo):
         )
 
         self._STATUS_HEADERS = {
-            "e": _("invalid rule(s) found"),
+            "e": _("rule syntax error(s)"),
             "w": _("warning(s) found"),
             "i": _("informational message(s)"),
         }
