@@ -78,9 +78,22 @@ class EventList(Gtk.Box):
 
     def __init__(self, navigate):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=8)
-        self.summary = Gtk.Label(xalign=0)
+        self.summary = Gtk.Label(xalign=0, wrap=True)
         self.diagnostics = Gtk.Label(xalign=0, selectable=True, ellipsize=Pango.EllipsizeMode.END)
         self.diagnostics.set_no_show_all(True)
+        self.import_details = Gtk.MenuButton(no_show_all=True)
+        self.import_messages = Gtk.TextView(editable=False, accepts_tab=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        scroll = Gtk.ScrolledWindow(
+            min_content_width=460, max_content_height=220, propagate_natural_height=True, margin=8
+        )
+        scroll.add(self.import_messages)
+        scroll.show_all()
+        popover = Gtk.Popover()
+        popover.add(scroll)
+        self.import_details.set_popover(popover)
+        totals = Gtk.Box(spacing=8)
+        totals.pack_start(self.summary, True, True, 0)
+        totals.pack_end(self.import_details, False, False, 0)
         self.login = Gtk.ComboBoxText()
         self.search = Gtk.SearchEntry(placeholder_text=_("Search events"))
         self.go_to_rule = Gtk.Button.new_with_label(_("Go To Rule"))
@@ -91,7 +104,7 @@ class EventList(Gtk.Box):
         controls.pack_start(self.login, False, False, 0)
         controls.pack_start(self.search, True, True, 0)
         controls.pack_start(self.go_to_rule, False, False, 0)
-        for child in (controls, self.summary, self.diagnostics):
+        for child in (controls, totals, self.diagnostics):
             self.pack_start(child, False, False, 0)
 
         self._store = Gtk.ListStore(object, *([str] * 8))
@@ -195,7 +208,14 @@ class EventList(Gtk.Box):
         self.login.set_active(0)
         self.search.set_text("")
         self.log = log
-        errors = "\n".join(_("Line {line} · {reason}").format(line=n, reason=_text(r)) for n, r in log.diagnostics)
+        messages = [_("Line {line} · {reason}").format(line=n, reason=_text(r)) for n, r in log.diagnostics]
+        errors = "\n".join(messages)
+        self.import_details.set_active(False)
+        buffer = self.import_messages.get_buffer()
+        buffer.set_text(errors)
+        buffer.place_cursor(buffer.get_start_iter())
+        self.import_details.set_label(_("Import details ({count} sampled)").format(count=len(messages)))
+        self.import_details.set_visible(bool(messages))
         if not log.imported and not errors:
             errors = _("No usable fapolicyd events were found.")
         self.diagnostics.set_text(errors.split("\n")[0])
