@@ -699,27 +699,37 @@ def test_profiler_ui_file_override(profiler_file_override, mainWindow):
     assert menu_item.get_sensitive()
 
 
-def test_error_banner_keeps_toolbar_and_dismiss_accessible(mainWindow):
+def test_error_banner_overlays_page_without_moving_it(mainWindow):
     window = mainWindow.get_ref()
-    _, toolbar, banner, content, _ = mainWindow.get_object("appArea").get_children()
+    _, toolbar, overlay, status = mainWindow.get_object("appArea").get_children()
+    content, banner = overlay.get_children()
     banner.set_transition_duration(0)
+
+    def bounds(widget):
+        # Overlay children have their own GdkWindow. Compare in window coordinates.
+        x, y = widget.translate_coordinates(window, 0, 0)
+        return x, y, x + widget.get_allocated_width(), y + widget.get_allocated_height()
+
     window.check_resize()
-    original_y = content.get_allocation().y
+    original = bounds(content)
 
     message = "Rejected\n" + "x" * 300 + "\nreason" * 30
     dispatch(add_notification(message, NotificationType.ERROR))
     window.check_resize()
     scroll, dismiss = banner.get_child().get_children()
-    assert toolbar.get_allocation().y + toolbar.get_allocated_height() <= banner.get_allocation().y
-    assert banner.get_allocation().y + banner.get_allocated_height() <= content.get_allocation().y
-    x, y = dismiss.translate_coordinates(window, 0, 0)
-    assert 0 <= x <= window.get_allocated_width() - dismiss.get_allocated_width()
-    assert original_y <= y <= content.get_allocation().y - dismiss.get_allocated_height()
+    assert banner.get_child_revealed()
+    assert bounds(content) == original
+    left, top, right, bottom = bounds(banner)
+    x1, y1, x2, y2 = bounds(dismiss)
+    assert bounds(toolbar)[3] <= top <= y1 < y2 <= bottom <= bounds(status)[1]
+    assert 0 <= left <= x1 < x2 <= right <= window.get_allocated_width()
     assert banner.child_focus(Gtk.DirectionType.TAB_FORWARD)
     if window.get_focus() != dismiss:
         assert banner.child_focus(Gtk.DirectionType.TAB_FORWARD)
     assert window.get_focus() == dismiss
 
+    horizontal = scroll.get_hadjustment()
+    assert horizontal.get_upper() <= horizontal.get_page_size()
     offset = scroll.get_vadjustment()
     offset.set_value(60)
     dispatch(add_notification(message, NotificationType.ERROR))
@@ -728,7 +738,8 @@ def test_error_banner_keeps_toolbar_and_dismiss_accessible(mainWindow):
     assert offset.get_value() == 0
     dismiss.clicked()
     window.check_resize()
-    assert content.get_allocation().y == original_y
+    assert not banner.get_child_revealed()
+    assert bounds(content) == original
 
 
 def test_added_page_specific_toolbar_buttons(mainWindow):
