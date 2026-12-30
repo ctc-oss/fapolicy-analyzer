@@ -40,6 +40,27 @@ from gi.repository import Gtk  # isort: skip
 
 
 class _PublishedTrustList(TrustFileList):
+    def __init__(self, trust_func, markup_func=None):
+        super().__init__(trust_func, markup_func)
+        # Avoid measuring every offscreen row after a search. Display line
+        # breaks as glyphs in the list and keep the original path in the model.
+        for column in self.treeView.get_columns():
+            column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
+            cell = column.get_cells()[0]
+            cell.set_property("single-paragraph-mode", True)
+            if not column.get_expand():
+                column.set_cell_data_func(cell, self._fit_metadata)
+        self.treeView.set_fixed_height_mode(True)
+
+    def _fit_metadata(self, column, cell, *_):
+        # A longer source or date may first appear far down the list.
+        # Grow only as needed, leaving the remaining space for the path.
+        width = cell.get_preferred_width(self.treeView)[1]
+        width += self.treeView.style_get_property("horizontal-separator")
+        if width > max(column.get_width(), column.get_min_width()):
+            column.set_min_width(width)
+            column.queue_resize()
+
     def _columns(self):
         columns = super()._columns()
         source = Gtk.TreeViewColumn(
