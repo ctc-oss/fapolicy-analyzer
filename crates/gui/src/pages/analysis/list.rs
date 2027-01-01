@@ -26,6 +26,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::rc::Rc;
 
+use crate::analysis::records::text;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib, graphene};
@@ -400,7 +401,7 @@ impl AnalysisList {
                 item.item().and_downcast::<AnalysisRow>(),
             ) {
                 if let RowData::Acl(acl) = row.data() {
-                    label.set_text(&acl.name);
+                    label.set_text(&text(&acl.name));
                 }
             }
         });
@@ -436,8 +437,9 @@ impl AnalysisList {
                 label.set_xalign(0.5);
                 label.set_css_classes(&["trust-cell", "trust-status"]);
             },
-            |a, b| match (a.look(), b.look()) {
-                (Some(a), Some(b)) => a.trust.cmp(&b.trust),
+            |a, b| match (a, b) {
+                (RowData::Subject(a, _), RowData::Subject(b, _)) => a.trust.cmp(&b.trust),
+                (RowData::Object(a, _), RowData::Object(b, _)) => a.trust.cmp(&b.trust),
                 _ => Ordering::Equal,
             },
         ));
@@ -447,7 +449,7 @@ impl AnalysisList {
                 false,
                 |label, data| {
                     if let RowData::Object(row, _) = data {
-                        label.set_text(&row.perm);
+                        label.set_text(&text(&row.perm));
                     }
                     label.set_xalign(0.5);
                     label.set_css_classes(&["trust-cell", "trust-status"]);
@@ -468,8 +470,9 @@ impl AnalysisList {
                 label.set_xalign(0.5);
                 label.set_css_classes(&["trust-cell", "trust-status"]);
             },
-            |a, b| match (a.look(), b.look()) {
-                (Some(a), Some(b)) => a.access.cmp(&b.access),
+            |a, b| match (a, b) {
+                (RowData::Subject(a, _), RowData::Subject(b, _)) => a.access.cmp(&b.access),
+                (RowData::Object(a, _), RowData::Object(b, _)) => a.access.cmp(&b.access),
                 _ => Ordering::Equal,
             },
         ));
@@ -477,7 +480,7 @@ impl AnalysisList {
             &tr("File"),
             true,
             |label, data| {
-                label.set_text(data.file().unwrap_or_default());
+                label.set_text(&text(data.file().unwrap_or_default()));
                 if let Some(look) = data.look() {
                     label.set_css_classes(&["trust-cell", look.css_class]);
                 }
@@ -591,26 +594,48 @@ impl AnalysisList {
         if let Some(store) = imp.rows.get() {
             store.splice(0, store.n_items(), &objects);
         }
+        let selected = self.reselect(keep);
+        imp.quiet.set(false);
+        self.update_count();
+        selected
+    }
+
+    // Scan the visible model once even for a large multiselection. A path
+    // alone cannot identify an object observed more than once.
+    fn reselect(&self, keep: &[String]) -> Vec<String> {
         let selection = self.selection();
         selection.unselect_all();
-        let multi = !self.kind().is_acl();
+        if keep.is_empty() {
+            return Vec::new();
+        }
+        let mut positions: std::collections::HashMap<_, _> =
+            keep.iter().map(|key| (key.as_str(), None)).collect();
+        let mut remaining = positions.len();
+        for position in 0..selection.n_items() {
+            let Some(row) = selection.item(position).and_downcast::<AnalysisRow>() else {
+                continue;
+            };
+            if let Some(slot) = positions.get_mut(row.data().key().as_str()) {
+                if slot.replace(position).is_some() {
+                    continue;
+                }
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+            }
+        }
         let mut selected = Vec::new();
+        let multi = !self.kind().is_acl();
         for key in keep {
-            if let Some(position) = (0..selection.n_items()).find(|&p| {
-                selection
-                    .item(p)
-                    .and_downcast::<AnalysisRow>()
-                    .is_some_and(|row| row.data().key() == *key)
-            }) {
-                selection.select_item(position, !multi);
+            if let Some(Some(position)) = positions.get(key.as_str()) {
+                selection.select_item(*position, !multi);
                 selected.push(key.clone());
                 if !multi {
                     break;
                 }
             }
         }
-        imp.quiet.set(false);
-        self.update_count();
         selected
     }
 
@@ -678,7 +703,16 @@ impl AnalysisList {
         };
         imp.query.replace(search.text().to_string());
         if let Some(filter) = imp.filter.get() {
+            // A filtered row can leave the GTK model without emitting
+            // selection-changed. Clear dependent panes in that case too.
+            let keep = self.selected().iter().map(RowData::key).collect::<Vec<_>>();
+            imp.quiet.set(true);
             filter.changed(gtk::FilterChange::Different);
+            let selected = self.reselect(&keep);
+            imp.quiet.set(false);
+            if selected != keep {
+                self.emit_selection();
+            }
         }
     }
 

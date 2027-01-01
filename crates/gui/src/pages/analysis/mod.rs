@@ -16,7 +16,8 @@
 //! Analyze > Syslog / Audit Log / Debug Log: the policy analysis page, replacing
 //! `policy_rules_admin_page.py`.
 //!
-//! Three panes: users and groups, subjects (executables) and objects (files they
+//! All Events displays the import in observation order. By Identity uses
+//! three panes: users and groups, subjects (executables) and objects (files they
 //! accessed). Either the user pane or the subject pane is the *primary* one: it
 //! lists everything in the log, and its selection limits the other pane. The
 //! object pane shows what the selected subject accessed as the selected user or
@@ -27,6 +28,7 @@
 //! only re-query the events already in memory.
 
 mod dialogs;
+mod events;
 mod list;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -46,7 +48,9 @@ use crate::store::{CheckProgress, NotificationKind, SystemState, TrustActionKind
 use crate::toolbar::{ActionGroups, UiAction};
 use crate::trust::{apply, changes::TrustTarget, TrustEntry, TrustKind};
 
+use crate::analysis::records::Record;
 use dialogs::Reconcile;
+use events::EventList;
 use list::{AnalysisList, ListKind, RowData};
 
 /// Which pane lists everything in the log.
@@ -119,6 +123,20 @@ mod imp {
         #[template_child]
         pub(super) limit_time: TemplateChild<gtk::CheckButton>,
         #[template_child]
+        pub(super) events_page: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) events_view: TemplateChild<gtk::ColumnView>,
+        #[template_child]
+        pub(super) login: TemplateChild<gtk::DropDown>,
+        #[template_child]
+        pub(super) event_search: TemplateChild<gtk::SearchEntry>,
+        #[template_child]
+        pub(super) go_to_rule: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub(super) first_diagnostic: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) event_details: TemplateChild<gtk::TextView>,
+        #[template_child]
         pub(super) summary: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) import_details: TemplateChild<gtk::MenuButton>,
@@ -126,6 +144,8 @@ mod imp {
         pub(super) diagnostics: TemplateChild<gtk::TextView>,
         #[template_child]
         pub(super) delay_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) main_pane: TemplateChild<gtk::Paned>,
         #[template_child]
         pub(super) left_pane: TemplateChild<gtk::Paned>,
         #[template_child]
@@ -147,6 +167,7 @@ mod imp {
 
         pub(super) ctx: OnceCell<PageContext>,
         pub(super) source: RefCell<Option<LogSource>>,
+        pub(super) events: OnceCell<EventList>,
         pub(super) lists: OnceCell<Lists>,
         pub(super) state: RefCell<State>,
         pub(super) menu_target: RefCell<Option<MenuTarget>>,
@@ -208,6 +229,7 @@ impl PolicyAnalysisPage {
         imp.delay_label
             .set_text(&imp.state.borrow().window.display());
 
+        page.build_events();
         page.build_lists();
         page.install_menu_actions();
         page.apply_primary(Primary::Acl);
@@ -389,10 +411,13 @@ impl PolicyAnalysisPage {
         let syslog = system.config.system.syslog_file_path.clone();
         let this = self.downgrade();
         glib::spawn_future_local(async move {
-            let result =
-                gio::spawn_blocking(move || EventLog::load(&source, &syslog, &system.rules_db))
-                    .await
-                    .unwrap_or(Err(crate::analysis::LoadError::Panicked));
+            let result = gio::spawn_blocking(move || {
+                let log = EventLog::load(&source, &syslog, &system.rules_db)?;
+                let records = log.records();
+                Ok((log, records))
+            })
+            .await
+            .unwrap_or(Err(crate::analysis::LoadError::Panicked));
             let Some(this) = this.upgrade() else {
                 return;
             };
@@ -403,9 +428,9 @@ impl PolicyAnalysisPage {
         });
     }
 
-    fn loaded(&self, result: Result<EventLog, crate::analysis::LoadError>) {
-        let log = match result {
-            Ok(log) => {
+    fn loaded(&self, result: Result<(EventLog, Vec<Record>), crate::analysis::LoadError>) {
+        let (log, records) = match result {
+            Ok((log, records)) => {
                 let report = log.report();
                 log::info!(
                     "{} events loaded, {} partial, {} rejected, {} ignored",
@@ -414,7 +439,7 @@ impl PolicyAnalysisPage {
                     report.rejected,
                     report.ignored
                 );
-                Some(Rc::new(log))
+                (Some(Rc::new(log)), records)
             }
             Err(e) => {
                 log::error!("event log load failed: {e}");
@@ -422,7 +447,7 @@ impl PolicyAnalysisPage {
                     tr("An error occurred trying to parse the event log file. Please try again or select a different file."),
                     NotificationKind::Error,
                 );
-                None
+                (None, Vec::new())
             }
         };
         {
@@ -431,12 +456,16 @@ impl PolicyAnalysisPage {
             state.log = log;
         }
         self.rebuild_trust_index();
+        self.load_records(records);
         self.set_loading(false);
         self.apply_time_limit();
     }
 
     fn set_loading(&self, loading: bool) {
         let lists = self.lists();
+        self.imp().events_page.set_sensitive(!loading);
+        self.imp().main_pane.set_sensitive(!loading);
+        self.imp().menu_target.take();
         lists.users.set_loading(loading);
         lists.groups.set_loading(loading);
     }
@@ -460,6 +489,7 @@ impl PolicyAnalysisPage {
             return;
         }
         self.rebuild_trust_index();
+        self.show_event();
         self.render_all();
     }
 
@@ -479,44 +509,7 @@ impl PolicyAnalysisPage {
             None
         };
         imp.state.borrow_mut().since = since;
-        let log = imp.state.borrow().log.clone();
-        imp.import_details.popdown();
-        imp.import_details.set_visible(false);
-        imp.summary.set_text("");
-        let buffer = imp.diagnostics.buffer();
-        buffer.set_text("");
-        if let Some(log) = log {
-            let report = log.report();
-            let summary = if log.is_empty() && report.diagnostics.is_empty() {
-                tr("No usable fapolicyd events were found.")
-            } else {
-                tr("Showing {shown} of {imported} imported    ·    {partial} partial    ·    {rejected} rejected    ·    {ignored} ignored")
-                    .replace("{shown}", &log.since(since).events().count().to_string())
-                    .replace("{imported}", &log.len().to_string())
-                    .replace("{partial}", &log.partial().to_string())
-                    .replace("{rejected}", &report.rejected.to_string())
-                    .replace("{ignored}", &report.ignored.to_string())
-            };
-            imp.summary.set_text(&summary);
-            if !report.diagnostics.is_empty() {
-                let lines = report
-                    .diagnostics
-                    .iter()
-                    .map(|(line, reason)| {
-                        tr("Line {line} · {reason}")
-                            .replace("{line}", &line.to_string())
-                            .replace("{reason}", reason)
-                    })
-                    .collect::<Vec<_>>();
-                buffer.set_text(&lines.join("\n"));
-                buffer.place_cursor(&buffer.start_iter());
-                imp.import_details.set_label(
-                    &tr("Import details ({count} sampled)")
-                        .replace("{count}", &lines.len().to_string()),
-                );
-                imp.import_details.set_visible(true);
-            }
-        }
+        self.reset_event_filters();
         self.render_all();
     }
 
@@ -923,6 +916,7 @@ impl PolicyAnalysisPage {
             .is_some_and(|system| {
                 let db = &system.trust_db;
                 Path::new(file).is_absolute()
+                    && !file.contains('\0')
                     && fapolicy_app::sys::trust_source_errors(system).is_empty()
                     && db.editable_for(file).len() <= 1
                     && db.active_for(file).len() <= 1
@@ -1029,6 +1023,41 @@ impl PolicyAnalysisPage {
         popover.popup();
     }
 
+    /// Both tabs must recheck the current draft, including changes while the
+    /// policy digest is being computed on the worker.
+    fn open_rule(&self, link: crate::analysis::RuleLink) {
+        let Some(system) = self.system() else { return };
+        let this = self.downgrade();
+        let generation = self.imp().state.borrow().generation;
+        glib::spawn_future_local(async move {
+            let draft = system.clone();
+            let rule = gio::spawn_blocking(move || link.resolve(&draft.rules_db))
+                .await
+                .ok()
+                .flatten();
+            let Some(page) = this.upgrade() else {
+                return;
+            };
+            if page.root().is_none() || generation != page.imp().state.borrow().generation {
+                return;
+            }
+            if let Some(id) = rule.filter(|_| {
+                page.system()
+                    .is_some_and(|current| Arc::ptr_eq(&system, &current))
+            }) {
+                page.ctx().navigator.navigate(PageRequest::RulesAdmin {
+                    highlight_rule: Some(id),
+                });
+            } else {
+                log::warn!("The event does not match the current policy.");
+                page.ctx().store.notify_user(
+                    tr("The event does not match the current policy."),
+                    NotificationKind::Warn,
+                );
+            }
+        });
+    }
+
     fn install_menu_actions(&self) {
         let group = gio::SimpleActionGroup::new();
         let action = |name: &str, run: fn(PolicyAnalysisPage, Vec<RowData>)| {
@@ -1053,37 +1082,9 @@ impl PolicyAnalysisPage {
             let Some(RowData::Object(row, _)) = rows.first() else {
                 return;
             };
-            let (Some(link), Some(system)) = (row.link.clone(), page.system()) else {
-                return;
-            };
-            let this = page.downgrade();
-            let generation = page.imp().state.borrow().generation;
-            glib::spawn_future_local(async move {
-                let draft = system.clone();
-                let rule = gio::spawn_blocking(move || link.resolve(&draft.rules_db))
-                    .await
-                    .ok()
-                    .flatten();
-                let Some(page) = this.upgrade() else {
-                    return;
-                };
-                if page.root().is_none() || generation != page.imp().state.borrow().generation {
-                    return;
-                }
-                if let Some(id) = rule.filter(|_| {
-                    page.system()
-                        .is_some_and(|current| Arc::ptr_eq(&system, &current))
-                }) {
-                    page.ctx().navigator.navigate(PageRequest::RulesAdmin {
-                        highlight_rule: Some(id),
-                    });
-                } else {
-                    page.ctx().store.notify_user(
-                        tr("The event does not match the current policy."),
-                        NotificationKind::Warn,
-                    );
-                }
-            });
+            if let Some(link) = row.link.clone() {
+                page.open_rule(link);
+            }
         });
         action("trust", |page, rows| {
             glib::spawn_future_local(async move { page.change_trust(rows).await });

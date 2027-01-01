@@ -1,6 +1,6 @@
 # fapolicy-gui GTK4 port
 
-**Checkpoint 3B · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
+**Checkpoint 4A · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
 
 This is a development preview of the Rust UI for EL9 and EL10. Preserve the
 existing Python code, tests, Glade files, resources, translations, launchers,
@@ -19,12 +19,11 @@ test policy on a live system.
 Place `crates/gui` beside the PR #1157 crates in a private workspace. Add it to
 that copy's workspace members. The checkpoint package includes separate locked
 build inputs, an isolated display harness and the test logs. Leave upstream
-`Cargo.toml` and `Cargo.lock` unchanged. The existing 3A build locks still apply.
-The declared `tempfile` minimum is now 3.20 for `TempDir::keep`. Both targets
-already lock 3.27.0. No package or lockfile was added or updated.
+`Cargo.toml` and `Cargo.lock` unchanged. The 3B build locks and manifests
+are unchanged. Checkpoint 4A adds no dependencies.
 
 The GUI pins gtk4-rs 0.11.5 with the GTK 4.12 API floor and requires Rust 1.92.
-PR #1157 keeps its existing Rust 1.88 workflow. The 3B runs used upstream Rust
+PR #1157 keeps its existing Rust 1.88 workflow. The 4A runs used upstream Rust
 1.92.0 on x86_64 in separate Rocky 9.9 and 10.3 RPM roots with matching EPEL
 repositories enabled. These roots shared the host kernel. The scripts use
 checksum-verified, locked sources with Cargo offline and the network isolated.
@@ -42,7 +41,7 @@ checksum-verified, locked sources with Cargo offline and the network isolated.
 
 `audit` enables the Audit Log action, `stats` the Cache Stats action and `xdg`
 per-user XDG paths. The current EL packages enable audit only. On each target,
-default, audit only, stats only, XDG only and all features passed the 194 GUI
+default, audit only, stats only, XDG only and all features passed the 206 GUI
 library tests, Clippy on all GUI targets with warnings denied, symbol checks
 and CLI help. Package formatting passed. The binary has no separate tests.
 The profiler argument test now creates its own non-executable file because
@@ -104,6 +103,7 @@ checks remain separate milestones.
 | pyo3 `PyRule`, `to_vec`, `to_text`, `RuleChangeset.parse` | `src/rules/mod.rs` |
 | `rules/rules_admin_page.py`, pyo3 `reload_profiler_rules` | `src/pages/rules/mod.rs`, `ProfilerService::reload`, `src/profiler/run.rs` |
 | `policy_rules_admin_page.py` (+ glade), `Switcher` | `src/pages/analysis/mod.rs`, `resources/ui/policy_analysis_page.ui` |
+| `event_list.py`, All Events, login filter, diagnostics and evidence | `src/analysis/records.rs`, `src/pages/analysis/events.rs` |
 | `acl_list.py`, `subject_list.py`, `object_list.py` (on `searchable_list.py`) | `src/pages/analysis/list.rs` |
 | `time_select_dialog.py`, `trust_reconciliation_dialog.py`, `confirm_change_dialog.py` | `src/pages/analysis/dialogs.rs` |
 | PyO3 `EventLog`, import diagnostics, rule links and identity queries | `src/analysis/mod.rs` and `src/pages/analysis/mod.rs` |
@@ -321,7 +321,7 @@ only while trust edits have an effect. Pending deletes cannot be edited again.
 Missing files require confirmation before removal. Read errors and unverifiable
 entries remain distinguishable from missing files.
 
-## Policy analysis at 1A
+## Policy analysis at 4A
 
 The worker uses the backend importers for syslog, audit and debug files. The
 model retains all parsed observations, including both logged trust values, raw
@@ -338,13 +338,41 @@ valid ordinal. The handler rechecks the current draft before navigation and
 rejects stale links. Fallback and unknown decisions cannot masquerade as
 denials. Current inventory is independent of logged trust.
 
-The identity panes still require the keys they group by. The imported count
-includes observations missing those keys. Checkpoint 4A adds the separate All
-Events view, raw-record search and login-ID filtering. The current UI shows
-counts and sampled problems in the identity view. File metadata and account
-details continue to use the recovered GTK4 controls.
+All Events is the opening tab. It includes observations missing the keys
+needed for By Identity. Rows initially follow import order. Each points back
+to its original observation even after sorting or searching. The worker builds
+the display strings and case-folded search index with GLib. Login, text and
+time filters combine. The login list reflects the current window and keeps an
+absent login distinct from Unset (4294967295). Text matches displayed cells
+and raw evidence. Changing the time window resets the other two filters.
+The summary keeps full import totals and a separate visible count. The first
+sampled problem appears below it. Open Import details to select and copy all
+the samples with Ctrl+A and Ctrl+C.
 
-## Cache Stats at 1A
+The evidence pane shows both sets of fields, the raw record and any policy
+identity. Partial, permissive, fallback, rule zero and unverified outcomes
+have individual explanations. A missing or relative path has unknown inventory.
+An absolute path with no database record shows no match. A completed check
+updates current inventory without changing logged trust. Both tabs resolve
+rule links through the same worker and discard results from older loads.
+
+### Deliberate differences in analysis
+
+- GTK4 column headings allow an optional sort, including numeric rule and
+  credential order. The first credential determines numeric order for lists.
+  Cell tooltips expose long values, and the lower pane has room to copy
+  evidence. By Identity sorts access and trust by their values so colors
+  and translated markup cannot affect ordering.
+- The backend retains repeated field names. Display each occurrence in stable
+  key order so no evidence is lost when a key repeats. Control characters
+  are escaped for display. GTK receives plain text for paths and log fields.
+- File metadata runs on a worker with a literal path after the option
+  terminator. Account details use the loaded account snapshot. This keeps
+  lookups off the GTK thread. Missing local accounts use numeric labels.
+  Filtering removes hidden selections from dependent panes. Refresh disables
+  both views while the old log is being replaced.
+
+## Cache Stats at 4A
 
 The application starts one backend `read_reports` stream on first use. It reads
 both `/run/fapolicyd/fapolicyd.state` and `/run/fapolicyd/fapolicyd.metrics`.
@@ -362,10 +390,18 @@ isolated measurements. Gaps and dashed reset boundaries prevent false lines.
 Exact 64-bit counts are retained until conversion to drawing coordinates.
 Flush reports submission without claiming activation.
 
-**Deliberate difference.** The spec keeps the stream alive across navigation.
+**Deliberate differences.** The spec keeps the stream alive across navigation.
 The Python UI at PR #1157 stops it after the last viewer closes. Returning to
 Cache Stats here includes samples received while another page was visible.
-The chart legend is placed above the plot to leave isolated points visible.
+Cairo and Pango draw the charts with compact tick labels and a legend above
+the plot to keep isolated points visible. Clocks and endpoints round to the
+nearest microsecond with ties to even, including rollover to the next second.
+The selectable summary label keeps the first lines visible when a report
+is missing during initial layout. The status above the label explains the retry.
+Flush runs on a worker to avoid blocking input and preserves the backend path
+and reason on failure. A replacement character in damaged reset text prevents
+a NUL from hiding the rest of the report. Debug logging records stream starts,
+sample counts and cancellation without logging report contents.
 
 ## Profiler lifecycle and reload at 3B
 
@@ -474,8 +510,25 @@ web link.
   cleanup waits for pending writes. The Python restore prompt still names
   the File menu. The GUI retains its existing translation and Session menu.
 
+### Trust administration at 4A
+
+Search, counters, source labels and sorting follow the displayed rows.
+Checked details stay available if the underlying file disappears. A new
+check can then report the file missing. Both system and ancillary lists
+discard hidden selections and keep matches as incremental filters settle.
+The action handler reads the current selected rows again before staging
+an edit. This fixes the recovered GUI's stale Untrust action on an empty list.
+Refresh checks the loaded database again. After repairing a malformed
+fragment, reopen the application so it reads the changed sources. Closing
+the window clears focus before detaching the template. This prevents a
+GTK critical on Ctrl+Q while the System tab has focus.
+
 ### Deliberate differences in trust handling
 
+- Search stays usable during loading so matching entries can be inspected
+  before all checks finish. Equal paths use the source as a tie-breaker to
+  keep repeated destinations distinct. An em dash marks an unavailable
+  modification time so it cannot be confused with a missing file.
 - GTK4 puts the destination control above the list because the native chooser
   lacks the old extra widget. Select an existing fragment, Primary or New.
   Ambiguous path-only analysis edits are disabled to avoid guessing a source.
@@ -504,8 +557,17 @@ web link.
   successful FIFO write has no acknowledgement. A service restart can fail
   even after the correct policy is back on disk. During lengthy diagnostics
   a notification can overlap the toolbar. Check that layout again in 4B.
-- **4A and 4B** — Complete event and administration workflows, Help, icon and
-  shortcut checks, file logging and translation extraction. Keep the existing
+  The shared profiler can return a recovery failure when its private
+  daemon exited unexpectedly even if the files and service were restored.
+  Both front ends need the underlying error and service state for diagnosis.
+  Events before the session marker have no inferred permissive flag.
+- **Statistics limitation.** Both UIs depend on a backend watcher with a
+  cancellation flag and no join handle. A normal exit verifies cancellation
+  was requested. It cannot prove the exact instant the watcher returned.
+- **4B** — Verify Help, notification layout, display errors, icon and
+  shortcut handling, file logging and translation extraction. Review pale
+  editor comments and inherited wording for restore, Trust Filter prompts
+  and startup errors against the reference catalogs. Keep the existing
   Python catalogs unchanged.
 - **5 and 6** — Measure scale and shutdown behavior. Package a separate Rust
   preview with independent ownership using current target-specific EPEL
@@ -535,3 +597,11 @@ link the all-feature GUI library, use real fapolicyd, its native checker
 and kernel fanotify, and compare the reported ruleset identity with the
 candidate. Service control is simulated. SELinux is disabled in those
 guests. See the checkpoint report for reproduction and evidence.
+
+
+The 4A controllers exercise the installed GTK libraries in each RPM root
+with private syslog, audit, debug, inventory and report fixtures. They
+check selection, navigation, sorting, visible counts, clipboard text,
+access failures and recovery. The cache tests include a report received
+on another page, gaps, resets, both FIFO paths and shutdown. All fixtures
+and controllers live outside the crate. No host service is signaled.

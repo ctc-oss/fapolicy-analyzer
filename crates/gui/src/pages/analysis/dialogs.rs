@@ -144,7 +144,7 @@ pub async fn reconcile(
 ) -> Option<Reconcile> {
     let details = TrustFileDetails::default();
     details.set_size_request(560, 420);
-    details.show_record(trust.kind(), file, entry);
+    details.show_record(trust.kind(), &crate::analysis::records::text(file), entry);
     let (can_trust, can_untrust) = if editable && Path::new(file).is_absolute() {
         reconcile_choices(trust, entry.filter(|e| e.has_check()).map(|e| e.status))
     } else {

@@ -166,6 +166,10 @@ impl ObjectImpl for MainWindow {
         if let Some(monitor) = self.monitor.take() {
             monitor.abort();
         }
+        // A focused search entry must lose focus while it still belongs
+        // to a window. Unparenting it first leaves GTK without a root
+        // when it unwinds the focus chain on Ctrl+Q.
+        gtk::prelude::GtkWindowExt::set_focus(&*self.obj(), gtk::Widget::NONE);
         self.subscriptions.take();
         self.page.take();
         // The bound overlay is also GtkWindow's child. Clear the window's

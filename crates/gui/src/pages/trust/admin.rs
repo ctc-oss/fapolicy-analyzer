@@ -158,7 +158,6 @@ mod imp {
         pub(super) ctx: OnceCell<PageContext>,
         pub(super) list: OnceCell<TrustFileList>,
         pub(super) buttons: OnceCell<Buttons>,
-        pub(super) selection: RefCell<Vec<TrustRow>>,
         pub(super) source_error: OnceCell<gtk::Label>,
         pub(super) editable: Cell<bool>,
         pub(super) revision: Cell<Option<u64>>,
@@ -187,7 +186,6 @@ mod imp {
     impl ObjectImpl for TrustAdmin {
         fn dispose(&self) {
             self.subscription.take();
-            self.selection.take();
             self.dispose_template();
             crate::widget::unparent_children(&*self.obj());
         }
@@ -435,17 +433,19 @@ impl TrustAdmin {
             Some(last) => imp.details.show(self.kind(), last.data()),
             None => imp.details.clear(),
         }
-        imp.selection.replace(rows);
     }
 
     fn targets(&self, action: TrustActionKind) -> Option<Vec<TrustTarget>> {
         if !self.imp().editable.get() {
             return None;
         }
-        self.imp()
-            .selection
-            .borrow()
-            .iter()
+        // Always derive edits from the current visible selection, including
+        // after a confirmation dialog or an incremental filter update.
+        let rows = self.list().selected_rows();
+        if rows.is_empty() {
+            return None;
+        }
+        rows.iter()
             .map(|row| {
                 let data = row.data();
                 if !match action {
@@ -477,9 +477,8 @@ impl TrustAdmin {
             return;
         };
         let missing = self
-            .imp()
-            .selection
-            .borrow()
+            .list()
+            .selected_rows()
             .iter()
             .filter(|row| row.data().status == TrustStatus::Missing)
             .count();

@@ -33,10 +33,33 @@ use crate::toolbar::{ActionGroups, UiAction};
 
 use chart::StatsChart;
 
+/// Keep the backend detail (including the selected FIFO) as PyO3 does.
+fn flush_notice(result: Result<(), fapolicy_daemon::error::Error>) -> (String, NotificationKind) {
+    match result {
+        Ok(()) => (
+            tr("Cache flush requested. Activation is unconfirmed."),
+            NotificationKind::Info,
+        ),
+        Err(error) => (
+            format!("failed to signal cache flush: {error}"),
+            NotificationKind::Error,
+        ),
+    }
+}
+
+/// Match datetime.fromtimestamp's half-even rounding before formatting either
+/// the status clocks or the chart labels, including a carry to the next second.
+fn report_time(time: f64) -> Option<(glib::DateTime, u32)> {
+    let micros = (time.fract() * 1e6).round_ties_even() as i64;
+    let seconds = (time as i64).checked_add(micros.div_euclid(1_000_000))?;
+    let date = glib::DateTime::from_unix_local(seconds).ok()?;
+    Some((date, micros.rem_euclid(1_000_000) as u32))
+}
+
 fn report_status(rec: &Rec, ts: &RecTs) -> String {
     let stamp = |time: Option<std::time::SystemTime>| {
-        time.and_then(|t| glib::DateTime::from_unix_local(epoch(t).floor() as i64).ok())
-            .and_then(|dt| dt.format("%Y-%m-%d %H:%M:%S").ok())
+        time.and_then(|t| report_time(epoch(t)))
+            .and_then(|(dt, _)| dt.format("%Y-%m-%d %H:%M:%S").ok())
             .map_or_else(|| tr("Unavailable"), |s| s.to_string())
     };
     let mut lines = vec![
@@ -71,10 +94,9 @@ mod imp {
         #[template_child]
         pub(super) right_box: TemplateChild<gtk::Box>,
         #[template_child]
-        pub(super) summary: TemplateChild<gtk::TextView>,
+        pub(super) summary: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) status: TemplateChild<gtk::Label>,
-        pub(super) last_error: RefCell<Option<String>>,
 
         pub(super) ctx: OnceCell<PageContext>,
         pub(super) charts: OnceCell<Charts>,
@@ -177,9 +199,7 @@ impl StatsPageWidget {
             } else {
                 tr("Statistics unavailable")
             });
-            imp.summary
-                .buffer()
-                .set_text(problem.as_deref().unwrap_or_default());
+            imp.summary.set_text(problem.as_deref().unwrap_or_default());
             return;
         };
         let mut status = report_status(rec, ts);
@@ -187,20 +207,9 @@ impl StatsPageWidget {
             status.push_str(&format!("\n{}\n{error}", tr("Statistics unavailable")));
         }
         imp.status.set_text(&status);
-        let buffer = imp.summary.buffer();
-        buffer.set_text(&summary(rec));
-        // The backend appends diagnostics below the totals. Reveal a new
-        // problem once, then leave the reader's scroll position alone.
-        if *imp.last_error.borrow() != rec.error {
-            let target = if rec.error.is_some() {
-                buffer.end_iter()
-            } else {
-                buffer.start_iter()
-            };
-            buffer.place_cursor(&target);
-            imp.summary.scroll_mark_onscreen(&buffer.get_insert());
-            imp.last_error.replace(rec.error.clone());
-        }
+        // Match the selectable label used by the Python viewer. A text
+        // buffer can scroll its insertion mark past the totals on startup.
+        imp.summary.set_text(&summary(rec));
         if let Some(charts) = imp.charts.get() {
             charts
                 .objects
@@ -221,23 +230,20 @@ impl StatsPageWidget {
     fn flush(&self) {
         let store = self.ctx().store.clone();
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(fapolicy_daemon::pipe::flush_cache).await;
-            match result {
-                Ok(Ok(())) => {
-                    store.notify_user(
-                        tr("Cache flush requested. Activation is unconfirmed."),
-                        NotificationKind::Info,
-                    );
-                }
-                Ok(Err(e)) => {
-                    log::error!("failed to signal cache flush: {e:?}");
-                    store.notify_user(
+            let (message, kind) =
+                match gio::spawn_blocking(fapolicy_daemon::pipe::flush_cache).await {
+                    Ok(result) => flush_notice(result),
+                    Err(_) => (
                         tr("Failed to flush the fapolicyd cache."),
                         NotificationKind::Error,
-                    );
-                }
-                Err(_) => log::error!("cache flush panicked"),
+                    ),
+                };
+            if kind == NotificationKind::Error {
+                log::error!("{message}");
+            } else {
+                log::debug!("{message}");
             }
+            store.notify_user(message, kind);
         });
     }
 
@@ -268,5 +274,54 @@ impl Page for StatsPage {
 
     fn actions(&self) -> ActionGroups {
         self.0.actions()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fapolicy_daemon::error::Error;
+
+    #[test]
+    fn flush_reports_the_fifo_failure_or_an_unconfirmed_request() {
+        let failure = Error::FapolicydReloadFail("update FIFO unavailable".into());
+        let (message, kind) = flush_notice(Err(failure));
+        assert_eq!(kind, NotificationKind::Error);
+        assert_eq!(
+            message,
+            "failed to signal cache flush: update FIFO unavailable"
+        );
+        let (message, kind) = flush_notice(Ok(()));
+        assert_eq!(kind, NotificationKind::Info);
+        assert_eq!(message, "Cache flush requested. Activation is unconfirmed.");
+    }
+
+    #[test]
+    fn timestamps_match_datetime_microseconds_across_second_boundaries() {
+        let parts = |time| {
+            let (dt, us) = report_time(time).unwrap();
+            (dt.to_unix(), us)
+        };
+        assert_eq!(parts(1_798_768_801.999_999_8), (1_798_768_802, 0));
+        assert_eq!(parts(-0.000_001_8), (-1, 999_998));
+        assert_eq!(parts(0.000_000_5), (0, 0));
+        assert_eq!(parts(0.000_001_5), (0, 2));
+    }
+
+    #[test]
+    fn partial_reports_keep_the_other_clock_and_reset_warning() {
+        let rec = Rec {
+            metrics_timestamp: Some(std::time::UNIX_EPOCH),
+            error: Some("unreadable state".into()),
+            ..Default::default()
+        };
+        let ts = RecTs {
+            resets: vec![false, true, false],
+            ..Default::default()
+        };
+        let status = report_status(&rec, &ts);
+        assert!(status.starts_with("State  Unavailable\nMetrics  "));
+        assert!(!status.contains("Metrics  Unavailable"));
+        assert!(status.ends_with("Dashed lines mark counter resets\nReport unavailable. Retrying…"));
     }
 }

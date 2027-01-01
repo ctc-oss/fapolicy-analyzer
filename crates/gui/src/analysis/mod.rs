@@ -25,6 +25,7 @@
 
 pub mod details;
 pub mod markup;
+pub mod records;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -114,18 +115,7 @@ pub struct EventLog {
 
 impl EventLog {
     fn from_report(report: read::Import, rules: &RulesDB) -> Self {
-        let partial = report
-            .events
-            .iter()
-            .filter(|e| {
-                e.field("incomplete").is_some()
-                    || e.field("dec").is_none()
-                    || e.field("perm").is_none_or(|p| p == "?")
-                    || e.exe().is_none()
-                    || e.path().is_none()
-                    || e.rule_id().is_none()
-            })
-            .count();
+        let partial = report.events.iter().filter(|e| records::partial(e)).count();
         let policy = if report.events.iter().any(|e| e.policy_identity.is_some()) {
             Policy::new(rules)
         } else {
@@ -270,14 +260,14 @@ impl AclFilter {
 }
 
 /// Where a file's trust comes from (`ST`, `AT`, `U`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TrustSource {
     System,
     Ancillary,
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileTrust {
     pub source: TrustSource,
     pub status: TrustStatus,
@@ -780,6 +770,7 @@ pub(crate) mod tests {
             .objects("/bin/a", AclFilter::User(0), &TrustIndex::default());
         let link = rows[0].link.as_ref().unwrap();
         assert_eq!(link.resolve(&db), Some(1));
+        assert_eq!(log.rule_link(0).as_ref(), Some(link));
         let edited = deserialize_rules_db("[10.rules]\ndeny perm=any all : all\n").unwrap();
         assert_eq!(link.resolve(&edited), None);
         let policy = Policy::new(&db).unwrap();

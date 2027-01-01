@@ -89,7 +89,9 @@ pub fn summary(rec: &Rec) -> String {
     if let Some(error) = &rec.error {
         lines.push(error.clone());
     }
-    lines.join("\n")
+    // The reset description is free-form report text. Preserve its suffix and
+    // the diagnostic below it when a damaged report contains an embedded NUL.
+    lines.join("\n").replace('\0', "�")
 }
 
 #[cfg(test)]
@@ -150,5 +152,15 @@ Object evictions: 0 (0%)"
             text.contains("Per worker Subject cache size: 4099\nSubject slots in use: 41 (0.5%)")
         );
         assert!(text.ends_with("Total Subject cache size: 8198\nTotal Object cache size: —\nLast metrics reset: never\nmissing report"));
+    }
+
+    #[test]
+    fn damaged_reset_text_cannot_hide_an_error_in_the_summary() {
+        let rec = Rec {
+            last_metrics_reset: Some("before\0after".into()),
+            error: Some("state unavailable".into()),
+            ..Default::default()
+        };
+        assert!(summary(&rec).ends_with("Last metrics reset: before�after\nstate unavailable"));
     }
 }

@@ -28,14 +28,14 @@ use crate::stats::series::Plot;
 const COLORS: [&str; 2] = ["#1f77b4", "#ff7f0e"];
 
 fn time_label(time: f64, subsecond: bool) -> String {
-    let Ok(dt) = glib::DateTime::from_unix_local(time.floor() as i64) else {
+    let Some((dt, micros)) = super::report_time(time) else {
         return tr("Unavailable");
     };
     let Ok(hms) = dt.format("%H:%M:%S") else {
         return tr("Unavailable");
     };
     if subsecond {
-        format!("{hms}.{:06}", ((time - time.floor()) * 1e6) as u32)
+        format!("{hms}.{micros:06}")
     } else {
         hms.to_string()
     }

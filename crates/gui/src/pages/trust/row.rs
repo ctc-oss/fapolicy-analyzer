@@ -70,7 +70,7 @@ impl RowData {
             source: destination_label(target.destination.as_deref()),
             status: TrustStatus::Unknown,
             mtime: None,
-            mtime_text: String::new(),
+            mtime_text: "—".to_owned(),
             change: Some(ChangeMark::Delete),
             entry: None,
         }
@@ -160,7 +160,7 @@ impl Clock {
 
     pub fn format(&self, mtime: Option<u64>) -> String {
         let Some(secs) = mtime.and_then(|s| i64::try_from(s).ok()) else {
-            return String::new();
+            return "—".to_owned();
         };
         let pattern = if secs >= self.midnight {
             "%H:%M:%S"
@@ -170,7 +170,7 @@ impl Clock {
         glib::DateTime::from_unix_local(secs)
             .and_then(|t| t.format(pattern))
             .map(|s| s.to_string())
-            .unwrap_or_default()
+            .unwrap_or_else(|_| "—".to_owned())
     }
 }
 
@@ -179,11 +179,11 @@ pub mod order {
     use super::*;
 
     pub fn status(a: &RowData, b: &RowData) -> Ordering {
-        a.status.cmp(&b.status).then_with(|| a.path.cmp(&b.path))
+        a.status.cmp(&b.status).then_with(|| path(a, b))
     }
 
     pub fn mtime(a: &RowData, b: &RowData) -> Ordering {
-        a.mtime.cmp(&b.mtime).then_with(|| a.path.cmp(&b.path))
+        a.mtime.cmp(&b.mtime).then_with(|| path(a, b))
     }
 
     pub fn path(a: &RowData, b: &RowData) -> Ordering {
@@ -195,7 +195,7 @@ pub mod order {
     }
 
     pub fn change(a: &RowData, b: &RowData) -> Ordering {
-        a.change.cmp(&b.change).then_with(|| a.path.cmp(&b.path))
+        a.change.cmp(&b.change).then_with(|| path(a, b))
     }
 }
 
@@ -332,6 +332,32 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_mtime_is_distinct_from_a_missing_file() {
+        let clock = Clock::with_midnight(0);
+        assert_eq!(clock.format(None), "—");
+        assert_eq!(clock.format(Some(u64::MAX)), "—");
+        assert_eq!(data(TrustStatus::Missing, true).mtime_text, "Missing");
+    }
+
+    #[test]
+    fn duplicate_paths_sort_by_source_when_other_fields_match() {
+        let mut a = data(TrustStatus::Trusted, true);
+        let mut b = a.clone();
+        a.source = "Primary".into();
+        b.source = "site.trust".into();
+        for compare in [
+            order::path,
+            order::source,
+            order::status,
+            order::mtime,
+            order::change,
+        ] {
+            assert_eq!(compare(&a, &b), Ordering::Less);
+            assert_eq!(compare(&b, &a), Ordering::Greater);
+        }
+    }
+
+    #[test]
     fn sort_orders() {
         let mut a = data(TrustStatus::Trusted, true);
         let mut b = data(TrustStatus::Unknown, true);
@@ -352,6 +378,7 @@ mod tests {
         });
         assert_eq!(deleted.source, "site.trust");
         assert_eq!(deleted.mtime, None);
+        assert_eq!(deleted.mtime_text, "—");
         assert_eq!(deleted.status, TrustStatus::Unknown);
         assert!(!deleted.is_trustable() && !deleted.is_untrustable());
     }

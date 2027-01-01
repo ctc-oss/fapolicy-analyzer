@@ -22,6 +22,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -57,13 +58,16 @@ mod imp {
         pub(super) rows: OnceCell<gio::ListStore>,
         pub(super) filter: OnceCell<gtk::CustomFilter>,
         pub(super) filtered: OnceCell<gtk::FilterListModel>,
+        pub(super) sorted: OnceCell<gtk::SortListModel>,
         pub(super) selection: OnceCell<gtk::MultiSelection>,
+        pub(super) to_restore: RefCell<HashSet<TrustRow>>,
         pub(super) changes_column: OnceCell<gtk::ColumnViewColumn>,
         /// Shared with the filter closure.
         pub(super) query: Rc<RefCell<String>>,
         /// Entries expected when loading completes, for "n / total files".
         pub(super) expected_total: Cell<usize>,
         pub(super) on_selection: RefCell<Option<SelectionHandler>>,
+        pub(super) has_selection: Cell<bool>,
         /// Keep the view at the first row while rows stream in, until the user
         /// scrolls or selects. Otherwise GTK keeps the top row anchored and sorted
         /// inserts above it push the view down the list.
@@ -241,10 +245,22 @@ impl TrustFileList {
         let this = self.downgrade();
         selection.connect_selection_changed(move |selection, _, _| {
             if let Some(this) = this.upgrade() {
+                // A new manual selection supersedes a pending search.
+                this.imp().to_restore.borrow_mut().clear();
                 if !selection.selection().is_empty() {
                     this.imp().pinned_to_top.set(false);
                 }
                 this.emit_selection();
+            }
+        });
+        // GtkSelectionModel need not send selection-changed for removed rows.
+        // Filtering can remove one or all selected rows without a click.
+        let this = self.downgrade();
+        selection.connect_items_changed(move |_, _, removed, _| {
+            if let Some(this) = this.upgrade() {
+                if removed > 0 && this.imp().has_selection.get() {
+                    this.emit_selection();
+                }
             }
         });
         let this = self.downgrade();
@@ -254,7 +270,21 @@ impl TrustFileList {
             }
         });
 
+        let this = self.downgrade();
+        filtered.connect_pending_notify(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.restore_selection();
+            }
+        });
+        let this = self.downgrade();
+        sorted.connect_pending_notify(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.restore_selection();
+            }
+        });
+
         let _ = imp.rows.set(rows);
+        let _ = imp.sorted.set(sorted);
         let _ = imp.filter.set(filter);
         let _ = imp.filtered.set(filtered);
         let _ = imp.selection.set(selection);
@@ -267,6 +297,7 @@ impl TrustFileList {
 
     /// Replace the contents.
     pub fn reset(&self, rows: &[TrustRow], expected_total: usize) {
+        self.imp().to_restore.borrow_mut().clear();
         self.imp().expected_total.set(expected_total);
         self.imp().pinned_to_top.set(true);
         let store = self.rows();
@@ -334,6 +365,7 @@ impl TrustFileList {
 
     fn emit_selection(&self) {
         let rows = self.selected_rows();
+        self.imp().has_selection.set(!rows.is_empty());
         if let Some(handler) = self.imp().on_selection.borrow().as_ref() {
             handler(rows);
         }
@@ -352,10 +384,42 @@ impl TrustFileList {
                 gtk::FilterChange::Different
             }
         };
+        // An incremental filter can temporarily drop even rows that match.
+        // Retain row identity, since different sources may share a file path.
+        let mut matches = imp.to_restore.take();
+        matches.extend(self.selected_rows());
+        matches.retain(|row| row.data().path.contains(&text));
         imp.query.replace(text);
         if let Some(filter) = imp.filter.get() {
             filter.changed(change);
         }
+        imp.to_restore.replace(matches);
+        self.restore_selection();
+    }
+
+    fn restore_selection(&self) {
+        let imp = self.imp();
+        let (Some(filtered), Some(sorted), Some(selection)) =
+            (imp.filtered.get(), imp.sorted.get(), imp.selection.get())
+        else {
+            return;
+        };
+        if imp.to_restore.borrow().is_empty() || filtered.pending() > 0 || sorted.pending() > 0 {
+            return;
+        }
+        let mut matches = imp.to_restore.take();
+        let selected = gtk::Bitset::new_empty();
+        for index in 0..selection.n_items() {
+            if let Some(row) = selection.item(index).and_downcast::<TrustRow>() {
+                if matches.remove(&row) {
+                    selected.add(index);
+                    if matches.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        selection.set_selection(&selected, &gtk::Bitset::new_range(0, selection.n_items()));
     }
 
     fn update_count(&self) {

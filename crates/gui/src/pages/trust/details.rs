@@ -297,6 +297,10 @@ mod tests {
             "Size: 5\nSHA-256: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         ));
         assert!(text.contains("Modified: "));
+        std::fs::remove_file(&path).expect("remove after checking");
+        assert_eq!(file_system_text(Some(&entry)), text);
+        let refreshed = checked(path.to_str().expect("UTF-8"));
+        assert_eq!(refreshed.status, TrustStatus::Missing);
     }
 
     #[test]

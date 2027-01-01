@@ -68,7 +68,7 @@ pub fn group_details(gid: u32, groups: &[Group]) -> String {
 /// `stat <path>` output (blocking). Runs without a shell, so any path is safe
 /// (`fs.stat` used `getoutput` with the path quoted into a command line).
 pub fn stat(path: &Path) -> String {
-    match Command::new("stat").arg(path).output() {
+    match Command::new("stat").arg("--").arg(path).output() {
         Ok(out) => {
             let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
             text.push_str(&String::from_utf8_lossy(&out.stderr));
@@ -103,6 +103,12 @@ mod tests {
             "name=wheel\ngid=10\nusers=alice"
         );
         assert_eq!(group_details(4242, &groups()), "");
+    }
+
+    #[test]
+    fn stat_treats_option_like_paths_as_filenames() {
+        let text = stat(Path::new("--version"));
+        assert!(text.contains("--version"), "{text}");
     }
 
     #[test]

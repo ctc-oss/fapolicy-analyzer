@@ -80,6 +80,7 @@ impl StatsService {
             }
         };
 
+        log::debug!("Cache Stats stream started");
         inner.store.dispatch(Action::Stats(StatsAction::Started));
         // read_reports does all file IO on its own worker. Its bounded channel
         // carries a full history snapshot. Consume at most five per second.
@@ -90,9 +91,18 @@ impl StatsService {
                     break;
                 }
                 match reports.try_recv() {
-                    Ok(sample) => inner
-                        .store
-                        .dispatch(Action::Stats(StatsAction::Sample(Rc::new(sample)))),
+                    Ok(sample) => {
+                        log::debug!(
+                            "Cache Stats update: {} state samples, {} metrics samples, reset={}, error={}",
+                            sample.1.state_timestamps.len(),
+                            sample.1.timestamps.len(),
+                            sample.0.reset,
+                            sample.0.error.is_some(),
+                        );
+                        inner
+                            .store
+                            .dispatch(Action::Stats(StatsAction::Sample(Rc::new(sample))));
+                    }
                     Err(TryRecvError::Empty) => {}
                     Err(e @ TryRecvError::Disconnected) => {
                         inner.started.set(false);
@@ -111,6 +121,7 @@ impl StatsService {
     /// Terminal for this service. Ignore even a queued sample after shutdown.
     pub fn shutdown(&self) {
         if !self.0.stop.swap(true, Ordering::AcqRel) && self.0.started.replace(false) {
+            log::debug!("Cache Stats stream cancellation requested");
             self.0.store.dispatch(Action::Stats(StatsAction::Stopped));
         }
     }
