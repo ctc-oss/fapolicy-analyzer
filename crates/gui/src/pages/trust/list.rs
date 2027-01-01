@@ -95,7 +95,20 @@ mod imp {
     impl TrustFileList {
         #[template_callback]
         fn on_search_changed(&self) {
-            self.obj().apply_query();
+            if !self.search.text().is_empty() {
+                self.obj().apply_query();
+                return;
+            }
+            // Replacing text can synchronously report an empty search before
+            // inserting the new text. Only expand the whole list on a real clear.
+            let weak = self.obj().downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(list) = weak.upgrade() {
+                    if list.imp().search.text().is_empty() {
+                        list.apply_query();
+                    }
+                }
+            });
         }
     }
 
@@ -134,9 +147,9 @@ impl TrustFileList {
             query.is_empty()
                 || item
                     .downcast_ref::<TrustRow>()
-                    .is_some_and(|row| row.data().path.contains(query.as_str()))
+                    .is_some_and(|row| row.data().path().contains(query.as_str()))
         });
-        let filtered = gtk::FilterListModel::new(Some(rows.clone()), Some(filter.clone()));
+        let filtered = gtk::FilterListModel::new(Some(rows.clone()), None::<gtk::Filter>);
         filtered.set_incremental(true);
 
         let view = &imp.column_view;
@@ -192,7 +205,7 @@ impl TrustFileList {
             &tr("MTime"),
             false,
             |label, data, kind| {
-                label.set_text(&data.mtime_text);
+                label.set_text(&data.mtime_text());
                 label.set_css_classes(&["trust-cell", data.style(kind).css_class]);
             },
             order::mtime,
@@ -202,7 +215,7 @@ impl TrustFileList {
             &tr("File"),
             true,
             |label, data, kind| {
-                label.set_text(&data.path);
+                label.set_text(data.path());
                 label.set_css_classes(&["trust-cell", data.style(kind).css_class]);
             },
             order::path,
@@ -388,10 +401,17 @@ impl TrustFileList {
         // Retain row identity, since different sources may share a file path.
         let mut matches = imp.to_restore.take();
         matches.extend(self.selected_rows());
-        matches.retain(|row| row.data().path.contains(&text));
+        matches.retain(|row| row.data().path().contains(&text));
         imp.query.replace(text);
-        if let Some(filter) = imp.filter.get() {
-            filter.changed(change);
+        if let (Some(filter), Some(filtered)) = (imp.filter.get(), imp.filtered.get()) {
+            // An empty search needs no per-row filter on initial load or clear.
+            if imp.query.borrow().is_empty() {
+                filtered.set_filter(None::<&gtk::Filter>);
+            } else if filtered.filter().is_none() {
+                filtered.set_filter(Some(filter));
+            } else {
+                filter.changed(change);
+            }
         }
         imp.to_restore.replace(matches);
         self.restore_selection();
@@ -404,10 +424,23 @@ impl TrustFileList {
         else {
             return;
         };
-        if imp.to_restore.borrow().is_empty() || filtered.pending() > 0 || sorted.pending() > 0 {
+        if filtered.pending() > 0 || sorted.pending() > 0 {
             return;
         }
         let mut matches = imp.to_restore.take();
+        if matches.is_empty() {
+            if !imp.has_selection.get() && !selection.selection().is_empty() {
+                self.emit_selection();
+            }
+            return;
+        }
+        // Moving a selected item can invalidate details without GTK emitting
+        // selection-changed again. Reconcile by identity, never by path alone.
+        let current = self.selected_rows();
+        if current.len() == matches.len() && current.iter().all(|row| matches.contains(row)) {
+            self.emit_selection();
+            return;
+        }
         let selected = gtk::Bitset::new_empty();
         for index in 0..selection.n_items() {
             if let Some(row) = selection.item(index).and_downcast::<TrustRow>() {
@@ -420,6 +453,7 @@ impl TrustFileList {
             }
         }
         selection.set_selection(&selected, &gtk::Bitset::new_range(0, selection.n_items()));
+        self.emit_selection();
     }
 
     fn update_count(&self) {

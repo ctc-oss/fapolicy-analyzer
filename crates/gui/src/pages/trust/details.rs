@@ -92,10 +92,10 @@ impl TrustFileDetails {
     /// file changes or disappears between the check and the selection.
     pub fn show(&self, kind: TrustKind, row: &RowData) {
         if let Some(entry) = &row.entry {
-            self.show_record(Some(kind), &row.path, Some(entry));
+            self.show_record(Some(kind), row.path(), Some(entry));
         } else {
             self.show_texts(
-                &stored_text(&row.path, &row.source, None),
+                &stored_text(row.path(), &row.source, None),
                 &file_system_text(None),
                 &tr("Pending removal"),
             );

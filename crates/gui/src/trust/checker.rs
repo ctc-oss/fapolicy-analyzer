@@ -22,8 +22,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,9 +32,8 @@ use std::time::{Duration, Instant};
 use fapolicy_trust::db::Rec;
 use gtk::glib;
 use rayon::prelude::*;
-use std::path::Path;
 
-use super::{TrustEntry, TrustKind};
+use super::{TrustEntry, TrustKind, TrustStatus};
 use crate::i18n::tr;
 use crate::store::{Action, NotificationKind, Store, Subscription, SystemState, TrustAction};
 
@@ -49,18 +49,40 @@ enum Message {
     Done,
 }
 
+struct Run {
+    generation: u64,
+    cancelled: Arc<AtomicBool>,
+    // Never keep the channel open if its main-loop task goes away.
+    receiver: async_channel::WeakReceiver<Message>,
+}
+
+impl Run {
+    fn cancel(self, kind: TrustKind, reason: &str) {
+        self.cancelled.store(true, Ordering::Release);
+        // A full queue can leave every Rayon thread blocked in send_blocking.
+        // Wake them immediately, even if GTK will never poll receive() again.
+        if let Some(rx) = self.receiver.upgrade() {
+            rx.close();
+        }
+        log::debug!(
+            "{kind:?} trust worker {} cancellation requested ({reason})",
+            self.generation
+        );
+    }
+}
+
 struct Inner {
     store: Store,
     next_generation: Cell<u64>,
-    /// Cancellation flag of the running check per database.
-    running: RefCell<HashMap<TrustKind, Arc<AtomicBool>>>,
+    stopped: Cell<bool>,
+    running: RefCell<HashMap<TrustKind, Run>>,
     watches: RefCell<Vec<Subscription>>,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        for cancelled in self.running.get_mut().values() {
-            cancelled.store(true, Ordering::Relaxed);
+        for (kind, run) in self.running.get_mut().drain() {
+            run.cancel(kind, "drop");
         }
     }
 }
@@ -76,6 +98,7 @@ impl TrustChecker {
         let checker = TrustChecker(Rc::new(Inner {
             store: store.clone(),
             next_generation: Cell::new(1),
+            stopped: Cell::new(false),
             running: RefCell::default(),
             watches: RefCell::default(),
         }));
@@ -112,19 +135,38 @@ impl TrustChecker {
         self.check(TrustKind::Ancillary);
     }
 
+    /// Terminal for this checker. An in-progress file read may still finish.
+    /// Never wait for a filesystem operation on the GTK thread.
+    pub fn shutdown(&self) {
+        if self.0.stopped.replace(true) {
+            return;
+        }
+        self.0.watches.borrow_mut().clear();
+        let runs = self.0.running.take();
+        log::debug!("Trust checker shutdown requested: active={}", runs.len());
+        for (kind, run) in runs {
+            run.cancel(kind, "shutdown");
+        }
+    }
+
     /// Start checking one database, cancelling a check of it already running.
     pub fn check(&self, kind: TrustKind) {
         let inner = &self.0;
+        if inner.stopped.get() {
+            return;
+        }
         let generation = inner.next_generation.get();
         inner.next_generation.set(generation + 1);
 
+        let (tx, rx) = async_channel::bounded(CHANNEL_CAPACITY);
         let cancelled = Arc::new(AtomicBool::new(false));
-        if let Some(previous) = inner
-            .running
-            .borrow_mut()
-            .insert(kind, Arc::clone(&cancelled))
-        {
-            previous.store(true, Ordering::Relaxed);
+        let run = Run {
+            generation,
+            cancelled: Arc::clone(&cancelled),
+            receiver: rx.downgrade(),
+        };
+        if let Some(previous) = inner.running.borrow_mut().insert(kind, run) {
+            previous.cancel(kind, "refresh");
         }
 
         let snapshot = match kind {
@@ -146,15 +188,21 @@ impl TrustChecker {
             total,
         }));
 
-        let (tx, rx) = async_channel::bounded(CHANNEL_CAPACITY);
-        spawn_workers(snapshot, kind, tx, Arc::clone(&cancelled));
+        spawn_workers(snapshot, kind, generation, tx, Arc::clone(&cancelled));
 
+        let owner = Rc::downgrade(inner);
         let store = inner.store.clone();
         let started = Instant::now();
         glib::spawn_future_local(async move {
             let outcome = receive(&rx, &store, kind, generation, &cancelled).await;
-            // dropping rx makes any blocked worker's send fail, so they stop
             drop(rx);
+            if let Some(inner) = owner.upgrade() {
+                // A stale receiver must never remove its replacement.
+                inner
+                    .running
+                    .borrow_mut()
+                    .retain(|_, run| run.generation != generation);
+            }
             match outcome {
                 Outcome::Finished => {
                     log::info!(
@@ -185,41 +233,102 @@ enum Outcome {
     WorkerDied,
 }
 
+#[derive(Default)]
+struct StatusCounts {
+    trusted: usize,
+    discrepancy: usize,
+    missing: usize,
+    error: usize,
+    unknown: usize,
+}
+
+impl StatusCounts {
+    fn observe(&mut self, status: TrustStatus) {
+        match status {
+            TrustStatus::Trusted => self.trusted += 1,
+            TrustStatus::Discrepancy => self.discrepancy += 1,
+            TrustStatus::Missing => self.missing += 1,
+            TrustStatus::Error => self.error += 1,
+            TrustStatus::Unknown => self.unknown += 1,
+        }
+    }
+}
+
+fn check_batch(
+    chunk: &[&Rec],
+    directory: &Path,
+    mut stopped: impl FnMut() -> bool,
+) -> Result<Vec<TrustEntry>, ()> {
+    let mut entries = Vec::with_capacity(chunk.len());
+    for record in chunk {
+        if stopped() {
+            return Err(());
+        }
+        entries.push(TrustEntry::checked(record, directory));
+    }
+    Ok(entries)
+}
+
 fn spawn_workers(
     snapshot: Option<Arc<SystemState>>,
     kind: TrustKind,
+    generation: u64,
     tx: async_channel::Sender<Message>,
     cancelled: Arc<AtomicBool>,
 ) {
     // A plain thread drives rayon so the main loop never blocks on the pool.
-    thread::spawn(move || {
+    let worker = thread::Builder::new().spawn(move || {
+        let started = Instant::now();
+        let entries = AtomicUsize::new(0);
+        let batches = AtomicUsize::new(0);
+        let stopped = || cancelled.load(Ordering::Acquire) || tx.is_closed();
         if let Some(system) = snapshot {
             let trust: Vec<&Rec> = match kind {
-                TrustKind::System => system.trust_db.active().iter().collect(),
+                TrustKind::System => system
+                    .trust_db
+                    .active()
+                    .iter()
+                    .take_while(|_| !stopped())
+                    .collect(),
                 TrustKind::Ancillary => system
                     .trust_db
                     .editable()
+                    .take_while(|_| !stopped())
                     .filter_map(|(_, rec)| rec.is_ancillary().then_some(rec))
                     .collect(),
             };
             let directory = Path::new(&system.config.system.trust_dir_path);
-            trust
-                .par_chunks(BATCH_SIZE)
-                .try_for_each_with(tx.clone(), |tx, chunk| {
-                    if cancelled.load(Ordering::Relaxed) {
-                        return Err(());
-                    }
-                    let entries = chunk
-                        .iter()
-                        .map(|rec| TrustEntry::checked(rec, directory))
-                        .collect();
-                    tx.send_blocking(Message::Checked(entries)).map_err(|_| ())
-                })
-                .ok();
+            let _ = trust.par_chunks(BATCH_SIZE).try_for_each(|chunk| {
+                let batch = check_batch(chunk, directory, stopped)?;
+                tx.send_blocking(Message::Checked(batch)).map_err(|_| ())?;
+                entries.fetch_add(chunk.len(), Ordering::Relaxed);
+                batches.fetch_add(1, Ordering::Relaxed);
+                Ok::<_, ()>(())
+            });
         }
-        // Ignore a closed channel: the receiver went away because it was cancelled.
-        let _ = tx.send_blocking(Message::Done);
+        // Includes channel backpressure through the last delivered batch,
+        // before waiting for the UI's final coalescing interval.
+        let status = if cancelled.load(Ordering::Acquire) {
+            "cancelled"
+        } else if tx.is_closed() {
+            "disconnected"
+        } else {
+            "completed"
+        };
+        log::debug!(
+            "{kind:?} trust worker {generation} {status}: entries={} batches={} elapsed_us={}",
+            entries.into_inner(),
+            batches.into_inner(),
+            started.elapsed().as_micros()
+        );
+        if !stopped() {
+            let _ = tx.send_blocking(Message::Done);
+        }
     });
+    // A failed spawn drops the sender. receive() then reports WorkerDied.
+    if let Err(error) = worker {
+        log::error!("{kind:?} trust worker {generation} failed to start: {error}");
+    }
 }
 
 async fn receive(
@@ -229,15 +338,16 @@ async fn receive(
     generation: u64,
     cancelled: &AtomicBool,
 ) -> Outcome {
+    let mut counts = StatusCounts::default();
     loop {
         let Ok(first) = rx.recv().await else {
-            return if cancelled.load(Ordering::Relaxed) {
+            return if cancelled.load(Ordering::Acquire) {
                 Outcome::Cancelled
             } else {
                 Outcome::WorkerDied
             };
         };
-        if cancelled.load(Ordering::Relaxed) {
+        if cancelled.load(Ordering::Acquire) {
             return Outcome::Cancelled;
         }
 
@@ -246,7 +356,11 @@ async fn receive(
         let mut done = false;
         for message in std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
             match message {
-                Message::Checked(batch) => entries.extend(batch),
+                Message::Checked(batch) => entries.extend(
+                    batch
+                        .into_iter()
+                        .inspect(|entry| counts.observe(entry.status)),
+                ),
                 Message::Done => done = true,
             }
         }
@@ -257,7 +371,19 @@ async fn receive(
                 entries,
             }));
         }
+        // A subscriber may have requested a new run during dispatch.
+        if cancelled.load(Ordering::Acquire) {
+            return Outcome::Cancelled;
+        }
         if done {
+            log::debug!(
+                "{kind:?} trust statuses {generation}: trusted={} discrepancy={} missing={} error={} unknown={}",
+                counts.trusted,
+                counts.discrepancy,
+                counts.missing,
+                counts.error,
+                counts.unknown,
+            );
             return Outcome::Finished;
         }
         glib::timeout_future(FLUSH_INTERVAL).await;
@@ -274,14 +400,98 @@ fn load_error(kind: TrustKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trust::TrustStatus;
     use fapolicy_trust::{source::TrustSource, Trust};
+
+    #[test]
+    fn cancellation_between_files_discards_the_partial_batch() {
+        let record = Rec::without_source(Trust::new("/unused", 0, "invalid"));
+        let mut polls = 0;
+        let result = check_batch(&[&record; BATCH_SIZE], Path::new("/"), || {
+            polls += 1;
+            polls == 3
+        });
+        assert!(result.is_err());
+        assert_eq!(polls, 3);
+    }
+
+    fn install_run(
+        checker: &TrustChecker,
+        rx: &async_channel::Receiver<Message>,
+    ) -> Arc<AtomicBool> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        checker.0.running.borrow_mut().insert(
+            TrustKind::System,
+            Run {
+                generation: 1,
+                cancelled: Arc::clone(&cancelled),
+                receiver: rx.downgrade(),
+            },
+        );
+        cancelled
+    }
+
+    #[test]
+    fn shutdown_wakes_a_full_channel_and_ignores_queued_completion() {
+        let store = Store::new();
+        let checker = TrustChecker::new(&store);
+        let (tx, rx) = async_channel::bounded(1);
+        let cancelled = install_run(&checker, &rx);
+        tx.try_send(Message::Done).expect("fill queue");
+        let (exited, result) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let closed = tx.send_blocking(Message::Done).is_err();
+            exited.send(closed).expect("send result");
+        });
+        checker.shutdown();
+        assert!(result
+            .recv_timeout(Duration::from_secs(5))
+            .expect("sender woke"));
+        worker.join().expect("sender finished");
+        let outcome = glib::MainContext::new().block_on(receive(
+            &rx,
+            &store,
+            TrustKind::System,
+            1,
+            &cancelled,
+        ));
+        assert!(matches!(outcome, Outcome::Cancelled));
+        checker.shutdown();
+        checker.check_all();
+        assert!(checker.0.running.borrow().is_empty());
+        assert_eq!(checker.0.next_generation.get(), 1);
+    }
+
+    #[test]
+    fn last_owner_cancels_without_masking_worker_failure() {
+        let store = Store::new();
+        let checker = TrustChecker::new(&store);
+        let (tx, rx) = async_channel::bounded(1);
+        let cancelled = install_run(&checker, &rx);
+        drop(tx);
+        let outcome = glib::MainContext::new().block_on(receive(
+            &rx,
+            &store,
+            TrustKind::System,
+            1,
+            &cancelled,
+        ));
+        assert!(matches!(outcome, Outcome::WorkerDied));
+        let (tx, rx) = async_channel::bounded(1);
+        let cancelled = install_run(&checker, &rx);
+        let other = checker.clone();
+        drop(checker);
+        assert!(!tx.is_closed());
+        drop(other);
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(tx.is_closed());
+    }
 
     fn batches(snapshot: &Arc<SystemState>, kind: TrustKind) -> Vec<TrustEntry> {
         let (tx, rx) = async_channel::bounded(1);
         spawn_workers(
             Some(snapshot.clone()),
             kind,
+            1,
             tx,
             Arc::new(AtomicBool::new(false)),
         );

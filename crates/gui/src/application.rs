@@ -165,6 +165,8 @@ fn main_window(app: &gtk::Application, options: &Options, loaded: Loaded) -> Mai
     let store = Store::new();
     store.dispatch(Action::SystemLoaded(loaded.system.into()));
     let trust = TrustChecker::new(&store);
+    let stop_trust = trust.clone();
+    app.connect_shutdown(move |_| stop_trust.shutdown());
     let daemon = Daemon::new(privilege::is_root());
     let profiler = ProfilerService::new(&store, &daemon);
     // A running profiling session puts fapolicyd back before the app exits.

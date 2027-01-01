@@ -1,6 +1,6 @@
 # fapolicy-gui GTK4 port
 
-**Checkpoint 4B · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
+**Checkpoint 5 · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
 
 This is a development preview of the Rust UI for EL9 and EL10. Preserve the
 existing Python code, tests, Glade files, resources, translations, launchers,
@@ -19,12 +19,11 @@ test policy on a live system.
 Place `crates/gui` beside the PR #1157 crates in a private workspace. Add it to
 that copy's workspace members. The checkpoint package includes separate locked
 build inputs, an isolated display harness and the test logs. Leave upstream
-`Cargo.toml` and `Cargo.lock` unchanged. The 4B GUI directly uses the existing
-rustix 1.1.7 filesystem API for descriptor-based log opens. Both private Cargo
-locks add this edge only. The package set and versions are unchanged.
+`Cargo.toml` and `Cargo.lock` unchanged. The private manifests, locks and EL9
+binding override are unchanged from 4B. This checkpoint adds no dependencies.
 
 The GUI pins gtk4-rs 0.11.5 with the GTK 4.12 API floor and requires Rust 1.92.
-PR #1157 keeps its existing Rust 1.88 workflow. The 4B runs used upstream Rust
+PR #1157 keeps its existing Rust 1.88 workflow. The checkpoint 5 runs used upstream Rust
 1.92.0 on x86_64 in separate Rocky 9.9 and 10.3 RPM roots with matching EPEL
 repositories enabled. These roots shared the host kernel. The scripts use
 checksum-verified, locked sources with Cargo offline and the network isolated.
@@ -42,7 +41,7 @@ checksum-verified, locked sources with Cargo offline and the network isolated.
 
 `audit` enables the Audit Log action, `stats` the Cache Stats action and `xdg`
 per-user XDG paths. The current EL packages enable audit only. On each target,
-default, audit only, stats only, XDG only and all features passed the 218 GUI
+default, audit only, stats only, XDG only and all features passed the 222 GUI
 library tests, Clippy on all GUI targets with warnings denied, symbol checks
 and CLI help. Package formatting passed. The binary has no separate tests.
 The profiler argument test now creates its own non-executable file because
@@ -81,10 +80,10 @@ checks remain separate milestones.
 | `database_admin_page.py` | `src/pages/trust/mod.rs` |
 | `system_feature.py` draft, checkpoint and refresh | `src/operations.rs`, `src/store/mod.rs`, `src/store/serial.rs` |
 | `system_trust_database_admin.py`, `ancillary_trust_database_admin.py` (+ glade) | `src/pages/trust/admin.rs`, `resources/ui/trust_admin.ui` |
-| `searchable_list.py`, `trust_file_list.py`, `ancillary_trust_file_list.py` | `src/pages/trust/list.rs`, `resources/ui/trust_file_list.ui` |
+| `searchable_list.py`, `trust_file_list.py`, `ancillary_trust_file_list.py` | `src/pages/trust/list.rs`, `src/pages/trust/row.rs`, `resources/ui/trust_file_list.ui` |
 | `trust_file_details.py` (+ glade) | `src/pages/trust/details.rs`, `resources/ui/trust_file_details.ui` |
 | `add_file_button.py`, `remove_deleted_dialog.py`, whitespace warning | `src/pages/trust/admin.rs` |
-| `check.rs` (pyo3), trust epics in `system_feature.py`, `trust_reducer.py` | `src/trust/checker.rs`, `src/store/trust.rs` |
+| `check.rs` (pyo3), trust epics in `system_feature.py`, `trust_reducer.py` | `src/trust/checker.rs`, `src/store/trust.rs`, shutdown in `src/application.rs` |
 | `TrustChangeset` apply, `_changesets_to_map` | `src/trust/apply.rs`, `src/trust/changes.rs` |
 | `session_manager.py` | `src/session/mod.rs`, `src/session/autosave.rs` |
 | `changeset_wrapper.py` serialize/load, `apply_to_system` | `src/session/format.rs`, `Changeset::apply_to`, `operations::apply_changesets` |
@@ -592,6 +591,36 @@ GTK critical on Ctrl+Q while the System tab has focus.
   deployment preview compare only touched paths against their previous sources,
   so canceled edits do not appear as pending writes.
 
+### Large trust databases at checkpoint 5
+
+**Behavior kept.** The Ancillary tab opens first. Both checks still start
+independently of the visible tab. Returning from Rules reuses the published
+results. Sorting, file counts, duplicate sources, stored and checked hashes,
+status markers and destination-specific edits use the same trust entries.
+A new generation clears obsolete selections even on an unmapped tab.
+
+**Deliberate differences from Python and the reason for each change**
+
+- A cached System check created a long pause even when the user only wanted
+  the Ancillary tab. Defer building System rows until mapped and append up to
+  2,048 checked results per callback. Each continuation holds a weak page
+  reference and reads the latest generation. The progress display includes
+  any remaining row construction. This preserves the check across navigation.
+- Share a live row's path with its check and format its date at cell binding
+  to avoid allocating a second path and formatted date for every result.
+  Pending removals keep their own path. Numeric time sorting is unchanged.
+- A cleared search bypasses per-row matching. Check for an empty query on
+  the next GTK idle turn so replacing text skips a transient empty search
+  and a full list rebuild. When GTK moves a selection without reporting a
+  new selection, refresh details and button sensitivity
+  by row identity. In 4B the row could stay selected with an empty pane.
+  If filtering hides the row, clear details and actions.
+- Refresh and shutdown mark the previous work cancelled and close its queue
+  so blocked senders can wake. Workers check between records and drop partial
+  batches. GTK never waits for a filesystem read. Debug logs include generation,
+  status totals and worker time to distinguish hashing from display latency.
+  A read already in progress may finish before cancellation takes effect.
+
 ## Known issues and next steps
 
 - **Shared backend limitation.** A literal line like `[other.rules]` in a
@@ -614,15 +643,12 @@ GTK critical on Ctrl+Q while the System tab has focus.
 - **Log path handling.** The shared XDG helper expects a UTF-8 path. The
   GUI uses an OS string for its log path. Other calls to shared configuration
   helpers retain the same limitation, including through Python bindings.
-- **5** — Run larger navigation and shutdown tests on both desktops, including
-  at least 150,000 trust entries, X11 and Wayland where supported. Measure
-  display, filtering, hashing, memory and shutdown.
 - **6** — Package a separate preview. Verify EPEL dependency sourcing and
   coexistence while leaving the Python launcher and packages intact.
 
 ## Development tests
 
-The checkpoint bundle contains separate build scripts and an Xvfb harness
+Earlier checkpoint bundles contain separate build scripts and an Xvfb harness
 using synthetic files, a private display and a private D-Bus daemon without
 systemd or service activation. The GUI runs in the matching read-only RPM root.
 The bundle also includes Python fixture verification and xdotool interaction
@@ -658,5 +684,17 @@ invalid displays, log paths, About, keyboard and focus checks, light and dark
 themes, a 4A notification comparison, and isolated gettext and Help installs.
 The installed guide rendered 29 headings, 33 images and 28 links. No live
 browser, real daemon, systemd, screen reader, Wayland compositor or RPM
-installation was used in this checkpoint. The earlier low-level worker and
+installation was used in 4B. The earlier low-level worker and
 diskless guest results remain historical.
+
+The checkpoint 5 bundle includes a separate release-mode launcher linked
+to the all-feature GUI library. It checks the GTK display type, actual model
+counts, selected object, details, navigation and release of the prior tab
+and model. A second controller drives the unmodified executable and quits
+during a replacement check. Both targets use Xvfb, nested Xephyr and native
+Wayland clients of nested Weston. The fixture holds 150,001 LMDB records
+and 150,000 distinct 4 KiB files on tmpfs. It covers one altered file and
+one missing path. The bundle's MEASUREMENTS.md reports timings and RSS,
+including the 4B controls. These runs measure software rendering and
+in-memory filesystem work. Physical disk, direct GPU, full desktop sessions
+and cancellation inside a single blocked read remain unmeasured.

@@ -26,7 +26,7 @@ use gtk::{gio, glib};
 
 use super::details::TrustFileDetails;
 use super::list::TrustFileList;
-use super::row::{Clock, RowData, TrustRow};
+use super::row::{RowData, TrustRow};
 use crate::dialogs;
 use crate::i18n::tr;
 use crate::page::PageContext;
@@ -138,6 +138,23 @@ struct Shown {
     entries: usize,
 }
 
+// Keep a cached check from constructing an entire System tab in one GTK turn.
+const ROW_BATCH: usize = 2048;
+
+impl Shown {
+    fn next(&mut self, generation: u64, available: usize, visible: bool) -> std::ops::Range<usize> {
+        if self.generation != generation {
+            self.generation = generation;
+            self.entries = 0;
+        }
+        let start = self.entries;
+        if visible {
+            self.entries = available.min(start.saturating_add(ROW_BATCH));
+        }
+        start..self.entries
+    }
+}
+
 mod imp {
     use std::cell::{Cell, OnceCell, RefCell};
 
@@ -163,6 +180,7 @@ mod imp {
         pub(super) revision: Cell<Option<u64>>,
         pub(super) pending: RefCell<PendingTrustChanges>,
         pub(super) shown: Cell<Shown>,
+        pub(super) append_source: RefCell<Option<glib::SourceId>>,
         pub(super) subscription: RefCell<Option<Subscription>>,
     }
 
@@ -186,6 +204,9 @@ mod imp {
     impl ObjectImpl for TrustAdmin {
         fn dispose(&self) {
             self.subscription.take();
+            if let Some(source) = self.append_source.take() {
+                source.remove();
+            }
             self.dispose_template();
             crate::widget::unparent_children(&*self.obj());
         }
@@ -248,6 +269,7 @@ impl TrustAdmin {
             },
         );
         imp.subscription.replace(Some(subscription));
+        admin.connect_map(Self::sync_with_store);
         admin
     }
 
@@ -346,41 +368,55 @@ impl TrustAdmin {
         }
         let check = state.trust.get(kind);
         let list = self.list();
-        let shown = self.imp().shown.get();
-        let clock = Clock::now();
-
-        if check.generation != shown.generation {
-            // A new run: rebuild, listing pending deletes first (ancillary only).
-            let pending = self.imp().pending.borrow();
-            let mut rows: Vec<TrustRow> = pending
+        let imp = self.imp();
+        let mut shown = imp.shown.get();
+        let reset = shown.generation != check.generation;
+        let visible = kind == TrustKind::Ancillary || self.is_mapped();
+        let range = shown.next(check.generation, check.entries.len(), visible);
+        imp.shown.set(shown);
+        if reset {
+            // Discard stale selection and edits even if the new list is hidden.
+            let pending = imp.pending.borrow();
+            let deletes: Vec<_> = pending
                 .deleted
                 .iter()
                 .map(|path| TrustRow::new(RowData::pending_delete(path)))
                 .collect();
-            let deletes = rows.len();
-            rows.extend(
-                check.entries.iter().map(|entry| {
-                    TrustRow::new(RowData::from_entry(entry.clone(), &pending, &clock))
-                }),
-            );
-            list.reset(&rows, check.total + deletes);
+            list.reset(&deletes, check.total + deletes.len());
             list.set_changes_column_visible(!pending.is_empty());
             self.on_selection_changed(Vec::new());
-        } else if check.entries.len() > shown.entries {
-            let pending = self.imp().pending.borrow();
-            let rows: Vec<TrustRow> = check.entries[shown.entries..]
+        }
+        if !range.is_empty() {
+            let pending = imp.pending.borrow();
+            let rows: Vec<_> = check.entries[range]
                 .iter()
-                .map(|entry| TrustRow::new(RowData::from_entry(entry.clone(), &pending, &clock)))
+                .map(|entry| TrustRow::new(RowData::from_entry(entry.clone(), &pending)))
                 .collect();
             list.append(&rows);
         }
 
-        self.imp().shown.set(Shown {
-            generation: check.generation,
-            entries: check.entries.len(),
-        });
-        list.set_progress(check.percent());
-        list.set_loading(check.progress == CheckProgress::Running && check.entries.is_empty());
+        let behind = shown.entries < check.entries.len();
+        let percent = if behind {
+            Some((shown.entries.saturating_mul(100) / check.total.max(check.entries.len())) as u8)
+        } else {
+            check.percent()
+        };
+        list.set_progress(percent);
+        list.set_loading(
+            (behind || check.progress == CheckProgress::Running) && shown.entries == 0,
+        );
+        if visible && behind && imp.append_source.borrow().is_none() {
+            // Read the current generation on every turn. A refresh or navigation
+            // must never append a captured slice of an obsolete check.
+            let weak = self.downgrade();
+            imp.append_source
+                .replace(Some(glib::idle_add_local_once(move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.imp().append_source.take();
+                        this.sync_with_store();
+                    }
+                })));
+        }
     }
 
     fn update_sources(&self, state: &AppState) {
@@ -459,7 +495,7 @@ impl TrustAdmin {
                     TrustKind::Ancillary => Some(data.destination()?.to_owned()),
                 };
                 Some(TrustTarget {
-                    path: data.path.clone(),
+                    path: data.path().to_owned(),
                     destination,
                 })
             })
@@ -578,6 +614,19 @@ fn pending_changes(kind: TrustKind, state: &AppState) -> PendingTrustChanges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_rows_pause_when_hidden_and_restart_on_refresh() {
+        let mut shown = Shown::default();
+        let total = ROW_BATCH + 1;
+        assert_eq!(shown.next(1, total, false), 0..0);
+        assert_eq!(shown.next(1, total, true), 0..ROW_BATCH);
+        assert_eq!(shown.next(1, total, false), ROW_BATCH..ROW_BATCH);
+        assert_eq!(shown.next(1, total, true), ROW_BATCH..total);
+        assert_eq!(shown.next(2, 5, false), 0..0);
+        assert_eq!(shown.next(2, 5, true), 0..5);
+        assert_eq!(shown.next(3, 4, true), 0..4);
+    }
 
     #[test]
     fn whitespace_paths_are_rejected() {

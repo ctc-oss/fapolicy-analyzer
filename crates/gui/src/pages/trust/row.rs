@@ -27,12 +27,12 @@ use crate::trust::{TrustEntry, TrustKind, TrustStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowData {
-    pub path: String,
+    // Live rows already own the path through the shared trust entry.
+    deleted_path: String,
     pub source: String,
     pub status: TrustStatus,
     /// Last modified, seconds since the epoch; `None` when missing.
     pub mtime: Option<u64>,
-    pub mtime_text: String,
     pub change: Option<ChangeMark>,
     /// The trust entry; `None` for a pending delete, which is no longer in the
     /// (changed) database but is still listed so it can be reviewed.
@@ -40,22 +40,17 @@ pub struct RowData {
 }
 
 impl RowData {
-    pub fn from_entry(entry: Rc<TrustEntry>, pending: &PendingTrustChanges, clock: &Clock) -> Self {
+    pub fn from_entry(entry: Rc<TrustEntry>, pending: &PendingTrustChanges) -> Self {
         let mtime = entry.last_modified();
         let source = match &entry.destination {
             Some(name) => destination_label(Some(name)),
             None => entry.source_label(),
         };
         RowData {
-            path: entry.path().to_owned(),
+            deleted_path: String::new(),
             source,
             status: entry.status,
             mtime,
-            mtime_text: if entry.status == TrustStatus::Missing {
-                tr("Missing")
-            } else {
-                clock.format(mtime)
-            },
             change: pending
                 .mark(entry.path(), entry.destination.as_deref())
                 .filter(|mark| *mark == ChangeMark::Add),
@@ -66,13 +61,25 @@ impl RowData {
     /// Deleted rows have no checker result. Never probe a former path on GTK.
     pub fn pending_delete(target: &TrustTarget) -> Self {
         RowData {
-            path: target.path.clone(),
+            deleted_path: target.path.clone(),
             source: destination_label(target.destination.as_deref()),
             status: TrustStatus::Unknown,
             mtime: None,
-            mtime_text: "—".to_owned(),
             change: Some(ChangeMark::Delete),
             entry: None,
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        self.entry.as_ref().map_or(&self.deleted_path, |e| e.path())
+    }
+
+    /// Date formatting is only needed for cells GTK actually binds.
+    pub fn mtime_text(&self) -> String {
+        if self.status == TrustStatus::Missing {
+            tr("Missing")
+        } else {
+            Clock::now().format(self.mtime)
         }
     }
 
@@ -187,11 +194,11 @@ pub mod order {
     }
 
     pub fn path(a: &RowData, b: &RowData) -> Ordering {
-        a.path.cmp(&b.path).then_with(|| a.source.cmp(&b.source))
+        a.path().cmp(b.path()).then_with(|| a.source.cmp(&b.source))
     }
 
     pub fn source(a: &RowData, b: &RowData) -> Ordering {
-        a.source.cmp(&b.source).then_with(|| a.path.cmp(&b.path))
+        a.source.cmp(&b.source).then_with(|| a.path().cmp(b.path()))
     }
 
     pub fn change(a: &RowData, b: &RowData) -> Ordering {
@@ -276,7 +283,6 @@ mod tests {
                 destination: Some(String::new()),
             }),
             &PendingTrustChanges::default(),
-            &Clock::now(),
         )
     }
 
@@ -336,7 +342,7 @@ mod tests {
         let clock = Clock::with_midnight(0);
         assert_eq!(clock.format(None), "—");
         assert_eq!(clock.format(Some(u64::MAX)), "—");
-        assert_eq!(data(TrustStatus::Missing, true).mtime_text, "Missing");
+        assert_eq!(data(TrustStatus::Missing, true).mtime_text(), "Missing");
     }
 
     #[test]
@@ -361,8 +367,16 @@ mod tests {
     fn sort_orders() {
         let mut a = data(TrustStatus::Trusted, true);
         let mut b = data(TrustStatus::Unknown, true);
-        a.path = "/b".into();
-        b.path = "/a".into();
+        Rc::get_mut(a.entry.as_mut().unwrap())
+            .unwrap()
+            .record
+            .trusted
+            .path = "/b".into();
+        Rc::get_mut(b.entry.as_mut().unwrap())
+            .unwrap()
+            .record
+            .trusted
+            .path = "/a".into();
         assert_eq!(order::path(&a, &b), Ordering::Greater);
         assert_eq!(order::status(&a, &b), Ordering::Less);
         a.mtime = Some(5);
@@ -378,7 +392,7 @@ mod tests {
         });
         assert_eq!(deleted.source, "site.trust");
         assert_eq!(deleted.mtime, None);
-        assert_eq!(deleted.mtime_text, "—");
+        assert_eq!(deleted.mtime_text(), "—");
         assert_eq!(deleted.status, TrustStatus::Unknown);
         assert!(!deleted.is_trustable() && !deleted.is_untrustable());
     }
