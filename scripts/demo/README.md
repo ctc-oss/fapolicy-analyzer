@@ -1,6 +1,9 @@
 # Scripting a demonstration of the system with Vagrant and Ansible.
 
-This playbook is wired into the [vagrant fc34 directory](../vagrant/fc34) to set up a demonstration environment.
+The [Vagrant configurations](../vagrant) use this playbook to demonstrate
+the packaged Python GTK 3 application. Setting `env=dev` selects the
+`develop` role for that application. To build the Rust GTK4 preview, see
+[BUILD.md](../../BUILD.md).
 
 The following commands were used to develop the playbook and initial demonstration.
 
@@ -19,7 +22,8 @@ vagrant up --provision
 analyzer_version=v0.5.3 vagrant up --provision
 ```
 
-if `analyzer_version` is not specified the latest release will be used (non-prerelease)
+The playbook defaults to `analyzer_version=latest` and uses Copr on
+Fedora 37 and later and RHEL 8 and later.
 
 ## Use a locally built RPM
 ```

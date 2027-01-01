@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+     Copyright Concurrent Technologies Corporation 2021
+
+     This program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+     the Free Software Foundation, either version 3 of the License, or
+     (at your option) any later version.
+
+     This program is distributed in the hope that it will be useful,
+     but WITHOUT ANY WARRANTY; without even the implied warranty of
+     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+     GNU General Public License for more details.
+
+     You should have received a copy of the GNU General Public License
+     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+<!--
+     GTK4 port of fapolicy_analyzer/glade/main_window.glade.
+
+     GtkMenuBar/GtkImageMenuItem are gone in GTK4: the menus are a GMenu model shown
+     by a GtkPopoverMenuBar, and each item activates a "win.*" action installed by
+     MainWindow. GtkStatusbar is replaced by a plain box. The about dialog is built in
+     code (src/window/mod.rs). The toast and toolbar are custom widgets.
+-->
+<interface domain="fapolicy-analyzer">
+  <requires lib="gtk" version="4.12"/>
+  <menu id="main_menu_model">
+    <submenu>
+      <attribute name="label" translatable="yes">_File</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_Quit</attribute>
+          <attribute name="action">win.quit</attribute>
+        </item>
+      </section>
+    </submenu>
+    <submenu>
+      <attribute name="label" translatable="yes">Analyze</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">Syslog</attribute>
+          <attribute name="action">win.analyze-syslog</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Debug Log</attribute>
+          <attribute name="action">win.analyze-debug-log</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Audit Log</attribute>
+          <attribute name="action">win.analyze-audit</attribute>
+        </item>
+      </section>
+    </submenu>
+    <submenu>
+      <attribute name="label" translatable="yes">_Tool</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">Trust</attribute>
+          <attribute name="action">win.trust</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Rules</attribute>
+          <attribute name="action">win.rules</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Profiler</attribute>
+          <attribute name="action">win.profiler</attribute>
+        </item>
+      </section>
+    </submenu>
+    <submenu>
+      <attribute name="label" translatable="yes">Daemon</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">Stop</attribute>
+          <attribute name="action">win.fapd-stop</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Start</attribute>
+          <attribute name="action">win.fapd-start</attribute>
+        </item>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">Config</attribute>
+          <attribute name="action">win.config</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Trust Filter</attribute>
+          <attribute name="action">win.trust-filter</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Cache Stats</attribute>
+          <attribute name="action">win.stats-view</attribute>
+        </item>
+      </section>
+    </submenu>
+    <submenu>
+      <attribute name="label" translatable="yes">Session</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_Open</attribute>
+          <attribute name="action">win.session-open</attribute>
+        </item>
+        <item>
+          <!-- Presents option to load prior sessions tmp file (if it exists.) -->
+          <attribute name="label" translatable="yes">Restore</attribute>
+          <attribute name="action">win.session-restore</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">_Save</attribute>
+          <attribute name="action">win.session-save</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Save _As</attribute>
+          <attribute name="action">win.session-save-as</attribute>
+        </item>
+      </section>
+    </submenu>
+    <submenu>
+      <attribute name="label" translatable="yes">_Help</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">User Guide</attribute>
+          <attribute name="action">win.help</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">_About</attribute>
+          <attribute name="action">win.about</attribute>
+        </item>
+      </section>
+    </submenu>
+  </menu>
+
+  <template class="FapolicyMainWindow" parent="GtkApplicationWindow">
+    <property name="title" translatable="yes">File Access Policy Analyzer</property>
+    <property name="default-width">1024</property>
+    <property name="default-height">768</property>
+    <property name="child">
+      <object class="GtkBox" id="app_area">
+        <property name="orientation">vertical</property>
+        <child>
+          <object class="GtkPopoverMenuBar" id="main_menu">
+            <property name="menu-model">main_menu_model</property>
+          </object>
+        </child>
+        <child>
+          <object class="FapolicyActionToolbar" id="toolbar"/>
+        </child>
+        <child>
+          <object class="GtkOverlay" id="overlay">
+            <property name="child">
+              <object class="GtkBox" id="main_content">
+                <property name="orientation">vertical</property>
+                <property name="vexpand">True</property>
+                <property name="hexpand">True</property>
+              </object>
+            </property>
+            <child type="overlay">
+              <object class="FapolicyNotification" id="notification"/>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkBox" id="status_bar">
+            <property name="halign">end</property>
+            <property name="spacing">2</property>
+            <property name="margin-start">10</property>
+            <property name="margin-end">10</property>
+            <property name="margin-top">6</property>
+            <property name="margin-bottom">6</property>
+            <child>
+              <object class="GtkLabel">
+                <property name="label" translatable="yes">fapolicyd:</property>
+                <property name="margin-start">4</property>
+                <property name="margin-end">4</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkImage" id="fapd_status_light">
+                <property name="icon-name">process-stop</property>
+                <property name="icon-size">large</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </property>
+  </template>
+</interface>

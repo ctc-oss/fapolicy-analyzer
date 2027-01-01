@@ -1,0 +1,22 @@
+[
+    {
+        "data": "{\"/a b/\\u00e9 \\\"\\u0394\\\"\\\\name\\u007f\":\"Del\",\"/usr/bin/\\ud83d\\ude3a\":\"Add\"}",
+        "type": "trust"
+    },
+    {
+        "data": "{\"edits\":[[\"/a/\\ud83d\\udcbe\",\"Del\",\"\"],[\"/a/\\ud83d\\udcbe\",\"Add\",\"\\u00e9quipe.trust\"],[\"/auto\",\"Add\",null],[\"/fragment\",\"Del\",\"source.trust\"]],\"version\":2}",
+        "type": "trust"
+    },
+    {
+        "data": "[10-test.rules]\r\n# \u03b1 \ud83d\ude3a\r\nallow perm=open all : all\r\n\r\n",
+        "type": "rules"
+    },
+    {
+        "data": "  # caf\u00e9\t\ud83d\udcbe\r\npermissive = 1\r\n\r\n",
+        "type": "config"
+    },
+    {
+        "data": "\n# UTF-8 \ud83d\ude3a\n+ /\n  - /tmp/\t\n",
+        "type": "filter"
+    }
+]

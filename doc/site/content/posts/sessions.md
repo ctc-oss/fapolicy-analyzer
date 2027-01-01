@@ -35,6 +35,8 @@ Keep the event log alongside your review notes. A session records the sequence o
 
 Start the Analyzer with a clean draft if you want to inspect the file on its own. **Session > Open** applies the saved edits on top of any changes already staged. Opening another draft can combine work from both files.
 
+To review a Python draft in the [GTK4 prototype]({{< relref "posts/rust-gtk4.md#bring-a-draft-keep-the-original" >}}), make a copy of the saved JSON file. Open the copy in the prototype and check the staged changes against the original. Keep the original for the Python desktop.
+
 {{< shot "session-picker-open.png" "The Open dialog with review-rules.json selected and FA Session files as the active filter" "If a saved file is missing, switch from FA Session files to Any files and check its extension." >}}
 
 Choose **Open**, then look for the specific change you expected. Here the denial is the first rule under `[10-site.rules]`. Check the nearby rules too, particularly if someone else has edited the host policy since you saved the file.
@@ -51,6 +53,10 @@ A saved trust addition records the path and any chosen destination. When you reo
 
 {{< shot "session-prerestore.png" "Open is available in the Session menu while Restore is disabled" "Open reads a file you select. Restore becomes available when the Analyzer detects a temporary recovery file at startup." >}}
 
-The standard desktop launcher leaves autosave off. Save a session file for work you need to keep. When autosave is enabled, the Analyzer keeps temporary copies as staged changes evolve. The default is two copies. If **Prior Session Detected** appears on startup, choose **Yes** to attempt recovery. Choosing **No** leaves **Session > Restore** available during that run.
+The Python desktop launcher and GTK4 prototype both leave autosave off by default. With `--autosave`, the Analyzer keeps temporary copies as staged changes evolve. The default is two copies.
 
-Check the recovered edits immediately and use **Session > Save As** for a permanent copy. Normal shutdown removes temporary recovery files.
+Each interface looks for its own recovery files at startup. The Python RPM normally uses `/var/lib/fapolicy-analyzer/fapolicy-analyzer.tmp_*.json`. The default GTK4 build uses `/var/log/fapolicy-analyzer/fapolicy-analyzer-gtk4.tmp_*.json`. With the `xdg` feature, the prototype keeps those files in the user's state directory, normally `~/.local/state/fapolicy-analyzer/`.
+
+If you override the recovery filename with `--session`, give each interface a separate path and basename. To load a saved draft, use **Session > Open**.
+
+If **Prior Session Detected** appears on startup, choose **Yes** to attempt recovery. Choosing **No** leaves **Session > Restore** available during that run. Check the recovered edits immediately and use **Session > Save As** for a permanent copy. Normal shutdown can remove temporary recovery files.

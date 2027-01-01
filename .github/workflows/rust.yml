@@ -36,7 +36,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/install-deps
-      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          gtk4: 'true'
+      - uses: dtolnay/rust-toolchain@1.97.1
       - run: cargo check --workspace --locked
 
   clippy:
@@ -48,6 +50,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/install-deps
+        with:
+          gtk4: 'true'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -70,14 +74,30 @@ jobs:
           path: pr
           persist-credentials: false
       - uses: ./pr/.github/actions/install-deps
+        with:
+          gtk4: 'true'
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-semver-checks@0.52.0
       - name: Compare public APIs with the PR base using each crate's version
-        run: >-
-          cargo semver-checks --workspace --manifest-path pr/Cargo.toml
-          --baseline-root base --default-features
+        shell: bash
+        run: |
+          # A new crate has no published API in the base revision to compare.
+          for tree in base pr; do
+            cargo metadata --locked --no-deps --format-version 1 \
+              --manifest-path "$tree/Cargo.toml" > "$RUNNER_TEMP/$tree.json"
+          done
+          jq -r --slurpfile base "$RUNNER_TEMP/base.json" \
+            '([.packages[].name] - [$base[0].packages[].name])[]' \
+            "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/new-crates"
+          args=(--workspace)
+          while IFS= read -r name; do
+            echo "No baseline for new crate $name"
+            args+=(--exclude "$name")
+          done < "$RUNNER_TEMP/new-crates"
+          cargo semver-checks "${args[@]}" --manifest-path pr/Cargo.toml \
+            --baseline-root base --default-features
 
   test:
     name: Test Suite
@@ -88,5 +108,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/install-deps
+        with:
+          gtk4: 'true'
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace --locked

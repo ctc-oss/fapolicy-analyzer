@@ -1,0 +1,53 @@
+/*
+  Copyright Concurrent Technologies Corporation 2021
+
+  This program is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  This program is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+.app-notification {
+  border-style: solid;
+  border-width: 1px;
+  border-radius: 8px;
+  padding: 6px 10px;
+  border-color: currentColor;
+  text-shadow: none;
+}
+.app-notification label selection {
+  background: #c3def7;
+  color: #263443;
+}
+.app-notification .close {
+  color: inherit;
+  font-weight: bold;
+  text-shadow: none;
+}
+.app-notification .close:hover {
+  background: rgba(38, 52, 67, 0.10);
+}
+.app-notification.error {
+  color: #9b2637;
+  background: #f7dede;
+}
+.app-notification.warn {
+  color: #784906;
+  background: #faeacb;
+}
+.app-notification.info {
+  color: #1c5288;
+  background: #d9e5ef;
+}
+.app-notification.success {
+  color: #10613d;
+  background: #ddefe3;
+}

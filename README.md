@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="#installation">Install</a> ·
+  <a href="crates/gui/README.md">GTK4 prototype</a> ·
   <a href="https://github.com/ctc-oss/fapolicy-analyzer/wiki/User-Guide">Guide</a> ·
   <a href="https://ctc-oss.github.io/fapolicy-analyzer/">Website</a> ·
   <a href="BUILD.md">Build</a> ·
@@ -22,6 +23,11 @@
 **File Access Policy Analyzer** is a Linux desktop application for [fapolicyd].
 Investigate denied requests, check which files are trusted, and review policy
 changes before deploying them.
+
+**The desktop is moving to Rust and GTK4 for fapolicy-analyzer 2.0.**
+Version 1.6 will be the final release of the Python and GTK3 interface
+shown below. [Build the GTK4 prototype](crates/gui/README.md) to compare
+the same investigation in both interfaces.
 
 <p align="center">
   <a href="doc/readme/events.png"><img width="365" src="doc/readme/events.png" alt="Event viewer showing the files requested by cat, including a denial for sample.txt"></a>
@@ -36,7 +42,7 @@ in the permission field, `opne` instead of `open`.
 
 <a href="https://packages.fedoraproject.org/pkgs/fapolicy-analyzer/fapolicy-analyzer/"><img alt="Fedora package" src="https://img.shields.io/fedora/v/fapolicy-analyzer?logo=fedora&label=Fedora&color=3c6eb4"></a>
 
-On Fedora, install the desktop application, command-line tools and user guide
+On Fedora, install the Python desktop, command-line tools and user guide
 with one command. On Enterprise Linux, enable the matching EPEL repository
 first.
 
@@ -139,27 +145,36 @@ subject and object trust fields.
 
 ## Building
 
-The GTK 3 desktop uses Python and PyO3 bindings to the Rust libraries. See
-[BUILD.md](BUILD.md) for native dependencies, `uv` and Maturin setup, and RPM
-builds. Once the dependencies are installed, run `make run` from the repository
-root to launch the development version.
+Install the [build dependencies](BUILD.md) for the interface you want to
+try. Run these commands from the repository root on a test system.
+
+| Desktop | Launch command | Rust integration |
+| --- | --- | --- |
+| Python and GTK3 | `make run` | PyO3 bindings built with Maturin |
+| Rust and GTK4 prototype | `cargo run --locked -p fapolicy-gui` | Calls the shared Rust libraries directly |
+
+The [prototype guide](crates/gui/README.md) explains how to enable Audit Log,
+try a sample log and keep recovery files separate. Both applications can
+change the host's policy.
 
 The [RPM build matrix](.github/rpm-matrix.json) covers Fedora 43 through 46
-and EPEL 9 and 10. The RPM specs enable **Audit Log** and leave **Cache Stats**
-disabled. Check [Fedora Packages] for published versions.
+and EPEL 9 and 10. The `fapolicy-analyzer-gui` RPM still ships the Python
+desktop with **Audit Log** enabled and **Cache Stats** disabled. Cargo uses
+the same name for the GTK4 executable. Check [Fedora Packages] for published
+versions.
 
 ## Getting Help
 
 - Open **Help > User Guide** or read the [online guide].
 - Check [open issues] or [start a discussion] for help with a configuration.
-- [Report a problem] with the version from **Help > About**, your distribution
-  and steps to reproduce it. Remove sensitive paths and account details from
-  logs and screenshots before sharing them.
+- [Report a problem] with the interface, version, distribution and steps to
+  reproduce it. For GTK4 include the Git revision and Cargo features. Remove
+  sensitive paths and account details from logs and screenshots before sharing.
 
 ## License
 
-The desktop application and command-line tools use [GPL-3.0-or-later](LICENSE).
-The Rust library crates, including the PyO3 bindings, use
+Both desktop interfaces and the command-line tools use [GPL-3.0-or-later](LICENSE).
+The shared Rust libraries, including the PyO3 bindings, use
 [MPL-2.0](https://www.mozilla.org/MPL/2.0/). See the [crate manifests](crates)
 for individual declarations.
 
