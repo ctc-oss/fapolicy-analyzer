@@ -252,7 +252,12 @@ pub fn decode_entities(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    // A literal or encoded NUL would terminate a GTK string prematurely.
+    if out.contains('\0') {
+        out.replace('\0', "�")
+    } else {
+        out
+    }
 }
 
 #[cfg(test)]
@@ -268,6 +273,11 @@ mod tests {
                 .collect(),
             self_closing,
         }
+    }
+
+    #[test]
+    fn damaged_guide_strings_are_safe_for_display() {
+        assert_eq!(decode_entities("a\0b&#x0;c&#0;d"), "a�b�c�d");
     }
 
     #[test]

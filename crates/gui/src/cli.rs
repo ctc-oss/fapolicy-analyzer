@@ -43,7 +43,7 @@ pub struct Options {
     #[arg(short, long)]
     pub count: Option<usize>,
 
-    /// Log level [default: WARNING]
+    /// Set file verbosity (default INFO) and, with -v, stderr (default WARNING)
     #[arg(short, long, value_enum, ignore_case = true)]
     pub loglevel: Option<LogLevel>,
 }
@@ -58,15 +58,24 @@ pub enum LogLevel {
 }
 
 impl Options {
-    /// Effective stderr log filter, following the Python precedence rules:
-    /// `--loglevel` wins, otherwise `-v`/`-vv`, otherwise WARNING.
+    /// Like the Python launcher, keep stderr at WARNING unless -v was
+    /// requested. An explicit level always applies to the file.
     pub fn log_filter(&self) -> log::LevelFilter {
-        match (self.loglevel, self.verbose) {
-            (Some(level), _) => level.into(),
-            (None, 0) => log::LevelFilter::Warn,
-            (None, 1) => log::LevelFilter::Info,
-            (None, _) => log::LevelFilter::Debug,
+        if self.verbose == 0 {
+            log::LevelFilter::Warn
+        } else {
+            self.file_filter()
         }
+    }
+
+    pub fn file_filter(&self) -> log::LevelFilter {
+        self.loglevel
+            .map(Into::into)
+            .unwrap_or(if self.verbose > 1 {
+                log::LevelFilter::Debug
+            } else {
+                log::LevelFilter::Info
+            })
     }
 }
 
@@ -107,6 +116,22 @@ mod tests {
             parse(&["-vv", "--loglevel", "ERROR"]).log_filter(),
             log::LevelFilter::Error
         );
+    }
+
+    #[test]
+    fn file_and_terminal_verbosity_are_independent() {
+        use log::LevelFilter::{Debug, Error, Info, Warn};
+        for (args, terminal, file) in [
+            (vec![], Warn, Info),
+            (vec!["-v"], Info, Info),
+            (vec!["-vv"], Debug, Debug),
+            (vec!["-l", "DEBUG"], Warn, Debug),
+            (vec!["-v", "-l", "ERROR"], Error, Error),
+            (vec!["-vv", "-l", "CRITICAL"], Error, Error),
+        ] {
+            let opts = parse(&args);
+            assert_eq!((opts.log_filter(), opts.file_filter()), (terminal, file));
+        }
     }
 
     #[test]

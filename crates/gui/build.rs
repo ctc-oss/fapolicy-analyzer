@@ -26,13 +26,13 @@ const DEFAULT_BUILD_INFO: &str = "../../fapolicy_analyzer/resources/build-info.j
 
 fn main() {
     println!("cargo:rerun-if-env-changed=FAPOLICY_BUILD_INFO");
-    println!("cargo:rerun-if-changed={DEFAULT_BUILD_INFO}");
     println!("cargo:rerun-if-changed=resources");
 
     let source = env::var("FAPOLICY_BUILD_INFO")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(DEFAULT_BUILD_INFO));
 
+    println!("cargo:rerun-if-changed={}", source.display());
     let contents = fs::read_to_string(&source).unwrap_or_else(|_| String::from("{}"));
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));

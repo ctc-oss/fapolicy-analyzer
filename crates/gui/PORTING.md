@@ -1,6 +1,6 @@
 # fapolicy-gui GTK4 port
 
-**Checkpoint 4A · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
+**Checkpoint 4B · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
 
 This is a development preview of the Rust UI for EL9 and EL10. Preserve the
 existing Python code, tests, Glade files, resources, translations, launchers,
@@ -19,11 +19,12 @@ test policy on a live system.
 Place `crates/gui` beside the PR #1157 crates in a private workspace. Add it to
 that copy's workspace members. The checkpoint package includes separate locked
 build inputs, an isolated display harness and the test logs. Leave upstream
-`Cargo.toml` and `Cargo.lock` unchanged. The 3B build locks and manifests
-are unchanged. Checkpoint 4A adds no dependencies.
+`Cargo.toml` and `Cargo.lock` unchanged. The 4B GUI directly uses the existing
+rustix 1.1.7 filesystem API for descriptor-based log opens. Both private Cargo
+locks add this edge only. The package set and versions are unchanged.
 
 The GUI pins gtk4-rs 0.11.5 with the GTK 4.12 API floor and requires Rust 1.92.
-PR #1157 keeps its existing Rust 1.88 workflow. The 4A runs used upstream Rust
+PR #1157 keeps its existing Rust 1.88 workflow. The 4B runs used upstream Rust
 1.92.0 on x86_64 in separate Rocky 9.9 and 10.3 RPM roots with matching EPEL
 repositories enabled. These roots shared the host kernel. The scripts use
 checksum-verified, locked sources with Cargo offline and the network isolated.
@@ -41,7 +42,7 @@ checksum-verified, locked sources with Cargo offline and the network isolated.
 
 `audit` enables the Audit Log action, `stats` the Cache Stats action and `xdg`
 per-user XDG paths. The current EL packages enable audit only. On each target,
-default, audit only, stats only, XDG only and all features passed the 206 GUI
+default, audit only, stats only, XDG only and all features passed the 218 GUI
 library tests, Clippy on all GUI targets with warnings denied, symbol checks
 and CLI help. Package formatting passed. The binary has no separate tests.
 The profiler argument test now creates its own non-executable file because
@@ -72,7 +73,7 @@ checks remain separate milestones.
 | `router()`, `UIPage`, `PAGE_SELECTION`, `LogType` | `src/page.rs` |
 | redux store, system/application/notification features (main-window parts) | `src/store/` |
 | `fapd_manager.py` (online instance: status, start, stop, monitor thread) | `src/daemon.rs` |
-| `__main__.py` (CLI), `splash_screen.py` | `src/cli.rs`, `src/application.rs` |
+| `__main__.py` (CLI and logs), `splash_screen.py` | `src/cli.rs`, `src/logging.rs`, `src/application.rs` |
 | `unapplied_changes_dialog`, restore prompt, trust-failure dialog | `src/dialogs.rs` |
 | `[ui] initial_view` read in `application_feature.py` | `src/config.rs` |
 | `strings.py` (main-window strings, same msgids) | `src/strings.rs` |
@@ -122,7 +123,7 @@ checks remain separate milestones.
 | `stats_reducer.py`, pyo3 `Rec.summary` | `src/store/stats.rs`, `src/stats/mod.rs` |
 | `signal_flush_cache` | `pages::stats` (Flush) |
 | `help_browser.py` (WebKit2 window), `on_helpMenu_activate` | `src/help/window.rs` (`HelpWindow`), `src/help/mod.rs` |
-| (WebKit's HTML rendering) | `src/help/html.rs` (tokenizer), `src/help/document.rs` (text layout) |
+| (WebKit's HTML rendering) | `src/help/html.rs` (tokenizer), `src/help/document.rs` (text layout), `src/help/loader.rs` (documents and images) |
 | `help/unavailable.html` | `resources/help/unavailable.html` (embedded) |
 
 ## Trust, drafts and sessions at 2A
@@ -463,35 +464,82 @@ sample counts and cancellation without logging report contents.
   recovery or force a restart. Application shutdown has a separate bounded
   fallback if it bypasses the window.
 
-## Other inherited behavior
+## Desktop, notifications and Help at 4B
 
-Help viewer: the guide `help build` installs (`/usr/share/help/<lang>/fapolicy-analyzer/
-User-Guide.html`, or `help/C/User-Guide.html` in a checkout) is shown in a read-only
-text view instead of WebKit, which is not available for GTK 4 on EL9. It renders what
-markdown2 produces from the wiki: headings, paragraphs, ordered and bulleted lists
-(nested), emphasis, inline code and code blocks, block quotes, rules, simple tables,
-links and local images (scaled to the text width). Kept from Python: one viewer at a
-time (Help raises it), Back / Forward, the "unavailable" page when nothing is installed,
-and the viewer closing with the main window.
+### Behavior kept
 
-Tested on the real User Guide built from the wiki (17 top-level sections, 20
-screenshots): contents navigation, Back / Forward, find, the unavailable page and its
-web link.
+GTK checks the requested display before logging, loading policy or registering
+session cleanup. A missing or unreachable X11 display returns status 1 with the
+existing translated diagnostic. Help and version flags work without a display.
+The checks preserve both old logs and a recoverable autosave down to its mtime.
 
-### Help viewer: deliberate differences
+The window keeps the existing shortcuts for Open, Save, Save As, Quit and Help.
+F1 raises one guide per application. Alt+H then A opens About. The optional
+`FAPOLICY_BUILD_INFO` JSON override and the existing checkout resource use
+`os_info` and `time_info`. Missing or damaged fields display as question marks.
+The active build, privilege checks and service state still control Audit Log,
+Cache Stats, Profiler, Start and Stop. Restore requires a recoverable session.
 
-- **Not a browser**: no CSS, scripts or remote images (shown as `[alt text]`). Other
-  local HTML pages open in the viewer; anything else (web, mail, other files) opens in
-  the desktop's default application, and if that fails the address is shown to copy.
-- **New: contents sidebar** built from the headings (levels 1 to 3), **find in page**
-  (Ctrl+F; Enter or Ctrl+G for the next match) and Alt+Left / Alt+Right.
-- **New: the guide is looked up per language** (`/usr/share/help/es/...` before `C`) and
-  in `~/.local/share/help` as Python's `help:` scheme did; Python always opened `C`.
-- The "unavailable" page is built into the binary, so it shows even when the working
-  directory is not a source checkout (Python loaded it relative to the working
-  directory).
-- Images are scaled with gdk-pixbuf and `gdk::Texture::for_pixbuf`, which GTK 4.20
-  deprecates; revisit if the GTK floor ever moves that far.
+Policy text, highlighting, selections and trust rows use the reading colors
+from PR #1157. Window controls follow the desktop theme. A notification leaves
+the toolbar above the overlay. Errors wait for dismissal. Information, warning
+and success messages each get five seconds at the front of the queue. Repeating
+the same text still gives each message its own turn and clears selection.
+Wrapped diagnostics can scroll and the user can select and copy literal text.
+
+The file log defaults to INFO, stderr to WARNING. One or two verbosity flags
+select INFO or DEBUG on both. An explicit log level always sets the file level
+and sets the terminal level only in verbose mode. Open relative to a pinned
+directory descriptor, refuse symlinks, require a single regular file owned
+by the effective user and tighten modes before truncation. Leave the process
+umask alone. New files get 0640 in the packaged path or 0600 with XDG.
+Stricter local modes survive. Use isolated log directories for tests.
+
+### Deliberate differences from Python
+
+- Use `fapolicy-analyzer-gui.log` to avoid truncating the Python log. In a
+  non-XDG build it lives under `/var/log/fapolicy-analyzer`. Development
+  builds follow the Rust state path under `$XDG_STATE_HOME/fapolicy-analyzer`
+  or `~/.local/state/fapolicy-analyzer`. Python uses its data directory.
+  Reject a foreign-owned or group/world-writable parent. On open failure
+  report the path and continue with stderr. A terminal-only `RUST_LOG`
+  override supports Rust diagnostics. CRITICAL maps to Rust ERROR.
+- A selectable, height-limited status overlay keeps Close within reach for
+  long unbroken paths. Escape dismisses the front message after focused
+  controls have had their turn. Dismissal from the message restores the last
+  live editor focus. A toolbar refresh clears focus only in the toolbar before
+  removing buttons, then restores an enabled action with the same group and
+  name. This fixes a GTK critical observed during Stop on the Rules page.
+  A notice can still temporarily cover controls inside the page.
+- Use the native GTK4 About dialog and menus. Preserve the original Glade
+  title key, including its spelling, for translation. The application name
+  itself is spelled correctly. Some icon themes use symbolic alternatives.
+- Keep the existing Python catalog intact. 244 of the 278 keys extracted
+  from the reference UI and Glade match. The 34 other reference messages
+  and 65 GTK4-specific keys are listed in the review bundle. Many are
+  tied to replaced controls or diagnostics. The Spanish file has 36
+  nonempty entries, 22 used by the current reference and 18 shared.
+  The four other keys are two unused constants, a page identifier and the
+  Glade countdown placeholder. Keep English fallback where translations
+  are absent. Preserve both the reference restore prompt's mention of
+  File (the action is under Session) and the Config wording on Trust Filter
+  confirmation. Format existing placeholders after gettext lookup.
+- Use a read-only GTK text viewer on both systems because EL9 lacks WebKitGTK
+  6. Look in each language under `/usr/share/help` and `~/.local/share/help`
+  for `fapolicy-analyzer/User-Guide.html`, then fall back to C, a checkout
+  at `help/C/User-Guide.html` and the embedded unavailable page. The Python
+  viewer defaults to C. Installation of the Spanish guide alone does not
+  translate missing prose.
+- Support the generated guide's headings, lists, emphasis, code, quotations,
+  simple tables, local media, links and history. A worker locates, reads and
+  parses the guide and decodes images. The viewer ignores stale completions
+  and resizes images to the pane. Navigation supports encoded paths and
+  fragments, a contents sidebar, Back and Forward, Ctrl+F and next/previous
+  matches. No scripts, web styles or remote image downloads. Missing media
+  uses alt text. Local HTML stays in the viewer. Other links use the desktop
+  handler or show a copyable address if launching fails.
+
+## Sessions and trust
 
 ### Deliberate differences in session and draft handling
 
@@ -555,8 +603,7 @@ GTK critical on Ctrl+Q while the System tab has focus.
 - **Profiler limitations.** The shared backend stops the direct child.
   Descendants that detach can outlive it. This also affects Python. A
   successful FIFO write has no acknowledgement. A service restart can fail
-  even after the correct policy is back on disk. During lengthy diagnostics
-  a notification can overlap the toolbar. Check that layout again in 4B.
+  even after the correct policy is back on disk.
   The shared profiler can return a recovery failure when its private
   daemon exited unexpectedly even if the files and service were restored.
   Both front ends need the underlying error and service state for diagnosis.
@@ -564,14 +611,14 @@ GTK critical on Ctrl+Q while the System tab has focus.
 - **Statistics limitation.** Both UIs depend on a backend watcher with a
   cancellation flag and no join handle. A normal exit verifies cancellation
   was requested. It cannot prove the exact instant the watcher returned.
-- **4B** — Verify Help, notification layout, display errors, icon and
-  shortcut handling, file logging and translation extraction. Review pale
-  editor comments and inherited wording for restore, Trust Filter prompts
-  and startup errors against the reference catalogs. Keep the existing
-  Python catalogs unchanged.
-- **5 and 6** — Measure scale and shutdown behavior. Package a separate Rust
-  preview with independent ownership using current target-specific EPEL
-  vendoring checks. Leave the existing default launcher intact.
+- **Log path handling.** The shared XDG helper expects a UTF-8 path. The
+  GUI uses an OS string for its log path. Other calls to shared configuration
+  helpers retain the same limitation, including through Python bindings.
+- **5** — Run larger navigation and shutdown tests on both desktops, including
+  at least 150,000 trust entries, X11 and Wayland where supported. Measure
+  display, filtering, hashing, memory and shutdown.
+- **6** — Package a separate preview. Verify EPEL dependency sourcing and
+  coexistence while leaving the Python launcher and packages intact.
 
 ## Development tests
 
@@ -580,21 +627,21 @@ using synthetic files, a private display and a private D-Bus daemon without
 systemd or service activation. The GUI runs in the matching read-only RPM root.
 The bundle also includes Python fixture verification and xdotool interaction
 tests for all three editors, trust editing, preview cancellation and session
-recovery. A separate offline probe runs the GUI models and upstream file writer
+recovery. In 4A a separate offline probe ran the GUI models and upstream file writer
 in a new guest with temporary `/etc` and `/tmp` for each filter selection.
-It checks exact bytes, file presence and rejection of invalid publication plans.
+It checked exact bytes, file presence and rejection of invalid publication plans.
 The separate deployment harness uses a private implementation of
-`org.freedesktop.systemd1` with a synthetic LMDB publisher. The transaction
-probe checks partial writes, stale input and a simulated native checker
+`org.freedesktop.systemd1` with a synthetic LMDB publisher. The 4A transaction
+probe checked partial writes, stale input and a simulated native checker
 refusal. Both use disposable mounts. The original development helpers
 remain unchanged. Never install test helpers over live system files.
 
 The 3B Xvfb controller uses the script in `devtools/fake-fapolicyd` inside
 a private guest. Its modes cover delayed readiness, timeout, startup refusal
-and early death. A separate worker probe checks policy locks, exact recovery,
-output volume and reload backpressure. The diskless EL9 and EL10.3 guests
-link the all-feature GUI library, use real fapolicyd, its native checker
-and kernel fanotify, and compare the reported ruleset identity with the
+and early death. A prior worker probe checked policy locks, exact recovery,
+output volume and reload backpressure. The earlier diskless EL9 and EL10.3 guests
+linked the all-feature GUI library, used real fapolicyd, its native checker
+and kernel fanotify, and compared the reported ruleset identity with the
 candidate. Service control is simulated. SELinux is disabled in those
 guests. See the checkpoint report for reproduction and evidence.
 
@@ -605,3 +652,11 @@ check selection, navigation, sorting, visible counts, clipboard text,
 access failures and recovery. The cache tests include a report received
 on another page, gaps, resets, both FIFO paths and shutdown. All fixtures
 and controllers live outside the crate. No host service is signaled.
+
+The 4B bundle reruns the GTK workflows above with simulated services. It adds
+invalid displays, log paths, About, keyboard and focus checks, light and dark
+themes, a 4A notification comparison, and isolated gettext and Help installs.
+The installed guide rendered 29 headings, 33 images and 28 links. No live
+browser, real daemon, systemd, screen reader, Wayland compositor or RPM
+installation was used in this checkpoint. The earlier low-level worker and
+diskless guest results remain historical.

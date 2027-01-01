@@ -31,10 +31,20 @@ impl BuildInfo {
     }
 
     fn parse(raw: &str) -> BuildInfo {
-        serde_json::from_str(raw).unwrap_or_else(|e| {
+        let mut info: Self = serde_json::from_str(raw).unwrap_or_else(|e| {
             log::warn!("about dialog failed to load build info: {e}");
             BuildInfo::default()
-        })
+        });
+        // Metadata is optional. Invalid strings must not reach GTK.
+        for field in [&mut info.os_info, &mut info.time_info] {
+            if field
+                .as_ref()
+                .is_some_and(|s| s.trim().is_empty() || s.contains('\0'))
+            {
+                *field = None;
+            }
+        }
+        info
     }
 
     /// "<os> <time>", with "?" for anything missing.
@@ -62,5 +72,13 @@ mod tests {
     fn missing_fields() {
         assert_eq!(BuildInfo::parse("{}").summary(), "? ?");
         assert_eq!(BuildInfo::parse("not json").summary(), "? ?");
+        assert_eq!(
+            BuildInfo::parse(r#"{"os_info":"bad\u0000value","time_info":"2027"}"#).summary(),
+            "? 2027"
+        );
+        assert_eq!(
+            BuildInfo::parse(r#"{"os_info":"Rocky","time_info":" "}"#).summary(),
+            "Rocky ?"
+        );
     }
 }

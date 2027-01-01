@@ -92,8 +92,12 @@ pub fn unapplied_changes_title() -> String {
 }
 
 pub fn unapplied_changes_text() -> String {
-    // msgid from unapplied_changes_dialog.glade
-    tr("\nThere are unapplied changes.")
+    // The original dialog translates its primary and secondary text separately.
+    format!(
+        "{}\n\n{}",
+        tr("\nThere are unapplied changes."),
+        tr("Your changes will be lost.")
+    )
 }
 
 pub fn unsaved_deploy_text(editor: &str) -> String {

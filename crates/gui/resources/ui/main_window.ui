@@ -138,53 +138,53 @@
     <property name="default-width">1024</property>
     <property name="default-height">768</property>
     <property name="child">
-      <object class="GtkOverlay" id="overlay">
-        <child type="overlay">
-          <object class="FapolicyNotification" id="notification"/>
+      <object class="GtkBox" id="app_area">
+        <property name="orientation">vertical</property>
+        <child>
+          <object class="GtkPopoverMenuBar" id="main_menu">
+            <property name="menu-model">main_menu_model</property>
+          </object>
         </child>
-        <property name="child">
-          <object class="GtkBox" id="app_area">
-            <property name="orientation">vertical</property>
-            <child>
-              <object class="GtkPopoverMenuBar" id="main_menu">
-                <property name="menu-model">main_menu_model</property>
-              </object>
-            </child>
-            <child>
-              <object class="FapolicyActionToolbar" id="toolbar"/>
-            </child>
-            <child>
+        <child>
+          <object class="FapolicyActionToolbar" id="toolbar"/>
+        </child>
+        <child>
+          <object class="GtkOverlay" id="overlay">
+            <property name="child">
               <object class="GtkBox" id="main_content">
                 <property name="orientation">vertical</property>
                 <property name="vexpand">True</property>
                 <property name="hexpand">True</property>
               </object>
+            </property>
+            <child type="overlay">
+              <object class="FapolicyNotification" id="notification"/>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkBox" id="status_bar">
+            <property name="halign">end</property>
+            <property name="spacing">2</property>
+            <property name="margin-start">10</property>
+            <property name="margin-end">10</property>
+            <property name="margin-top">6</property>
+            <property name="margin-bottom">6</property>
+            <child>
+              <object class="GtkLabel">
+                <property name="label" translatable="yes">fapolicyd:</property>
+                <property name="margin-start">4</property>
+                <property name="margin-end">4</property>
+              </object>
             </child>
             <child>
-              <object class="GtkBox" id="status_bar">
-                <property name="halign">end</property>
-                <property name="spacing">2</property>
-                <property name="margin-start">10</property>
-                <property name="margin-end">10</property>
-                <property name="margin-top">6</property>
-                <property name="margin-bottom">6</property>
-                <child>
-                  <object class="GtkLabel">
-                    <property name="label" translatable="yes">fapolicyd:</property>
-                    <property name="margin-start">4</property>
-                    <property name="margin-end">4</property>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkImage" id="fapd_status_light">
-                    <property name="icon-name">process-stop</property>
-                    <property name="icon-size">large</property>
-                  </object>
-                </child>
+              <object class="GtkImage" id="fapd_status_light">
+                <property name="icon-name">process-stop</property>
+                <property name="icon-size">large</property>
               </object>
             </child>
           </object>
-        </property>
+        </child>
       </object>
     </property>
   </template>

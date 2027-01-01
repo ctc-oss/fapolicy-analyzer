@@ -31,6 +31,7 @@ pub mod deploy;
 pub mod dialogs;
 pub mod help;
 pub mod i18n;
+mod logging;
 pub mod notification;
 pub mod operations;
 pub mod page;

@@ -116,9 +116,16 @@ mod imp {
 
     use super::*;
 
+    pub(super) struct ButtonBinding {
+        pub(super) button: gtk::Button,
+        pub(super) group: String,
+        pub(super) name: String,
+        pub(super) sensitive: Sensitivity,
+    }
+
     #[derive(Default)]
     pub struct ActionToolbar {
-        pub(super) buttons: RefCell<Vec<(gtk::Button, Sensitivity)>>,
+        pub(super) buttons: RefCell<Vec<ButtonBinding>>,
     }
 
     #[glib::object_subclass]
@@ -170,25 +177,58 @@ impl ActionToolbar {
 
     /// Replace all buttons with the given groups.
     pub fn rebuild(&self, groups: &ActionGroups) {
+        // The action being activated can synchronously replace its own
+        // button (e.g. Stop while profiling from the Rules page). Clear
+        // toolbar focus first so GTK never tries to traverse an unparented
+        // button while a notification is visible. Preserve editor focus.
+        let focused = self.root().and_then(|root| {
+            let focus = root.focus()?;
+            if !focus.is_ancestor(self) {
+                return None;
+            }
+            let previous = self
+                .imp()
+                .buttons
+                .borrow()
+                .iter()
+                .find(|b| b.button == focus)
+                .map(|b| (b.group.clone(), b.name.clone()));
+            root.set_focus(gtk::Widget::NONE);
+            previous
+        });
         self.remove_all();
         let mut buttons = Vec::new();
-        for (index, (_, actions)) in groups.groups().enumerate() {
+        for (index, (group, actions)) in groups.groups().enumerate() {
             if index > 0 {
                 gtk::Separator::new(gtk::Orientation::Vertical).set_parent(self);
             }
             for action in actions {
                 let button = self.create_button(action);
                 button.set_parent(self);
-                buttons.push((button, Rc::clone(&action.sensitive)));
+                buttons.push(imp::ButtonBinding {
+                    button,
+                    group: group.to_owned(),
+                    name: action.name.clone(),
+                    sensitive: Rc::clone(&action.sensitive),
+                });
             }
         }
+        let restore = focused.and_then(|(group, name)| {
+            buttons
+                .iter()
+                .find(|b| b.group == group && b.name == name && b.button.is_sensitive())
+                .map(|b| b.button.clone())
+        });
         self.imp().buttons.replace(buttons);
+        if let Some(button) = restore {
+            button.grab_focus();
+        }
     }
 
     /// Re-evaluate every button's sensitivity.
     pub fn refresh_sensitivity(&self) {
-        for (button, sensitive) in self.imp().buttons.borrow().iter() {
-            button.set_sensitive(sensitive());
+        for binding in self.imp().buttons.borrow().iter() {
+            binding.button.set_sensitive((binding.sensitive)());
         }
     }
 

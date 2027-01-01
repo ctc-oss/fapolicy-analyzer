@@ -26,31 +26,31 @@ columnview.trust-list row > cell {
 }
 
 .trust-status {
-  background-color: lightgray;
-  color: black;
+  background-color: #E9ECEC;
+  color: #263443;
 }
 
 .trust-trusted {
-  background-color: lightgreen;
-  color: black;
+  background-color: #DDEFE3;
+  color: #263443;
 }
 
 .trust-discrepancy {
-  background-color: #FF3333;
-  color: white;
+  background-color: #F7DEDE;
+  color: #263443;
 }
 
 .trust-unknown {
-  background-color: #E69F00;
-  color: black;
+  background-color: #FAEACB;
+  color: #263443;
 }
 
 .trust-plain {
-  background-color: white;
-  color: black;
+  background-color: #F7F6F2;
+  color: #263443;
 }
 
 /* The cell colors would otherwise hide which rows are selected. */
 columnview.trust-list row:selected .trust-cell {
-  background-image: linear-gradient(alpha(#3584e4, 0.45), alpha(#3584e4, 0.45));
+  background-color: #C3DEF7;
 }

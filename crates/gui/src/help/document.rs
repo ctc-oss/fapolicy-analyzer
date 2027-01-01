@@ -253,7 +253,7 @@ impl Builder {
                 let marker = match self.lists.last_mut() {
                     Some(list) if list.ordered => {
                         let n = list.next;
-                        list.next += 1;
+                        list.next = list.next.saturating_add(1);
                         format!("{n}. ")
                     }
                     _ => "• ".to_string(),
@@ -486,6 +486,13 @@ Policy Analyzer</title></head>
         assert!(style_of("logs").is_some_and(|s| s.code && s.indent == 1));
         assert!(style_of("nested").is_some_and(|s| s.indent == 2));
         assert!(style_of("dnf install").is_some_and(|s| s.pre && s.code));
+    }
+
+    #[test]
+    fn maximal_list_start_cannot_wrap() {
+        let output = parse(r#"<ol start="4294967295"><li>one</li><li>two</li></ol>"#).plain_text();
+        assert!(output.contains("4294967295. one"));
+        assert!(output.ends_with("4294967295. two"));
     }
 
     #[test]

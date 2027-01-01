@@ -159,6 +159,10 @@ fn install_actions(klass: &mut <MainWindow as ObjectSubclass>::Class) {
         "win.session-save-as",
     );
     klass.add_binding_action(gdk::Key::F1, gdk::ModifierType::empty(), "win.help");
+    // Let child editors and search entries handle Escape first.
+    klass.add_binding(gdk::Key::Escape, gdk::ModifierType::empty(), |win| {
+        win.imp().notification.dismiss_key()
+    });
 }
 
 impl ObjectImpl for MainWindow {
@@ -172,8 +176,7 @@ impl ObjectImpl for MainWindow {
         gtk::prelude::GtkWindowExt::set_focus(&*self.obj(), gtk::Widget::NONE);
         self.subscriptions.take();
         self.page.take();
-        // The bound overlay is also GtkWindow's child. Clear the window's
-        // reference before template disposal can unparent the overlay.
+        // Detach the outer box before disposing its template children.
         self.obj().set_child(gtk::Widget::NONE);
         self.dispose_template();
     }

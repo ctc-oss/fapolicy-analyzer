@@ -19,7 +19,7 @@
    editor_status_info.py (Colors, FontWeights in ui/configs.py). */
 
 .rule-origin {
-  color: #A9A9A9;
+  color: #506070;
   font-weight: bold;
   font-style: italic;
 }
@@ -29,30 +29,30 @@
 }
 
 .rule-error {
-  color: #FF0000;
+  color: #9B2637;
   font-weight: bold;
 }
 
 .rule-warning {
-  color: #E69F00;
+  color: #784906;
   font-weight: bold;
 }
 
 .rule-info {
-  color: #0000FF;
+  color: #1C5288;
   font-weight: bold;
 }
 
 .msg-error {
-  color: #FF0000;
+  color: #9B2637;
 }
 
 .msg-warning {
-  color: #E69F00;
+  color: #784906;
 }
 
 .msg-info {
-  color: #0000FF;
+  color: #1C5288;
 }
 
 .tree-prefix {

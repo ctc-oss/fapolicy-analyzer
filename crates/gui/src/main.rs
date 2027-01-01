@@ -22,13 +22,5 @@ use fapolicy_gui::cli::Options;
 fn main() -> gtk::glib::ExitCode {
     let options = Options::parse();
 
-    env_logger::Builder::new()
-        .filter_level(options.log_filter())
-        // RUST_LOG still wins for targeted debugging, e.g. RUST_LOG=fapolicy_daemon=trace
-        .parse_default_env()
-        .init();
-
-    println!("fapolicy-analyzer v{}", env!("CARGO_PKG_VERSION"));
-
     fapolicy_gui::run(options)
 }

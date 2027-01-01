@@ -600,6 +600,7 @@ dependencies = [
  "gtk4",
  "log",
  "rayon",
+ "rustix",
  "serde",
  "serde_json",
  "similar",

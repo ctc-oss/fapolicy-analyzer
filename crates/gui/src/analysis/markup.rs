@@ -21,8 +21,8 @@ use crate::i18n::tr;
 use crate::trust::TrustStatus;
 
 /// `Colors.RED` / `Colors.GREEN` in configs.py
-const RED: &str = "#FF0000";
-const GREEN: &str = "#008000";
+const RED: &str = "#9B2637";
+const GREEN: &str = "#10613D";
 
 /// Row color classes, shared with the trust lists (resources/css/trust.css).
 pub const ALLOWED_CLASS: &str = "trust-trusted";
@@ -80,7 +80,7 @@ pub fn trust_markup(trust: FileTrust) -> (String, String) {
 /// "A / P / D" (subjects) or "A / D" (objects) with `access` underlined.
 pub fn access_markup(access: Access, options: &[Access]) -> String {
     match access {
-        Access::Fallback => return tr("Fallback"),
+        Access::Fallback => return gtk::glib::markup_escape_text(&tr("Fallback")).to_string(),
         Access::Unknown => return "?".to_string(),
         _ => {}
     }
@@ -166,18 +166,18 @@ mod tests {
         let (m, t) = trust_markup(trust(TrustSource::System, TrustStatus::Trusted));
         assert_eq!(
             m,
-            r##"<span color="#008000"><u><b>ST</b></u></span> / AT / U"##
+            r##"<span color="#10613D"><u><b>ST</b></u></span> / AT / U"##
         );
         assert_eq!(t, "File is trusted in the System Trust Database");
 
         let (m, t) = trust_markup(trust(TrustSource::Ancillary, TrustStatus::Discrepancy));
-        assert_eq!(m, r##"ST / <span color="#FF0000"><b>AT</b></span> / U"##);
+        assert_eq!(m, r##"ST / <span color="#9B2637"><b>AT</b></span> / U"##);
         assert_eq!(t, "File is untrusted in the Ancillary Trust Database");
 
         let (m, t) = trust_markup(FileTrust::UNKNOWN);
         assert_eq!(
             m,
-            r##"ST / AT / <span color="#008000"><u><b>U</b></u></span>"##
+            r##"ST / AT / <span color="#10613D"><u><b>U</b></u></span>"##
         );
         assert_eq!(t, "File trust is unknown");
     }

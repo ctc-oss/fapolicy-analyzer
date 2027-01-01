@@ -428,7 +428,7 @@ impl AnalysisList {
             ));
         }
         view.append_column(&self.column(
-            &tr("Trust"),
+            &tr("Current trust"),
             false,
             |label, data| {
                 if let Some(look) = data.look() {

@@ -94,56 +94,33 @@ fn create_tags(buffer: &gtk::TextBuffer) {
         table.add(&tag);
     };
     const BOLD: i32 = 700;
-    // colors from resources/sourceview/styles/fapolicyd.xml
-    add(TextTag::builder()
-        .name(tag_name(Style::Comment))
-        .foreground("#BEBEBE")
-        .style(pango::Style::Italic)
-        .build());
-    add(TextTag::builder()
-        .name(tag_name(Style::Marker))
-        .foreground("#AAAA00")
-        .weight(BOLD)
-        .style(pango::Style::Italic)
-        .build());
-    add(TextTag::builder()
-        .name(tag_name(Style::Separator))
-        .background("#FF0000")
-        .weight(BOLD)
-        .build());
-    add(TextTag::builder()
-        .name(tag_name(Style::Set))
-        .background("#BEBEBE")
-        .foreground("#FFFF00")
-        .build());
-    add(TextTag::builder()
-        .name(tag_name(Style::Allow))
-        .foreground("#2E8B57")
-        .build());
-    add(TextTag::builder()
-        .name(tag_name(Style::Deny))
-        .foreground("#FF0000")
-        .build());
-    add(TextTag::builder().name(tag_name(Style::Perm)).build());
-    add(TextTag::builder()
-        .name(tag_name(Style::Permission))
-        .foreground("#6A5ACD")
-        .weight(BOLD)
-        .build());
-    add(TextTag::builder()
-        .name(tag_name(Style::Wildcard))
-        .foreground("#FF00FF")
-        .weight(BOLD)
-        .build());
-    add(TextTag::builder()
-        .name(tag_name(Style::Attribute))
-        .foreground("#A52A2A")
-        .build());
-    // fapolicyd-config:config-key is black and underlined; the color is left to
-    // the theme so the key stays readable on dark backgrounds
+    // Use the reference GtkSourceView palette on the analyzer's paper
+    // surface. A valid separator is not an error indicator.
+    for (style, color) in [
+        (Style::Comment, "#506070"),
+        (Style::Marker, "#784906"),
+        (Style::Separator, "#263443"),
+        (Style::Set, "#155D64"),
+        (Style::Allow, "#10613D"),
+        (Style::Deny, "#9B2637"),
+        (Style::Perm, "#263443"),
+        (Style::Permission, "#604480"),
+        (Style::Wildcard, "#604480"),
+        (Style::Attribute, "#1C5288"),
+    ] {
+        let mut builder = TextTag::builder().name(tag_name(style)).foreground(color);
+        if !matches!(style, Style::Perm | Style::Attribute | Style::Comment) {
+            builder = builder.weight(BOLD);
+        }
+        if matches!(style, Style::Comment | Style::Marker) {
+            builder = builder.style(pango::Style::Italic);
+        }
+        add(builder.build());
+    }
     add(TextTag::builder()
         .name(doc_tag_name(DocStyle::Key))
-        .underline(pango::Underline::Single)
+        .foreground("#1C5288")
+        .weight(BOLD)
         .build());
     add(TextTag::builder()
         .name(doc_tag_name(DocStyle::Equals))

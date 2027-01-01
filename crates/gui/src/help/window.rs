@@ -19,15 +19,15 @@
 //! the desktop's browser.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
-use super::document::{parse, Document, Piece, Style};
-use super::{Source, UNAVAILABLE_HTML};
+use super::document::{Document, Piece, Style};
+use super::loader::{load, resolve_link, Page, Target};
+use super::Source;
 use crate::i18n::tr;
 
 /// Widest an image is shown, in pixels, when the view's width is not known yet.
@@ -42,49 +42,18 @@ struct Location {
     anchor: Option<String>,
 }
 
-/// Where a link goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Target {
-    /// `#id` in the current document.
-    Anchor(String),
-    /// Another local HTML document, maybe at an anchor.
-    Document(PathBuf, Option<String>),
-    /// Anything for the desktop to open (web, mail, other local files).
-    External(String),
+/// Inline media must request the *displayed* width because TextView lays
+/// out anchored children at their natural size.
+struct Media {
+    widget: gtk::Widget,
+    width: i32,
+    height: i32,
 }
 
-/// Resolve `href` against the directory of the current document.
-pub fn resolve_link(href: &str, base: Option<&Path>) -> Option<Target> {
-    let href = href.trim();
-    if href.is_empty() {
-        return None;
-    }
-    if let Some(anchor) = href.strip_prefix('#') {
-        return Some(Target::Anchor(anchor.to_string()));
-    }
-    let (path, anchor) = match href.split_once('#') {
-        Some((path, anchor)) => (path, Some(anchor.to_string())),
-        None => (href, None),
-    };
-    let local = if let Some(file) = path.strip_prefix("file://") {
-        PathBuf::from(file)
-    } else if path.contains(':') {
-        // http:, https:, mailto: ...
-        return Some(Target::External(href.to_string()));
-    } else {
-        base?.join(path)
-    };
-    let is_html = local
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
-    if is_html {
-        Some(Target::Document(local, anchor))
-    } else {
-        Some(Target::External(
-            gio::File::for_path(&local).uri().to_string(),
-        ))
-    }
+fn fit(width: i32, height: i32, available: i32) -> (i32, i32) {
+    let target = width.min(available.max(1));
+    let scaled = i64::from(height) * i64::from(target) / i64::from(width);
+    (target, (scaled as i32).max(1))
 }
 
 mod imp {
@@ -106,6 +75,9 @@ mod imp {
         pub(super) base: RefCell<Option<PathBuf>>,
         /// The document in the view, so anchors within it do not reload it.
         pub(super) shown: RefCell<Option<Source>>,
+        pub(super) generation: Cell<u64>,
+        pub(super) media: RefCell<Vec<Media>>,
+        pub(super) resize_pending: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -180,6 +152,24 @@ impl HelpWindow {
             .hexpand(true)
             .vexpand(true)
             .build();
+
+        let this = self.downgrade();
+        text_scroll
+            .hadjustment()
+            .connect_page_size_notify(move |_| {
+                let Some(window) = this.upgrade() else { return };
+                // A new size request during GTK allocation invalidates its
+                // pending scrollbar snapshot. Coalesce changes after layout.
+                if !window.imp().resize_pending.replace(true) {
+                    let weak = window.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(window) = weak.upgrade() {
+                            window.imp().resize_pending.set(false);
+                            window.size_media(window.view().width());
+                        }
+                    });
+                }
+            });
 
         let search = gtk::SearchEntry::builder()
             .placeholder_text(tr("Find in page"))
@@ -293,12 +283,17 @@ impl HelpWindow {
         };
         shortcuts.add_shortcut(action("<Alt>Left", Box::new(|w| w.go(-1))));
         shortcuts.add_shortcut(action("<Alt>Right", Box::new(|w| w.go(1))));
+        shortcuts.add_shortcut(action("<Control>w", Box::new(|w| w.close())));
         let find = find.downgrade();
         shortcuts.add_shortcut(action(
             "<Control>f",
-            Box::new(move |_| {
+            Box::new(move |window| {
                 if let Some(find) = find.upgrade() {
                     find.set_active(true);
+                    if let Some(entry) = window.imp().search.get() {
+                        entry.grab_focus();
+                        entry.select_region(0, -1);
+                    }
                 }
             }),
         ));
@@ -409,46 +404,58 @@ impl HelpWindow {
         let Some(location) = self.current() else {
             return;
         };
-        let same_document = self.shown_source().as_ref() == Some(&location.source);
-        if !same_document {
-            let (html, base) = match &location.source {
-                Source::File(path) => match fs::read_to_string(path) {
-                    Ok(html) => (html, path.parent().map(Path::to_path_buf)),
-                    Err(e) => {
-                        log::warn!("cannot load {}: {e}", path.display());
-                        (UNAVAILABLE_HTML.to_string(), None)
-                    }
-                },
-                Source::Unavailable => (UNAVAILABLE_HTML.to_string(), None),
-            };
-            self.imp().base.replace(base);
-            self.render(&parse(&html));
-            self.imp().shown.replace(Some(location.source.clone()));
+        let imp = self.imp();
+        let generation = imp.generation.get().wrapping_add(1);
+        imp.generation.set(generation);
+        let same = imp.shown.borrow().as_ref() == Some(&location.source);
+        self.view().set_sensitive(same);
+        if let Some(contents) = imp.contents.get() {
+            contents.set_sensitive(same);
         }
-        match location.anchor {
-            Some(anchor) => self.scroll_to_anchor(&anchor),
-            None => {
-                let view = self.view().clone();
-                glib::idle_add_local_once(move || {
-                    let buffer = view.buffer();
-                    view.scroll_to_iter(&mut buffer.start_iter(), 0.0, false, 0.0, 0.0);
-                });
+        if same {
+            self.scroll_to(location.anchor);
+            return;
+        }
+        let this = self.downgrade();
+        glib::spawn_future_local(async move {
+            let source = location.source.clone();
+            let page = gio::spawn_blocking(move || load(source)).await;
+            let Some(this) = this.upgrade() else { return };
+            let imp = this.imp();
+            if imp.generation.get() != generation || !this.is_visible() {
+                return;
             }
-        }
+            let page = page.unwrap_or_else(|_| load(Source::Unavailable));
+            imp.base.replace(page.base.clone());
+            this.render(&page);
+            imp.shown.replace(Some(location.source));
+            this.view().set_sensitive(true);
+            if let Some(contents) = imp.contents.get() {
+                contents.set_sensitive(true);
+            }
+            this.scroll_to(location.anchor);
+        });
     }
 
-    fn shown_source(&self) -> Option<Source> {
-        self.imp().shown.borrow().clone()
-    }
-
-    fn scroll_to_anchor(&self, anchor: &str) {
-        let view = self.view().clone();
-        let name = format!("{ANCHOR_PREFIX}{anchor}");
+    fn scroll_to(&self, anchor: Option<String>) {
+        let generation = self.imp().generation.get();
+        let this = self.downgrade();
         glib::idle_add_local_once(move || {
-            if let Some(mark) = view.buffer().mark(&name) {
-                view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.0);
+            let Some(this) = this.upgrade() else { return };
+            if generation != this.imp().generation.get() {
+                return;
+            }
+            let view = this.view();
+            let buffer = view.buffer();
+            if let Some(id) = anchor.filter(|id| !id.is_empty()) {
+                if let Some(mark) = buffer.mark(&format!("{ANCHOR_PREFIX}{id}")) {
+                    view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.0);
+                    log::debug!("Help anchor {id}");
+                } else {
+                    log::debug!("Help anchor {id} not found");
+                }
             } else {
-                log::debug!("help anchor {name} not found");
+                view.scroll_to_iter(&mut buffer.start_iter(), 0.0, true, 0.0, 0.0);
             }
         });
     }
@@ -498,6 +505,7 @@ impl HelpWindow {
         let needle = entry.text().to_string();
         let view = self.view();
         let buffer = view.buffer();
+        entry.remove_css_class("error");
         if needle.is_empty() {
             let start = buffer.start_iter();
             buffer.select_range(&start, &start);
@@ -522,25 +530,49 @@ impl HelpWindow {
         };
         match found {
             Some((mut start, end)) => {
-                entry.remove_css_class("error");
+                log::debug!("Help match at character {}", start.offset());
                 buffer.select_range(&start, &end);
                 view.scroll_to_iter(&mut start, 0.1, false, 0.0, 0.0);
             }
-            None => entry.add_css_class("error"),
+            None => {
+                buffer.place_cursor(&sel_start);
+                entry.add_css_class("error");
+                log::debug!("Help search has no match");
+            }
         }
     }
 
     // ---- rendering ---------------------------------------------------------
 
-    fn render(&self, doc: &Document) {
+    fn size_media(&self, width: i32) {
+        let view = self.view();
+        let available = if width > 0 {
+            (width - view.left_margin() - view.right_margin() - 16).max(1)
+        } else {
+            MAX_IMAGE_WIDTH
+        };
+        for item in self.imp().media.borrow().iter() {
+            let (w, h) = fit(item.width, item.height, available);
+            item.widget.set_size_request(w, h);
+        }
+    }
+
+    fn render(&self, page: &Page) {
+        let doc = &page.document;
         let table = gtk::TextTagTable::new();
         let buffer = gtk::TextBuffer::new(Some(&table));
         add_base_tags(&table);
+        let foreground = self.color();
+        let link = if foreground.green() > 0.5 {
+            "#99c1f1"
+        } else {
+            "#1a5fb4"
+        };
         for (i, _) in doc.links.iter().enumerate() {
             table.add(
                 &gtk::TextTag::builder()
                     .name(format!("{LINK_PREFIX}{i}"))
-                    .foreground("#3584e4")
+                    .foreground(link)
                     .underline(pango::Underline::Single)
                     .build(),
             );
@@ -548,15 +580,7 @@ impl HelpWindow {
         let view = self.view();
         view.set_buffer(Some(&buffer));
 
-        let base = self.imp().base.borrow().clone();
-        // fit images and rules to the text width so nothing scrolls sideways
-        let available = view.width() - view.left_margin() - view.right_margin() - 16;
-        let max_width = if available > 200 {
-            available.min(1000)
-        } else {
-            MAX_IMAGE_WIDTH
-        };
-        let rule_width = max_width;
+        let mut media = Vec::new();
         for piece in &doc.pieces {
             let mut end = buffer.end_iter();
             match piece {
@@ -573,10 +597,12 @@ impl HelpWindow {
                         buffer.create_mark(Some(&name), &end, true);
                     }
                 }
-                Piece::Image { src, alt } => match image(base.as_deref(), src, max_width) {
-                    Some(picture) => {
+                Piece::Image { src, alt } => match page.images.get(src) {
+                    Some(image) => {
+                        let item = picture(image, alt);
                         let anchor = buffer.create_child_anchor(&mut end);
-                        view.add_child_at_anchor(&picture, &anchor);
+                        view.add_child_at_anchor(&item.widget, &anchor);
+                        media.push(item);
                     }
                     None => {
                         let italic = table.lookup("italic");
@@ -590,17 +616,29 @@ impl HelpWindow {
                 Piece::Rule => {
                     let separator = gtk::Separator::builder()
                         .orientation(gtk::Orientation::Horizontal)
-                        .width_request(rule_width)
                         .margin_top(6)
                         .margin_bottom(6)
                         .build();
                     let anchor = buffer.create_child_anchor(&mut end);
                     view.add_child_at_anchor(&separator, &anchor);
+                    media.push(Media {
+                        widget: separator.upcast(),
+                        width: 1000,
+                        height: 1,
+                    });
                 }
             }
         }
+        self.imp().media.replace(media);
+        self.size_media(view.width());
         self.imp().links.replace(doc.links.clone());
         self.render_contents(doc);
+        log::debug!(
+            "Help rendered {} headings, {} images, {} links",
+            doc.headings.len(),
+            page.images.len(),
+            doc.links.len()
+        );
     }
 
     fn render_contents(&self, doc: &Document) {
@@ -714,28 +752,28 @@ fn add_base_tags(table: &gtk::TextTagTable) {
     }
 }
 
-/// A picture for a local image, scaled down to `max_width`. The pixels are
-/// scaled (not just the widget) because a text view lays child widgets out at
-/// their natural size, which for a picture is the image's own size.
-fn image(base: Option<&Path>, src: &str, max_width: i32) -> Option<gtk::Picture> {
-    use gtk::gdk_pixbuf::Pixbuf;
-
-    if src.contains("://") {
-        // remote images are not fetched
-        return None;
+/// Scale at draw time so resizing the window does not reload the document
+/// or reset history. Accessibility clients can read the original alt text.
+fn picture(image: &super::loader::Image, alt: &str) -> Media {
+    let pixels = image.pixels();
+    let (width, height) = (pixels.width(), pixels.height());
+    let area = gtk::DrawingArea::builder()
+        .accessible_role(gtk::AccessibleRole::Img)
+        .build();
+    area.update_property(&[gtk::accessible::Property::Label(alt)]);
+    area.set_draw_func(move |_, cr, w, h| {
+        cr.scale(
+            f64::from(w) / f64::from(width),
+            f64::from(h) / f64::from(height),
+        );
+        cr.set_source_pixbuf(&pixels, 0., 0.);
+        let _ = cr.paint();
+    });
+    Media {
+        widget: area.upcast(),
+        width,
+        height,
     }
-    let path = base?.join(src);
-    let (_, width, _) = Pixbuf::file_info(&path)?;
-    let pixbuf = if width > max_width {
-        Pixbuf::from_file_at_scale(&path, max_width, -1, true)
-    } else {
-        Pixbuf::from_file(&path)
-    }
-    .map_err(|e| log::debug!("help image {}: {e}", path.display()))
-    .ok()?;
-    let picture = gtk::Picture::for_paintable(&gdk::Texture::for_pixbuf(&pixbuf));
-    picture.set_can_shrink(false);
-    Some(picture)
 }
 
 #[cfg(test)]
@@ -743,7 +781,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shrink_large_images_when_the_document_pane_narrows() {
+        assert_eq!(fit(1000, 750, 440), (440, 330));
+        assert_eq!(fit(140, 60, 440), (140, 60));
+        assert_eq!(fit(900, 1, 0), (1, 1));
+    }
+
+    #[test]
     fn links() {
+        use std::path::Path;
         let base = Path::new("/usr/share/help/C/fapolicy-analyzer");
         assert_eq!(
             resolve_link("#usage", Some(base)),

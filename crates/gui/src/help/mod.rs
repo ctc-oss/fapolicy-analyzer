@@ -21,14 +21,15 @@
 
 pub mod document;
 pub mod html;
+mod loader;
 mod window;
 
 use std::cell::RefCell;
 use std::env;
 use std::path::{Path, PathBuf};
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gio, glib};
 
 pub use window::HelpWindow;
 
@@ -61,7 +62,11 @@ fn help_roots(home: Option<&Path>) -> Vec<PathBuf> {
 /// `help build` output is per language; Python only looked at `C`), then the
 /// development checkout.
 fn candidates(languages: &[String], roots: &[PathBuf], cwd: &Path) -> Vec<PathBuf> {
-    let mut languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+    let mut languages: Vec<&str> = languages
+        .iter()
+        .map(String::as_str)
+        .filter(|lang| !lang.is_empty() && !matches!(*lang, "." | "..") && !lang.contains('/'))
+        .collect();
     if !languages.contains(&"C") {
         languages.push("C");
     }
@@ -99,15 +104,19 @@ pub fn show_user_guide(parent: &impl IsA<gtk::Window>) {
         return;
     }
     let viewer = HelpWindow::new();
+    viewer.set_transient_for(Some(parent));
+    viewer.set_destroy_with_parent(true);
+    VIEWER.with(|v| v.replace(viewer.downgrade()));
+    viewer.present();
     let weak = viewer.downgrade();
-    parent.as_ref().connect_destroy(move |_| {
+    glib::spawn_future_local(async move {
+        let source = gio::spawn_blocking(user_guide)
+            .await
+            .unwrap_or(Source::Unavailable);
         if let Some(viewer) = weak.upgrade() {
-            viewer.destroy();
+            viewer.open(source, None);
         }
     });
-    VIEWER.with(|v| v.replace(viewer.downgrade()));
-    viewer.open(user_guide(), None);
-    viewer.present();
 }
 
 #[cfg(test)]
@@ -130,6 +139,21 @@ mod tests {
                 "/home/u/.local/share/help/C/fapolicy-analyzer/User-Guide.html",
                 "/src/help/C/User-Guide.html",
             ]
+        );
+    }
+
+    #[test]
+    fn language_names_are_single_directory_names() {
+        let roots = help_roots(None);
+        let names = [
+            "..".into(),
+            "/outside".into(),
+            "es/other".into(),
+            "es".into(),
+        ];
+        assert_eq!(
+            candidates(&names, &roots, Path::new("/src")),
+            candidates(&["es".into()], &roots, Path::new("/src"))
         );
     }
 

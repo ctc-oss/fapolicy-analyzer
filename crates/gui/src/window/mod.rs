@@ -89,6 +89,7 @@ impl MainWindow {
         let title = self.title().map(|t| t.to_string()).unwrap_or_default();
         let _ = imp.base_title.set(title);
 
+        imp.main_content.add_css_class("analyzer-content");
         imp.notification.bind(&ctx.store);
 
         // Initial menu state
@@ -437,7 +438,8 @@ impl MainWindow {
         let about = gtk::AboutDialog::builder()
             .transient_for(self)
             .modal(true)
-            .title(tr("About File Access Policy Analyzer"))
+            // Preserve the Glade msgid, including its spelling, for gettext.
+            .title(tr("About File Acccess Policy Analyzer"))
             .program_name("File Access Policy Analyzer")
             .version(format!("v{}", env!("CARGO_PKG_VERSION")))
             .comments(BuildInfo::embedded().summary())
@@ -446,6 +448,7 @@ impl MainWindow {
             .logo_icon_name("changes-prevent")
             .license_type(gtk::License::Gpl30)
             .build();
+        about.add_css_class("analyzer-about");
         about.present();
     }
 }

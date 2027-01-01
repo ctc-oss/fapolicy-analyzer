@@ -38,6 +38,7 @@
             <child>
               <object class="GtkCheckButton" id="limit_time">
                 <property name="label" translatable="yes">Limit to the last</property>
+                <property name="tooltip-text" translatable="yes">Clear this filter to include older events and records without an absolute timestamp.</property>
               </object>
             </child>
             <child>

@@ -35,7 +35,8 @@ use crate::trust::TrustChecker;
 use crate::window::{MainWindow, WindowContext, ACCELS};
 use crate::{dialogs, i18n, privilege, APP_ID};
 
-const STYLESHEETS: [&str; 3] = [
+const STYLESHEETS: [&str; 4] = [
+    include_str!("../resources/css/analyzer.css"),
     include_str!("../resources/css/notification.css"),
     include_str!("../resources/css/trust.css"),
     include_str!("../resources/css/rules.css"),
@@ -57,6 +58,17 @@ struct Loaded {
 /// Run the GUI until the main window closes.
 pub fn run(options: Options) -> glib::ExitCode {
     i18n::init();
+    // A stale forwarded DISPLAY is indistinguishable from a live session
+    // until GTK attempts the connection. Never touch logs or drafts first.
+    if gtk::init().is_err() {
+        eprintln!("{}", i18n::tr("fapolicy-analyzer: Cannot open a graphical display. Check your desktop session or reconnect with X11 forwarding (ssh -X)."));
+        return glib::ExitCode::FAILURE;
+    }
+    crate::logging::init(&options);
+    if options.verbose > 0 {
+        eprintln!("Verbosity enabled");
+    }
+    println!("fapolicy-analyzer v{}", env!("CARGO_PKG_VERSION"));
 
     // NON_UNIQUE: the GUI usually runs as root via pkexec/sudo, where there is no
     // session bus to register a unique instance on.
