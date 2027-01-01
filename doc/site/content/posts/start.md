@@ -42,3 +42,5 @@ Starting or stopping the daemon and running the profiler can affect the host imm
 {{< /note >}}
 
 When you finish, choose **File > Quit**. If the Analyzer warns that work will be lost, cancel and check for editor changes or a pending session before closing. **Help > User Guide** opens the documentation packaged with your build. **Help > About** gives you its version if the screens differ.
+
+To see what’s coming in 2.0, [compare the Python GUI with the Rust and GTK4 preview]({{< relref "posts/rust-gtk4.md" >}}) using a sample log.

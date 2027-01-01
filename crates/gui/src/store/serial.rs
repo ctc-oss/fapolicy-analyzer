@@ -82,15 +82,16 @@ impl Drop for Mutation<'_> {
 mod tests {
     use super::*;
     use std::future::Future;
+    use std::pin::pin;
     use std::task::Context;
 
     #[test]
     fn waiting_cancellation_never_lets_a_later_save_pass_the_writer() {
         let queue = Queue::default();
         let mut cx = Context::from_waker(Waker::noop());
-        let mut first = Box::pin(queue.acquire());
+        let mut first = pin!(queue.acquire());
         let mut cancelled = Box::pin(queue.acquire());
-        let mut third = Box::pin(queue.acquire());
+        let mut third = pin!(queue.acquire());
         let Poll::Ready(guard) = first.as_mut().poll(&mut cx) else {
             panic!("first reservation")
         };

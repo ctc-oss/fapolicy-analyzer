@@ -6,6 +6,7 @@ description: Choose the menu you see in the Analyzer to find a worked example.
 
 - [Install and open the application]({{< relref "docs/installation.md" >}})
 - [Tour the window and quit safely]({{< relref "posts/start.md" >}})
+- [A first look at the Rust and GTK4 interface in 2.0]({{< relref "posts/rust-gtk4.md" >}})
 
 ## Analyze
 
