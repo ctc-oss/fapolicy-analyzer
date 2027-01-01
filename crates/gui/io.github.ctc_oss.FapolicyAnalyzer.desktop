@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=File Access Policy Analyzer (GTK4 Preview)
+Comment=Review fapolicyd rules, trust and audit events
+Keywords=fapolicyd;security;audit;
+Exec=fapolicy-analyzer-gui
+TryExec=fapolicy-analyzer-gui
+Terminal=false
+Type=Application
+Icon=changes-prevent
+StartupNotify=true
+Categories=GTK;System;Security;

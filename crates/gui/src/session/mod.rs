@@ -40,8 +40,8 @@ use crate::cli::Options;
 use crate::operations::try_apply_locked;
 use crate::store::{Changeset, Store, Subscription};
 
-/// Default autosave file basename, under the application state/log dir.
-const AUTOSAVE_BASENAME: &str = "fapolicy-analyzer.tmp";
+/// The preview must never offer or retire Python's default recovery files.
+const AUTOSAVE_BASENAME: &str = "fapolicy-analyzer-gtk4.tmp";
 
 /// Autosave files kept per run when `--count` is not given (`__iTmpFileCount`).
 pub const DEFAULT_AUTOSAVE_COUNT: usize = 2;
@@ -461,6 +461,26 @@ mod tests {
             assert!(session.save_current(&store, dir.path()).await.is_err());
             assert_eq!(store.state().changesets.len(), 1);
         });
+    }
+
+    #[test]
+    fn preview_recovery_ignores_python_drafts_and_accepts_explicit_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let python = dir
+            .path()
+            .join("fapolicy-analyzer.tmp_20260101_000000_000000.json");
+        fs::write(&python, "[]").unwrap();
+        let options = <Options as clap::Parser>::parse_from(["preview", "--autosave"]);
+        let config = SessionConfig::from_options(&options);
+        let preview = dir
+            .path()
+            .join(config.autosave_basename.file_name().unwrap());
+        assert!(AutosaveFiles::new(preview).existing().is_empty());
+        let options = <Options as clap::Parser>::parse_from(["preview", "--session", "/tmp/site"]);
+        assert_eq!(
+            SessionConfig::from_options(&options).autosave_basename,
+            Path::new("/tmp/site")
+        );
     }
 
     #[test]

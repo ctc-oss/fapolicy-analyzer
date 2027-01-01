@@ -1,6 +1,6 @@
 # fapolicy-gui GTK4 port
 
-**Checkpoint 5 · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
+**Checkpoint 6 · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
 
 This is a development preview of the Rust UI for EL9 and EL10. Preserve the
 existing Python code, tests, Glade files, resources, translations, launchers,
@@ -19,11 +19,12 @@ test policy on a live system.
 Place `crates/gui` beside the PR #1157 crates in a private workspace. Add it to
 that copy's workspace members. The checkpoint package includes separate locked
 build inputs, an isolated display harness and the test logs. Leave upstream
-`Cargo.toml` and `Cargo.lock` unchanged. The private manifests, locks and EL9
-binding override are unchanged from 4B. This checkpoint adds no dependencies.
+`Cargo.toml` and `Cargo.lock` unchanged. The GUI manifest and EL9 binding
+adjustment are unchanged from checkpoint 5. Packaging regenerates the lock
+offline against the approved target registry. No new GUI dependencies were added.
 
 The GUI pins gtk4-rs 0.11.5 with the GTK 4.12 API floor and requires Rust 1.92.
-PR #1157 keeps its existing Rust 1.88 workflow. The checkpoint 5 runs used upstream Rust
+PR #1157 keeps its existing Rust 1.88 workflow. The checkpoint 6 builds use upstream Rust
 1.92.0 on x86_64 in separate Rocky 9.9 and 10.3 RPM roots with matching EPEL
 repositories enabled. These roots shared the host kernel. The scripts use
 checksum-verified, locked sources with Cargo offline and the network isolated.
@@ -35,12 +36,11 @@ checksum-verified, locked sources with Cargo offline and the network isolated.
   Both builds use the distribution's native Pango.
 - Native inputs include GTK, D-Bus, audit/auparse, libclang, gettext and
   `openssl-devel` for the existing util crate's libcrypto dependency. The
-  current lmdb-sys build compiles its own LMDB C source even with lmdb-devel
-  present. Check the packaging treatment of this copy at checkpoint 6.
-  The trust details pane now uses the checked record snapshot.
+  packaging step supplies the liblmdb.pc alias for EL's lmdb.pc and excludes
+  bundled LMDB, libdbus and gettext C sources. Both targets use system LMDB.
 
 `audit` enables the Audit Log action, `stats` the Cache Stats action and `xdg`
-per-user XDG paths. The current EL packages enable audit only. On each target,
+per-user XDG paths. The current EL packages enable audit only. At checkpoint 5,
 default, audit only, stats only, XDG only and all features passed the 222 GUI
 library tests, Clippy on all GUI targets with warnings denied, symbol checks
 and CLI help. Package formatting passed. The binary has no separate tests.
@@ -621,6 +621,51 @@ A new generation clears obsolete selections even on an unmapped tab.
   status totals and worker time to distinguish hashing from display latency.
   A read already in progress may finish before cancellation takes effect.
 
+## Preview packages at checkpoint 6
+
+The private source package is `fapolicy-analyzer-gtk4`. The existing RPM named
+`fapolicy-analyzer-gui` contains the Python UI. Keep these package names
+distinct. Start the Rust preview with `/usr/bin/fapolicy-analyzer-gui` or the
+**File Access Policy Analyzer (GTK4 Preview)** desktop entry. The desktop
+filename follows the GTK application ID. It requests no privilege escalation.
+No default handler, daemon action or migration runs at package installation.
+The packaging directory, specs and source preparation tools ship separately
+in the checkpoint bundle. Existing specs and vendoring scripts stay unchanged.
+
+| Existing component | Preview counterpart |
+| --- | --- |
+| `data/fapolicy-analyzer.desktop` | `io.github.ctc_oss.FapolicyAnalyzer.desktop` |
+| `ui/__main__.py` and `session_manager.py` | `src/session/mod.rs` and `src/logging.rs` |
+| `application_feature.py` and shared settings | `src/config.rs`, `src/application.rs` |
+| EL Python GUI subpackage | Separate `fapolicy-analyzer-gtk4` source and binary RPMs |
+
+**Behavior kept.** The normal RPM enables audit. A separate build also
+exercises statistics. Site settings select the initial page and the same
+backend paths. Explicitly saved sessions and the `--session` override remain
+compatible. The preview reads an installed shared guide when available and
+retains its embedded unavailable page otherwise.
+
+**Deliberate differences for coexistence**
+
+- The preview reads both settings views from one snapshot. A missing
+  config uses defaults in memory so starting it cannot create Python's
+  `/etc/fapolicy-analyzer/config.toml`. Invalid settings still fail visibly.
+  A broken symlink is an error. An invalid optional UI setting falls back
+  to Rules. Startup applies the same build feature gates as the menus.
+- The new default recovery basename is `fapolicy-analyzer-gtk4.tmp`.
+  Python and the previous Rust preview used `fapolicy-analyzer.tmp`.
+  An older draft can be opened explicitly under Session. This prevents
+  automatic recovery or cleanup of the other application's work, including
+  in shared XDG locations. Do not give concurrent instances the same
+  explicit autosave basename or edit live policy concurrently.
+- The Rust log and packaged Spanish catalog have distinct paths. The catalog
+  still uses the original gettext domain and msgids. The RPM owns no Python
+  modules, PyO3 extension, common configuration, policy or service files.
+- Each target resolves the whole workspace to keep optional dependencies
+  visible. EL9's CLI-only sysinfo 0.39.6 declares Rust 1.95. It is outside
+  the GUI dependency graph. The preview builds only `fapolicy-gui` with
+  Rust 1.92. Recheck the CLI before any attempt at a unified package.
+
 ## Known issues and next steps
 
 - **Shared backend limitation.** A literal line like `[other.rules]` in a
@@ -643,8 +688,10 @@ A new generation clears obsolete selections even on an unmapped tab.
 - **Log path handling.** The shared XDG helper expects a UTF-8 path. The
   GUI uses an OS string for its log path. Other calls to shared configuration
   helpers retain the same limitation, including through Python bindings.
-- **6** — Package a separate preview. Verify EPEL dependency sourcing and
-  coexistence while leaving the Python launcher and packages intact.
+- **Release review** — Keep these unsigned preview builds private. Review
+  the source licenses, repository snapshot and EL9 binding override before
+  distribution. Default launcher changes and Python removal are outside
+  this roadmap.
 
 ## Development tests
 

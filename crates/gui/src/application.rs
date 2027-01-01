@@ -45,7 +45,7 @@ const STYLESHEETS: [&str; 4] = [
 #[derive(Debug, Error)]
 enum LoadError {
     #[error("failed to load configuration: {0}")]
-    Config(fapolicy_app::error::Error),
+    Config(crate::config::ConfigError),
     #[error("failed to load system state: {0}")]
     System(fapolicy_app::error::Error),
 }
@@ -152,12 +152,8 @@ fn activate(app: &gtk::Application, options: Rc<Options>, load_failed: Rc<Cell<b
 
 /// Load config and system state off the main thread.
 fn load() -> Result<Loaded, LoadError> {
-    let config = fapolicy_app::cfg::All::load().map_err(LoadError::Config)?;
+    let (config, ui_config) = crate::config::load().map_err(LoadError::Config)?;
     let system = SystemState::load(&config).map_err(LoadError::System)?;
-    let ui_config = UiConfig::load().unwrap_or_else(|e| {
-        log::warn!("using default UI settings: {e}");
-        UiConfig::default()
-    });
     Ok(Loaded { system, ui_config })
 }
 

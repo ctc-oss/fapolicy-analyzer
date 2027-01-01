@@ -20,6 +20,7 @@
 use std::fs;
 use std::path::Path;
 
+use fapolicy_app::cfg::All;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -50,41 +51,117 @@ pub struct UiConfig {
     pub initial_view: Option<String>,
 }
 
+/// The shared loader creates a missing configuration. The preview must not
+/// create a file that belongs to the Python package. Read both views of the
+/// settings from the same snapshot, including any site-specific overrides.
+pub fn load() -> Result<(All, UiConfig), ConfigError> {
+    load_from(&All::config_file()?)
+}
+
+fn load_from(path: &Path) -> Result<(All, UiConfig), ConfigError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok((All::default(), UiConfig::default()));
+        }
+        Err(source) => {
+            return Err(ConfigError::Read {
+                path: path.display().to_string(),
+                source,
+            })
+        }
+    };
+    let settings = toml::from_str(&text)?;
+    let ui = UiConfig::parse(&text).unwrap_or_else(|e| {
+        log::warn!("using default UI settings: {e}");
+        UiConfig::default()
+    });
+    Ok((settings, ui))
+}
+
 impl UiConfig {
-    /// Read the `[ui]` table from the application config file.
-    pub fn load() -> Result<UiConfig, ConfigError> {
-        let path = fapolicy_app::cfg::All::config_file()?;
-        Self::load_from(&path)
-    }
-
-    pub fn load_from(path: &Path) -> Result<UiConfig, ConfigError> {
-        let text = fs::read_to_string(path).map_err(|source| ConfigError::Read {
-            path: path.display().to_string(),
-            source,
-        })?;
-        Self::parse(&text)
-    }
-
     fn parse(text: &str) -> Result<UiConfig, ConfigError> {
         Ok(toml::from_str::<ConfigFile>(text)?.ui)
     }
 
-    /// The configured initial page, falling back to the rules admin page
-    /// when unset or unrecognized (same default as the Python reducer).
+    /// Shared settings may name a view disabled in this particular build.
+    /// Apply the same availability checks as the menu.
     pub fn initial_page(&self) -> PageSelection {
-        match self.initial_view.as_deref() {
-            None => PageSelection::RulesAdmin,
-            Some(view) => view.parse().unwrap_or_else(|_| {
-                log::warn!("Invalid initial page set to {view}");
-                PageSelection::RulesAdmin
-            }),
+        let Some(view) = self.initial_view.as_deref() else {
+            return PageSelection::RulesAdmin;
+        };
+        match view.parse() {
+            Ok(PageSelection::AnalyzeAudit) if !crate::AUDIT_AVAILABLE => {}
+            Ok(PageSelection::StatsView) if !crate::STATS_AVAILABLE => {}
+            Ok(page) => return page,
+            Err(_) => {}
         }
+        log::warn!("Invalid or unavailable initial page set to {view}");
+        PageSelection::RulesAdmin
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_shared_settings_leave_no_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent/config.toml");
+        let (settings, ui) = load_from(&path).unwrap();
+        assert_eq!(settings.data_dir(), All::default().data_dir());
+        assert_eq!(ui, UiConfig::default());
+        assert!(!dir.path().join("absent").exists());
+    }
+
+    #[test]
+    fn shared_settings_are_read_without_rewriting_or_repairing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let text = "# site settings\n[system]\n[application]\ndata_dir='/site'\n[ui]\ninitial_view='trust'\n";
+        fs::write(&path, text).unwrap();
+        let (settings, ui) = load_from(&path).unwrap();
+        assert_eq!(settings.data_dir(), "/site");
+        assert_eq!(ui.initial_page(), PageSelection::TrustDatabaseAdmin);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        fs::write(&path, "[invalid").unwrap();
+        assert!(load_from(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[invalid");
+    }
+
+    #[test]
+    fn broken_configuration_link_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::os::unix::fs::symlink("missing", &path).unwrap();
+        assert!(matches!(load_from(&path), Err(ConfigError::Read { .. })));
+        assert!(!dir.path().join("missing").exists());
+    }
+
+    #[test]
+    fn startup_honors_build_features() {
+        for (page, enabled) in [
+            (PageSelection::AnalyzeAudit, crate::AUDIT_AVAILABLE),
+            (PageSelection::StatsView, crate::STATS_AVAILABLE),
+        ] {
+            let ui = UiConfig {
+                initial_view: Some(page.to_string()),
+            };
+            assert_eq!(
+                ui.initial_page(),
+                if enabled {
+                    page
+                } else {
+                    PageSelection::RulesAdmin
+                }
+            );
+        }
+    }
 
     #[test]
     fn reads_ui_table() {
