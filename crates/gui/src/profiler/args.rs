@@ -392,9 +392,11 @@ mod tests {
             validate(&form("no-such-command-xyz"), &ctx(&users)).expect_err("missing"),
             vec![ArgError::ExecNotFound("no-such-command-xyz".into())]
         );
+        let file = tempfile::NamedTempFile::new().expect("non-executable fixture");
+        let path = file.path().to_string_lossy();
         assert_eq!(
-            validate(&form("/etc/hostname"), &ctx(&users)).expect_err("not exec"),
-            vec![ArgError::ExecNotExec("/etc/hostname".into())]
+            validate(&form(&path), &ctx(&users)).expect_err("not exec"),
+            vec![ArgError::ExecNotExec(path.into_owned())]
         );
     }
 

@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 # v4_12 is the EL9 floor (gtk4 4.12.3); do not raise without dropping EL9
-gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_12"] }
 gettext-rs = { version = "0.7", features = ["gettext-system"] }
 clap = { version = "4.5", features = ["derive"] }
 env_logger = "0.11"

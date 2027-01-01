@@ -202,8 +202,9 @@ impl ActionToolbar {
     fn create_button(&self, action: &UiAction) -> gtk::Button {
         // Icon above label, like a GTK3 toolbar in "both" style.
         let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        if let Some(icon) = self.lookup_icon(&action.icon) {
-            content.append(&gtk::Image::from_icon_name(icon));
+        let theme = gtk::IconTheme::for_display(&self.display());
+        if let Some(icon) = toolbar_icon(&action.icon, |name| theme.has_icon(name)) {
+            content.append(&gtk::Image::from_icon_name(&icon));
         }
         content.append(&gtk::Label::new(Some(&action.name)));
 
@@ -217,21 +218,65 @@ impl ActionToolbar {
         button.connect_clicked(move |_| on_activate());
         button
     }
+}
 
-    /// The icon if the theme has it, else `image-missing`, else none (text only).
-    fn lookup_icon<'a>(&self, icon: &'a str) -> Option<&'a str> {
-        let theme = gtk::IconTheme::for_display(&self.display());
-        if theme.has_icon(icon) {
-            return Some(icon);
-        }
-        log::warn!("Unable to load image {icon} falling back to 'image-missing' icon.");
-        theme.has_icon("image-missing").then_some("image-missing")
+/// Keep the original artwork where available. Recent Adwaita versions
+/// ship many of these actions only as symbolic icons.
+fn toolbar_icon(icon: &str, has_icon: impl Fn(&str) -> bool) -> Option<String> {
+    if has_icon(icon) {
+        return Some(icon.to_owned());
     }
+    if !icon.ends_with("-symbolic") {
+        let symbolic = format!("{icon}-symbolic");
+        if has_icon(&symbolic) {
+            return Some(symbolic);
+        }
+    }
+    if icon == "system-software-update" && has_icon("software-update-available-symbolic") {
+        return Some("software-update-available-symbolic".to_owned());
+    }
+    log::warn!("No toolbar icon available for {icon}");
+    has_icon("image-missing").then(|| "image-missing".to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toolbar_prefers_original_then_symbolic_artwork() {
+        assert_eq!(
+            toolbar_icon("edit-clear", |_| true).as_deref(),
+            Some("edit-clear")
+        );
+        for name in [
+            "edit-clear",
+            "view-refresh",
+            "applications-science",
+            "emblem-default",
+            "media-seek-forward",
+        ] {
+            let symbolic = format!("{name}-symbolic");
+            assert_eq!(toolbar_icon(name, |i| i == symbolic), Some(symbolic));
+        }
+        let update = "software-update-available-symbolic";
+        assert_eq!(
+            toolbar_icon("system-software-update", |i| i == update).as_deref(),
+            Some(update)
+        );
+    }
+
+    #[test]
+    fn toolbar_degrades_to_placeholder_then_text() {
+        assert_eq!(
+            toolbar_icon("unknown", |i| i == "image-missing").as_deref(),
+            Some("image-missing")
+        );
+        assert_eq!(
+            toolbar_icon("unknown-symbolic", |i| i == "unknown-symbolic-symbolic"),
+            None
+        );
+    }
 
     fn action(name: &str) -> UiAction {
         UiAction::new(name, "", "", || {})

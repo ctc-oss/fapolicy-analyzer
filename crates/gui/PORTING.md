@@ -1,6 +1,6 @@
 # fapolicy-gui GTK4 port
 
-**Checkpoint 1A · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
+**Checkpoint 1B · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
 
 This is a development preview of the Rust UI for EL9 and EL10. Preserve the
 existing Python code, tests, Glade files, resources, translations, launchers,
@@ -19,18 +19,44 @@ that copy's workspace members. The checkpoint package includes separate locked
 build inputs, an isolated display harness and the test logs. Leave upstream
 `Cargo.toml` and `Cargo.lock` unchanged.
 
-The GUI requires GTK 4.12 and declares Rust 1.92. This checkpoint used Rust 1.97.1,
-stock gtk4-rs 0.11.5 on EL10.3 libraries, and the supplied EL9-only GTK binding
-patch with system Pango 1.48.7. Checkpoint 1B will test native builds and Rust
-1.92. Use the matching lockfile and GTK override in the private build instructions.
-Native development prerequisites include GTK, D-Bus, audit/auparse, libclang
-and gettext. The detail panes use `stat` from coreutils.
+The GUI pins gtk4-rs 0.11.5 with the GTK 4.12 API floor and requires Rust 1.92.
+PR #1157 keeps its existing Rust 1.88 workflow. The 1B runs used upstream Rust
+1.92.0 on x86_64 in separate Rocky 9.9 and 10.3 RPM roots with matching EPEL
+repositories enabled. These roots shared the host kernel. The scripts use
+checksum-verified, locked sources with Cargo offline and the network isolated.
+
+- EL9 ships GTK 4.12.3 and Pango 1.48.7. The stock binding requests Pango 1.50.
+  Use the supplied EL9 lock and gtk4-rs patch. It gates seven unused TextTag
+  methods. Do not enable the override's optional `pango_1_50` feature.
+- EL10.3 ships GTK 4.16.7 and Pango 1.54.0. Use the stock binding and EL10 lock.
+  Both builds use the distribution's native Pango.
+- Native inputs include GTK, D-Bus, audit/auparse, libclang, gettext and
+  `openssl-devel` for the existing util crate's libcrypto dependency. The
+  current lmdb-sys build compiles its own LMDB C source even with lmdb-devel
+  present. Check the packaging treatment of this copy at checkpoint 6.
+  The detail panes use `stat` from coreutils.
 
 `audit` enables the Audit Log action, `stats` the Cache Stats action and `xdg`
-per-user XDG paths. The current EL packages enable audit only. Test the defaults,
-audit only and all features. Run package-scoped format checks, Clippy, library and
-binary tests. Keep all live daemon, service bus, rules, reports and FIFO paths
-isolated in display tests.
+per-user XDG paths. The current EL packages enable audit only. On each target,
+default, audit only, stats only, XDG only and all features passed the 144 GUI
+library tests, Clippy on all GUI targets with warnings denied, symbol checks
+and CLI help. Package formatting passed. The binary has no separate tests.
+The profiler argument test now creates its own non-executable file because
+an extracted root may have no `/etc/hostname`. Its validation rules are unchanged.
+
+## Window and toolbar at 1B
+
+The window releases its overlay child before disposing the composite template.
+This fixes the GTK critical on Ctrl+Q found in 1A. Toolbar buttons still request
+the original icons first. Where a theme omits them, the buttons can use symbolic
+equivalents. Deploy can use `software-update-available-symbolic`. Two new tests
+cover artwork selection, the missing-image placeholder and text-only rendering.
+
+All nine startup selections opened and closed cleanly on each system under
+Xvfb with Cairo and fatal GTK criticals. The tests exercised the debug chooser,
+syslog, a complete and a partial audit event, and synthetic reports. They did
+not start profiling, change a live policy or test Wayland. The desktop and RPM
+checks remain separate milestones.
 
 ## Mapping from Python and PyO3
 
@@ -93,9 +119,9 @@ isolated in display tests.
 ## Inherited screens and controls
 
 The following descriptions document the recovered implementation. Earlier timing
-figures and tests are historical. Current screen validation in 1A covers Cache
-Stats and the syslog identity view. Changes to deployment and profiling remain
-separate checkpoints.
+figures and tests are historical. Checkpoint 1A exercised Cache Stats and the
+syslog identity view. Checkpoint 1B covered startup and shutdown for all routes.
+Deployment and profiling remain separate checkpoints.
 
 The main window uses menu sensitivity rules (root/PROF_UI_ENABLE/`/tmp/prof_ui_enable` for the
 profiler, audit/stats features, daemon start/stop by status and root), `*` title marker
@@ -305,13 +331,10 @@ web link.
 
 ## Known issues and next steps
 
-- **1B** — Build and test in clean EL9 and EL10 guests. Verify the compiler
-  floor, GTK dependencies and offline sources. Recheck the historical
-  `gtk_widget_unparent` warning on Ctrl+Q and fallback toolbar icons on EL10.
 - **2A and 2B** — Preserve ordered trust operations, source identity, complete
   diagnostics and original editor text. The backend now exposes
   `try_apply_trust_changes`, `DB::text()` and target-aware validation.
-  This checkpoint only updates two stale test expectations in these areas.
+  Checkpoint 1A updated two stale test expectations in these areas.
 - **3A and 3B** — Use `deploy_with_service` with explicit rollback. Let the
   profiler create its own log and manage cancellation, reload and restoration.
   Upstream now bounds FIFO writes and waits for daemon readiness.
@@ -325,7 +348,8 @@ web link.
 ## Development tests
 
 The checkpoint bundle contains separate build scripts and an Xvfb harness
-using synthetic files, a private display and an unavailable service bus.
+using synthetic files, a private display and a private D-Bus daemon without
+systemd or service activation. The GUI runs in the matching read-only RPM root.
 The recovered `devtools/fake-systemd` and `devtools/fake-fapolicyd` helpers are
 for future disposable-guest integration tests. Never install them over live
 system files. No service operation is needed to run the model tests.

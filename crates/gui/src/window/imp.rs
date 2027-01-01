@@ -167,6 +167,9 @@ impl ObjectImpl for MainWindow {
         }
         self.subscriptions.take();
         self.page.take();
+        // The bound overlay is also GtkWindow's child. Clear the window's
+        // reference before template disposal can unparent the overlay.
+        self.obj().set_child(gtk::Widget::NONE);
         self.dispose_template();
     }
 }
