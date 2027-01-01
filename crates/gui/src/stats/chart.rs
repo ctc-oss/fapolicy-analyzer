@@ -67,12 +67,21 @@ pub fn value_scale(values: impl IntoIterator<Item = f64>, max_ticks: usize) -> S
             Some((lo, hi)) => Some((lo.min(v), hi.max(v))),
         })
         .unwrap_or((0.0, 1.0));
-    let (lo, hi) = if hi > lo {
-        (lo, hi)
+    // Adding one to a large u64 converted to f64 can leave it unchanged.
+    // Allow some breathing room for a flat counter and keep adjacent ticks
+    // distinct even near the upper end of the counter range.
+    let magnitude = lo.abs().max(hi.abs());
+    let padding = if hi > lo {
+        0.0
     } else {
-        (lo - 1.0, hi + 1.0)
+        (magnitude * 0.01).max(1.0)
     };
-    let step = nice_step((hi - lo) / max_ticks.max(1) as f64);
+    let (lo, hi) = (lo - padding, hi + padding);
+    let step = nice_step(
+        ((hi - lo) / max_ticks.max(1) as f64)
+            .max(2.0 * f64::EPSILON * magnitude)
+            .max(1.0),
+    );
     let min = (lo / step).floor() * step;
     let max = (hi / step).ceil() * step;
     let count = ((max - min) / step).round() as usize;
@@ -80,7 +89,7 @@ pub fn value_scale(values: impl IntoIterator<Item = f64>, max_ticks: usize) -> S
     Scale { min, max, ticks }
 }
 
-/// A scale exactly spanning the data (time axis; it has no tick labels).
+/// A scale spanning the observation times. The chart labels the endpoints.
 pub fn span_scale(values: impl IntoIterator<Item = f64>) -> Scale {
     let (min, max) = values
         .into_iter()
@@ -96,16 +105,23 @@ pub fn span_scale(values: impl IntoIterator<Item = f64>) -> Scale {
     }
 }
 
-/// Tick label: whole numbers without decimals, large ones with a k / M suffix.
+/// Abbreviate large tick labels only when the suffix preserves the tick.
 pub fn tick_label(value: f64) -> String {
-    let abs = value.abs();
-    if abs >= 1_000_000.0 {
-        format!("{}M", trim(value / 1_000_000.0))
-    } else if abs >= 10_000.0 {
-        format!("{}k", trim(value / 1_000.0))
-    } else {
-        trim(value)
+    if value.abs() >= 10_000.0 {
+        for (unit, suffix) in [
+            (1e18, "E"),
+            (1e15, "P"),
+            (1e12, "T"),
+            (1e9, "G"),
+            (1e6, "M"),
+            (1e3, "k"),
+        ] {
+            if value.abs() >= unit && value % (unit / 100.0) == 0.0 {
+                return format!("{}{suffix}", trim(value / unit));
+            }
+        }
     }
+    trim(value)
 }
 
 fn trim(value: f64) -> String {
@@ -146,6 +162,22 @@ mod tests {
         assert_eq!(tick_label(1500.0), "1500");
         assert_eq!(tick_label(25_000.0), "25k");
         assert_eq!(tick_label(1_250_000.0), "1.25M");
+        assert_eq!(tick_label(3_000_000_000.0), "3G");
+        assert_eq!(tick_label(3_000_000_001.0), "3000000001");
+    }
+
+    #[test]
+    fn large_counter_ticks_remain_distinct() {
+        let top = u64::MAX as f64;
+        let flat = value_scale([top], 4);
+        assert!(flat.min < top && flat.max > top);
+        for scale in [flat, value_scale([top - 8192.0, top], 4)] {
+            assert!(scale.ticks.len() >= 2);
+            for pair in scale.ticks.windows(2) {
+                assert!(pair[0] < pair[1]);
+                assert_ne!(tick_label(pair[0]), tick_label(pair[1]));
+            }
+        }
     }
 
     #[test]

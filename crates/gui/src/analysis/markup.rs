@@ -79,6 +79,11 @@ pub fn trust_markup(trust: FileTrust) -> (String, String) {
 
 /// "A / P / D" (subjects) or "A / D" (objects) with `access` underlined.
 pub fn access_markup(access: Access, options: &[Access]) -> String {
+    match access {
+        Access::Fallback => return tr("Fallback"),
+        Access::Unknown => return "?".to_string(),
+        _ => {}
+    }
     options
         .iter()
         .map(|option| {
@@ -98,6 +103,7 @@ fn access_tooltip(access: Access) -> String {
         Access::Allowed => "File access fully allowed",
         Access::Partial => "File access partially allowed",
         Access::Denied => "File access denied",
+        Access::Unknown | Access::Fallback => "No allow or deny decision recorded",
     })
 }
 
@@ -122,6 +128,7 @@ pub fn subject_look(row: &SubjectRow) -> RowLook {
             Access::Allowed => ALLOWED_CLASS,
             Access::Partial => PARTIAL_CLASS,
             Access::Denied => DENIED_CLASS,
+            Access::Fallback | Access::Unknown => "trust-plain",
         },
         tooltip: format!("{trust_tooltip}\n{}", access_tooltip(row.access)),
     }
@@ -129,7 +136,9 @@ pub fn subject_look(row: &SubjectRow) -> RowLook {
 
 pub fn object_look(row: &ObjectRow) -> RowLook {
     let (trust, trust_tooltip) = trust_markup(row.trust);
-    let css_class = if row.access != Access::Allowed {
+    let css_class = if matches!(row.access, Access::Fallback | Access::Unknown) {
+        "trust-plain"
+    } else if row.access != Access::Allowed {
         DENIED_CLASS
     } else if row.trust.is_trusted() {
         ALLOWED_CLASS
@@ -184,10 +193,12 @@ mod tests {
         );
         let object = |access, trust| ObjectRow {
             file: "/x".into(),
+            observation: 0,
             trust,
             access,
             perm: "open".into(),
-            rule_id: 1,
+            rule_id: Some(1),
+            link: None,
         };
         let trusted = FileTrust {
             source: TrustSource::Ancillary,
@@ -201,6 +212,10 @@ mod tests {
             object_look(&object(Access::Allowed, FileTrust::UNKNOWN)).css_class,
             PARTIAL_CLASS
         );
+        let fallback = object_look(&object(Access::Fallback, trusted));
+        assert_eq!(fallback.access, "Fallback");
+        assert_eq!(fallback.css_class, "trust-plain");
+        assert_eq!(object_look(&object(Access::Unknown, trusted)).access, "?");
         let denied = object_look(&object(Access::Denied, trusted));
         assert_eq!(denied.css_class, DENIED_CLASS);
         assert_eq!(denied.access, "A / <u><b>D</b></u>");

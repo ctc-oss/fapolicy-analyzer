@@ -28,67 +28,70 @@ pub mod markup;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use fapolicy_analyzer::events::event::Event;
-use fapolicy_analyzer::events::read;
+use fapolicy_analyzer::events::event::{Event, Perspective};
+use fapolicy_analyzer::events::{audit, read};
 use fapolicy_analyzer::users::{Group, User};
-use fapolicy_rules::Decision;
+use fapolicy_rules::db::DB as RulesDB;
 use fapolicy_trust::db::DB as TrustDB;
+use fapolicy_util::sha::sha256_digest;
 use thiserror::Error;
 
 use crate::page::LogSource;
 use crate::store::TrustChecks;
 use crate::trust::{TrustKind, TrustStatus};
 
-/// One event, reduced to what the page shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogEvent {
-    pub rule_id: i32,
-    pub allowed: bool,
-    /// `open`, `execute` or `any`
-    pub perm: String,
-    pub uid: i32,
-    pub gids: Vec<i32>,
-    pub subject: String,
-    pub object: String,
-    /// Seconds since the epoch as recorded in the log (see [`TimeWindow`]).
-    pub when: Option<i64>,
+/// Rule ordinals refer to one compiled policy. The GUI displays editor IDs.
+#[derive(Debug)]
+struct Policy {
+    digest: String,
+    ids: Vec<usize>,
 }
 
-impl LogEvent {
-    /// `None` for events without an executable subject or a path object, which
-    /// the analysis cannot place (the Rust analysis behind the Python UI
-    /// panicked on them).
-    fn from_event(event: &Event) -> Option<LogEvent> {
-        let perm = event.perm.to_string();
-        Some(LogEvent {
-            rule_id: event.rule_id,
-            allowed: matches!(
-                event.dec,
-                Decision::Allow | Decision::AllowLog | Decision::AllowSyslog | Decision::AllowAudit
-            ),
-            perm: perm.strip_prefix("perm=").unwrap_or(&perm).to_string(),
-            uid: event.uid,
-            gids: event.gid.clone(),
-            subject: event.subj.exe()?,
-            object: event.obj.path()?,
-            when: event.when.map(|t| t.timestamp()),
+fn policy_digest(rules: &RulesDB) -> Option<String> {
+    if rules.validation_error().is_some() {
+        return None;
+    }
+    sha256_digest(rules.compiled().ok()?.as_slice()).ok()
+}
+
+impl Policy {
+    fn new(rules: &RulesDB) -> Option<Self> {
+        Some(Self {
+            digest: policy_digest(rules)?,
+            ids: rules
+                .locations()
+                .ok()?
+                .into_iter()
+                .filter_map(|(_, _, _, id)| id)
+                .collect(),
         })
     }
 
-    fn has_user(&self, uid: u32) -> bool {
-        i64::from(self.uid) == i64::from(uid)
-    }
-
-    fn has_group(&self, gid: u32) -> bool {
-        self.gids.iter().any(|g| i64::from(*g) == i64::from(gid))
-    }
-
-    fn matches(&self, acl: AclFilter) -> bool {
-        match acl {
-            AclFilter::All => true,
-            AclFilter::User(uid) => self.has_user(uid),
-            AclFilter::Group(gid) => self.has_group(gid),
+    fn link(&self, event: &Event) -> Option<RuleLink> {
+        if event.policy_identity.as_ref()? != &self.digest
+            || event.field("reason") == Some("event-build")
+            || event.field("dec") == Some("no-opinion")
+        {
+            return None;
         }
+        let ordinal = event.rule_id()?.checked_sub(1)?;
+        Some(RuleLink {
+            digest: self.digest.clone(),
+            id: *self.ids.get(ordinal as usize)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleLink {
+    digest: String,
+    id: usize,
+}
+
+impl RuleLink {
+    /// Recheck the draft on activation in case it changed after import.
+    pub fn resolve(&self, rules: &RulesDB) -> Option<usize> {
+        (policy_digest(rules)? == self.digest).then_some(self.id)
     }
 }
 
@@ -100,63 +103,84 @@ pub enum LoadError {
     Panicked,
 }
 
-/// All events read from one log.
-#[derive(Debug, Clone, Default)]
+/// Keep the entire import, including partial events and the original evidence.
+/// Only the identity projections require particular grouping keys.
+#[derive(Default)]
 pub struct EventLog {
-    events: Vec<LogEvent>,
-    /// Events dropped because they had no subject executable or object path.
-    pub skipped: usize,
+    report: read::Import,
+    partial: usize,
+    policy: Option<Policy>,
 }
 
 impl EventLog {
-    pub fn from_events(events: &[Event]) -> EventLog {
-        let converted: Vec<LogEvent> = events.iter().filter_map(LogEvent::from_event).collect();
-        EventLog {
-            skipped: events.len() - converted.len(),
-            events: converted,
+    fn from_report(report: read::Import, rules: &RulesDB) -> Self {
+        let partial = report
+            .events
+            .iter()
+            .filter(|e| {
+                e.field("incomplete").is_some()
+                    || e.field("dec").is_none()
+                    || e.field("perm").is_none_or(|p| p == "?")
+                    || e.exe().is_none()
+                    || e.path().is_none()
+                    || e.rule_id().is_none()
+            })
+            .count();
+        let policy = if report.events.iter().any(|e| e.policy_identity.is_some()) {
+            Policy::new(rules)
+        } else {
+            None
+        };
+        Self {
+            report,
+            partial,
+            policy,
         }
     }
 
-    /// Read a log (blocking; run it on a worker). `syslog` is the configured
-    /// `syslog_file_path`.
-    pub fn load(source: &LogSource, syslog: &str) -> Result<EventLog, LoadError> {
-        let events = match source {
-            LogSource::Syslog => read::from_syslog(syslog)?,
-            LogSource::Audit => read::from_auditlog()?,
-            LogSource::DebugLog { path, .. } => read::from_debug(&path.to_string_lossy())?,
+    /// Parse the file and prepare rule links on a worker.
+    pub fn load(source: &LogSource, syslog: &str, rules: &RulesDB) -> Result<Self, LoadError> {
+        let report = match source {
+            LogSource::Syslog => read::import_syslog(syslog)?,
+            LogSource::Audit => audit::import(None)?,
+            LogSource::DebugLog { path, .. } => read::import_debug(&path.to_string_lossy())?,
         };
-        Ok(EventLog::from_events(&events))
+        Ok(Self::from_report(report, rules))
+    }
+
+    pub fn report(&self) -> &read::Import {
+        &self.report
+    }
+
+    pub fn partial(&self) -> usize {
+        self.partial
     }
 
     pub fn len(&self) -> usize {
-        self.events.len()
+        self.report.events.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.events.is_empty()
+        self.report.events.is_empty()
     }
 
-    /// Some events carry no time, so time filtering cannot apply to them (the
-    /// syslog is not in `RSYSLOG_FileFormat`).
-    pub fn has_untimed_events(&self) -> bool {
-        self.events.iter().any(|e| e.when.is_none())
-    }
-
-    /// Every subject and object path in the log.
+    /// Every available path, including records that supply only one side.
     pub fn paths(&self) -> HashSet<&str> {
-        self.events
+        self.report
+            .events
             .iter()
-            .flat_map(|e| [e.subject.as_str(), e.object.as_str()])
+            .flat_map(|e| [e.exe(), e.path()])
+            .flatten()
             .collect()
     }
 
-    /// Events since `since` (inclusive); events without a time always count.
+    /// Include untimed events unless an absolute time limit was requested.
     pub fn since(&self, since: Option<i64>) -> Analysis<'_> {
         Analysis { log: self, since }
     }
 }
 
-/// The time window of the syslog and audit pages ("Showing events since 1 Hour").
+/// Optional time limit for the syslog and audit pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeWindow {
     pub amount: u32,
@@ -211,13 +235,10 @@ impl TimeWindow {
         format!("{} {}{plural}", self.amount, self.unit.singular())
     }
 
-    /// Start of the window for a log. Syslog times are local wall-clock times
-    /// read as UTC, so the local UTC offset is added, as Python did; audit times
-    /// are real epoch seconds. Debug logs carry no times and are not filtered.
-    pub fn since(self, source: &LogSource, now: i64, utc_offset: i64) -> Option<i64> {
+    /// RFC3339 syslog and audit times are both absolute instants.
+    pub fn since(self, source: &LogSource, now: i64) -> Option<i64> {
         match source {
-            LogSource::Syslog => Some(now + utc_offset - self.seconds()),
-            LogSource::Audit => Some(now - self.seconds()),
+            LogSource::Syslog | LogSource::Audit => Some(now - self.seconds()),
             LogSource::DebugLog { .. } => None,
         }
     }
@@ -236,6 +257,16 @@ pub enum AclFilter {
     All,
     User(u32),
     Group(u32),
+}
+
+impl AclFilter {
+    fn matches(self, event: &Event) -> bool {
+        match self {
+            Self::All => true,
+            Self::User(id) => Perspective::User(id).fit(event),
+            Self::Group(id) => Perspective::Group(id).fit(event),
+        }
+    }
 }
 
 /// Where a file's trust comes from (`ST`, `AT`, `U`).
@@ -321,20 +352,43 @@ impl TrustIndex {
     }
 }
 
-/// How a subject's events in view were decided (`A`, `P`, `D`).
+/// Logged decisions, independent of whether the daemon was enforcing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Access {
     Allowed,
     Partial,
     Denied,
+    Fallback,
+    Unknown,
 }
 
 impl Access {
+    fn recorded(event: &Event) -> Self {
+        match event.field("dec") {
+            Some("allow" | "allow_log" | "allow_audit" | "allow_syslog") => Self::Allowed,
+            Some("deny" | "deny_log" | "deny_audit" | "deny_syslog") => Self::Denied,
+            Some("no-opinion") => Self::Fallback,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn combined(self, other: Self) -> Self {
+        match (self, other) {
+            (a, b) if a == b => a,
+            (Self::Unknown | Self::Fallback, _) | (_, Self::Unknown | Self::Fallback) => {
+                Self::Unknown
+            }
+            _ => Self::Partial,
+        }
+    }
+
     pub fn letter(self) -> char {
         match self {
             Access::Allowed => 'A',
             Access::Partial => 'P',
             Access::Denied => 'D',
+            Access::Fallback => 'F',
+            Access::Unknown => '?',
         }
     }
 }
@@ -350,57 +404,46 @@ pub struct SubjectRow {
 pub struct ObjectRow {
     pub file: String,
     pub trust: FileTrust,
-    /// `Allowed` or `Denied`, from the decision of the (last) event.
+    /// Original observation index keeps repeated paths independently selectable.
+    pub observation: usize,
+    /// Logged outcome, even when the daemon was permissive.
     pub access: Access,
     pub perm: String,
-    pub rule_id: i32,
+    pub rule_id: Option<u32>,
+    pub link: Option<RuleLink>,
 }
 
 /// The events of a log inside a time window.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Analysis<'a> {
     log: &'a EventLog,
     since: Option<i64>,
 }
 
 impl<'a> Analysis<'a> {
-    fn events(&self) -> impl Iterator<Item = &'a LogEvent> + 'a {
+    fn indexed(&self) -> impl Iterator<Item = (usize, &'a Event)> + 'a {
         let since = self.since;
         self.log
+            .report
             .events
             .iter()
-            .filter(move |e| match (e.when, since) {
-                (Some(when), Some(since)) => when >= since,
-                _ => true,
+            .enumerate()
+            .filter(move |(_, e)| {
+                since.is_none_or(|start| e.when.is_some_and(|when| when.timestamp() >= start))
             })
     }
 
-    /// Known users with events, by name.
-    pub fn users(&self, users: &[User]) -> Vec<Acl> {
-        let uids: HashSet<i32> = self.events().map(|e| e.uid).collect();
-        sorted_acls(
-            users
-                .iter()
-                .filter(|u| i32::try_from(u.uid).is_ok_and(|uid| uids.contains(&uid)))
-                .map(|u| Acl {
-                    id: u.uid,
-                    name: u.name.clone(),
-                }),
-        )
+    pub fn events(&self) -> impl Iterator<Item = &'a Event> + 'a {
+        self.indexed().map(|(_, e)| e)
     }
 
-    /// Known groups with events, by name.
+    /// Include observed numeric IDs even when there is no local account.
+    pub fn users(&self, users: &[User]) -> Vec<Acl> {
+        user_acls(self.events().flat_map(Event::uids).collect(), users)
+    }
+
     pub fn groups(&self, groups: &[Group]) -> Vec<Acl> {
-        let gids: HashSet<i32> = self.events().flat_map(|e| e.gids.iter().copied()).collect();
-        sorted_acls(
-            groups
-                .iter()
-                .filter(|g| i32::try_from(g.gid).is_ok_and(|gid| gids.contains(&gid)))
-                .map(|g| Acl {
-                    id: g.gid,
-                    name: g.name.clone(),
-                }),
-        )
+        group_acls(self.events().flat_map(Event::gids).collect(), groups)
     }
 
     /// Users and groups that ran `subject`.
@@ -410,76 +453,90 @@ impl<'a> Analysis<'a> {
         users: &[User],
         groups: &[Group],
     ) -> (Vec<Acl>, Vec<Acl>) {
-        let events: Vec<&LogEvent> = self.events().filter(|e| e.subject == subject).collect();
-        let users = users
-            .iter()
-            .filter(|u| events.iter().any(|e| e.has_user(u.uid)))
-            .map(|u| Acl {
-                id: u.uid,
-                name: u.name.clone(),
-            });
-        let groups = groups
-            .iter()
-            .filter(|g| events.iter().any(|e| e.has_group(g.gid)))
-            .map(|g| Acl {
-                id: g.gid,
-                name: g.name.clone(),
-            });
-        (sorted_acls(users), sorted_acls(groups))
+        let mut uids = HashSet::new();
+        let mut gids = HashSet::new();
+        for event in self.events().filter(|e| e.exe() == Some(subject)) {
+            uids.extend(event.uids());
+            gids.extend(event.gids());
+        }
+        (user_acls(uids, users), group_acls(gids, groups))
     }
 
     /// Subjects with events for `acl`; access is over those events.
     pub fn subjects(&self, acl: AclFilter, trust: &TrustIndex) -> Vec<SubjectRow> {
-        let mut decisions: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
-        for event in self.events().filter(|e| e.matches(acl)) {
-            let (allowed, denied) = decisions.entry(event.subject.as_str()).or_default();
-            if event.allowed {
-                *allowed = true;
-            } else {
-                *denied = true;
+        let mut decisions = BTreeMap::<&str, Access>::new();
+        for event in self.events().filter(|e| acl.matches(e)) {
+            if let Some(path) = event.exe() {
+                let access = Access::recorded(event);
+                decisions
+                    .entry(path)
+                    .and_modify(|old| *old = old.combined(access))
+                    .or_insert(access);
             }
         }
         decisions
             .into_iter()
-            .map(|(file, decided)| SubjectRow {
+            .map(|(file, access)| SubjectRow {
                 file: file.to_string(),
                 trust: trust.get(file),
-                access: match decided {
-                    (true, false) => Access::Allowed,
-                    (false, true) => Access::Denied,
-                    _ => Access::Partial,
-                },
+                access,
             })
             .collect()
     }
 
-    /// Objects `subject` accessed as `acl`, one row per object (its last event).
+    /// Keep each observation, including repeated paths with different decisions.
     pub fn objects(&self, subject: &str, acl: AclFilter, trust: &TrustIndex) -> Vec<ObjectRow> {
-        let mut rows: BTreeMap<&str, &LogEvent> = BTreeMap::new();
-        for event in self
-            .events()
-            .filter(|e| e.subject == subject && acl != AclFilter::All && e.matches(acl))
-        {
-            rows.insert(event.object.as_str(), event);
+        if acl == AclFilter::All {
+            return Vec::new();
         }
-        rows.into_iter()
-            .map(|(file, event)| ObjectRow {
-                file: file.to_string(),
-                trust: trust.get(file),
-                access: if event.allowed {
-                    Access::Allowed
-                } else {
-                    Access::Denied
-                },
-                perm: event.perm.clone(),
-                rule_id: event.rule_id,
+        let mut rows: Vec<_> = self
+            .indexed()
+            .filter(|(_, e)| e.exe() == Some(subject) && acl.matches(e))
+            .filter_map(|(observation, event)| {
+                let file = event.path()?;
+                Some(ObjectRow {
+                    observation,
+                    file: file.to_string(),
+                    trust: trust.get(file),
+                    access: Access::recorded(event),
+                    perm: event.field("perm").unwrap_or("?").to_string(),
+                    rule_id: event.rule_id(),
+                    link: self
+                        .log
+                        .policy
+                        .as_ref()
+                        .and_then(|policy| policy.link(event)),
+                })
             })
-            .collect()
+            .collect();
+        rows.sort_by(|a, b| a.file.cmp(&b.file));
+        rows
     }
 }
 
-fn sorted_acls(acls: impl Iterator<Item = Acl>) -> Vec<Acl> {
-    let mut acls: Vec<Acl> = acls.collect::<HashSet<_>>().into_iter().collect();
+fn user_acls(ids: HashSet<u32>, users: &[User]) -> Vec<Acl> {
+    principals(ids, users.iter().map(|u| (u.uid, u.name.as_str())), "UID")
+}
+
+fn group_acls(ids: HashSet<u32>, groups: &[Group]) -> Vec<Acl> {
+    principals(ids, groups.iter().map(|g| (g.gid, g.name.as_str())), "GID")
+}
+
+fn principals<'a>(
+    ids: HashSet<u32>,
+    accounts: impl Iterator<Item = (u32, &'a str)>,
+    label: &str,
+) -> Vec<Acl> {
+    let names: HashMap<_, _> = accounts.collect();
+    let mut acls: Vec<_> = ids
+        .into_iter()
+        .map(|id| Acl {
+            id,
+            name: names
+                .get(&id)
+                .map_or_else(|| format!("{label} {id}"), |name| name.to_string()),
+        })
+        .collect();
     acls.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     acls
 }
@@ -498,12 +555,19 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn sample_log() -> EventLog {
-        EventLog::from_events(&[
+        let events = vec![
             event("rule=1 dec=allow perm=execute uid=0 gid=0 pid=1 exe=/usr/bin/bash : path=/usr/bin/ls ftype=application/x-executable"),
             event("rule=2 dec=deny_audit perm=open uid=0 gid=0,10 pid=1 exe=/usr/bin/bash : path=/tmp/x.py ftype=text/x-python"),
             event("rule=3 dec=allow perm=open uid=1000 gid=1000 pid=2 exe=/usr/bin/python3 : path=/tmp/x.py ftype=text/x-python"),
             event("rule=4 dec=deny perm=any uid=1000 gid=1000 pid=2 exe=/usr/bin/vi : path=/etc/passwd ftype=text/plain"),
-        ])
+        ];
+        EventLog::from_report(
+            read::Import {
+                events,
+                ..Default::default()
+            },
+            &RulesDB::default(),
+        )
     }
 
     pub(crate) fn users() -> Vec<User> {
@@ -560,12 +624,175 @@ pub(crate) mod tests {
     fn converts_events() {
         let log = sample_log();
         assert_eq!(log.len(), 4);
-        assert_eq!(log.skipped, 0);
-        let e = &log.events[1];
-        assert_eq!(e.perm, "open");
-        assert!(!e.allowed);
-        assert_eq!(e.gids, vec![0, 10]);
-        assert!(log.has_untimed_events());
+        assert_eq!(log.partial(), 0);
+        let e = &log.report().events[1];
+        assert_eq!(e.field("perm"), Some("open"));
+        assert_eq!(Access::recorded(e), Access::Denied);
+        assert_eq!(e.gids(), vec![0, 10]);
+        assert!(e.when.is_none());
+    }
+
+    #[test]
+    fn debug_import_preserves_partial_observations_and_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("debug.log");
+        let first = "dec=deny uid=0 exe=/bin/tool trust=0 : trust=1";
+        let last = "dec=no-opinion uid=1000 : path=/x";
+        std::fs::write(&path, format!(
+            "# profiler permissive session started\n{first}\ndec=allow uid=bogus\n{last}\n: path=?\n"
+        )).unwrap();
+        let source = LogSource::DebugLog {
+            path,
+            from_profiler: true,
+        };
+        let log = EventLog::load(&source, "", &RulesDB::default()).unwrap();
+        assert_eq!((log.len(), log.partial()), (3, 3));
+        let report = log.report();
+        assert_eq!((report.ignored, report.rejected), (1, 1));
+        assert_eq!(report.diagnostics[0].0, 3);
+        let e = &report.events[0];
+        assert_eq!(e.raw, first);
+        assert_eq!(e.permissive, Some(true));
+        assert_eq!(e.field("trust"), Some("0"));
+        assert_eq!(e.object_field("trust"), Some("1"));
+        assert_eq!(report.events[1].raw, last);
+        assert_eq!(log.paths(), HashSet::from(["/bin/tool", "/x"]));
+        let analysis = log.since(None);
+        let trust = TrustIndex::default();
+        assert_eq!(analysis.events().count(), 3);
+        assert_eq!(analysis.subjects(AclFilter::All, &trust).len(), 1);
+        assert!(analysis
+            .objects("/bin/tool", AclFilter::User(0), &trust)
+            .is_empty());
+    }
+
+    #[test]
+    fn syslog_uses_absolute_time_only_when_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("messages");
+        std::fs::write(
+            &path,
+            "2026-12-01T12:00:00+02:00 host fapolicyd[9]: dec=allow uid=0 : path=/a\n\
+             Dec  1 12:00:01 host fapolicyd[9]: dec=deny uid=0 : path=/b\n\
+             Dec  1 12:00:02 host other[10]: dec=allow uid=0 : path=/c\n",
+        )
+        .unwrap();
+        let log = EventLog::load(
+            &LogSource::Syslog,
+            path.to_str().unwrap(),
+            &RulesDB::default(),
+        )
+        .unwrap();
+        assert_eq!(log.report().ignored, 1);
+        let events = &log.report().events;
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[0].when.unwrap().to_rfc3339(),
+            "2026-12-01T10:00:00+00:00"
+        );
+        assert_eq!(events[1].timestamp.as_deref(), Some("Dec  1 12:00:01"));
+        assert_eq!(events[1].when, None);
+        let start = events[0].when.unwrap().timestamp();
+        assert_eq!(log.since(None).events().count(), 2);
+        assert_eq!(log.since(Some(start)).events().count(), 1);
+        assert_eq!(log.since(Some(start + 1)).events().count(), 0);
+    }
+
+    #[test]
+    fn identities_keep_multiple_credentials_and_unknown_outcomes() {
+        let events = vec![
+            event("dec=no-opinion uid=0,1000,4294967295 gid=10,1000 exe=/a : path=/x"),
+            event("dec=other uid=1000 exe=/a : path=/y"),
+            event("uid=1000 exe=/b : path=/z"),
+        ];
+        let log = EventLog::from_report(
+            read::Import {
+                events,
+                ..Default::default()
+            },
+            &RulesDB::default(),
+        );
+        let all = log.since(None);
+        let trust = TrustIndex::default();
+        assert_eq!(names(&all.users(&users())), ["alice", "root"]);
+        assert_eq!(names(&all.groups(&groups())), ["alice", "wheel"]);
+        let (u, g) = all.acls_for_subject("/a", &users(), &groups());
+        assert_eq!(names(&u), ["alice", "root"]);
+        assert_eq!(names(&g), ["alice", "wheel"]);
+        assert!(all.subjects(AclFilter::User(u32::MAX), &trust).is_empty());
+        assert_eq!(
+            all.subjects(AclFilter::User(0), &trust)[0].access,
+            Access::Fallback
+        );
+        assert_eq!(
+            all.subjects(AclFilter::User(1000), &trust)[0].access,
+            Access::Unknown
+        );
+        let rows = all.objects("/a", AclFilter::User(1000), &trust);
+        assert_eq!(rows[0].rule_id, None);
+        assert_eq!(rows[0].perm, "?");
+        assert_eq!(rows[0].access, Access::Fallback);
+        assert_eq!(rows[1].access, Access::Unknown);
+        assert_eq!(
+            all.objects("/b", AclFilter::User(1000), &trust)[0].access,
+            Access::Unknown
+        );
+    }
+
+    #[test]
+    fn unknown_accounts_and_repeated_paths_remain_selectable() {
+        let report = read::Import {
+            events: vec![
+                event("dec=allow uid=3000000000 gid=2000 exe=/a : path=/x"),
+                event("dec=deny uid=3000000000 gid=2000 exe=/a : path=/x"),
+            ],
+            ..Default::default()
+        };
+        let log = EventLog::from_report(report, &RulesDB::default());
+        let all = log.since(None);
+        assert_eq!(names(&all.users(&users())), ["UID 3000000000"]);
+        assert_eq!(names(&all.groups(&groups())), ["GID 2000"]);
+        let rows = all.objects("/a", AclFilter::User(3_000_000_000), &TrustIndex::default());
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].observation, rows[1].observation);
+        assert_eq!(rows[0].access, Access::Allowed);
+        assert_eq!(rows[1].access, Access::Denied);
+    }
+
+    #[test]
+    fn verify_logged_rule_ordinal_and_recheck_edited_policy() {
+        use fapolicy_rules::read::deserialize_rules_db;
+        let db = deserialize_rules_db("[10.rules]\n# policy\nallow perm=any all : all\n").unwrap();
+        let digest = policy_digest(&db).unwrap();
+        let mut observed = event("rule=1 dec=allow uid=0 exe=/bin/a : path=/x");
+        observed.policy_identity = Some(digest.clone());
+        let report = read::Import {
+            events: vec![observed],
+            ..Default::default()
+        };
+        let log = EventLog::from_report(report, &db);
+        let rows = log
+            .since(None)
+            .objects("/bin/a", AclFilter::User(0), &TrustIndex::default());
+        let link = rows[0].link.as_ref().unwrap();
+        assert_eq!(link.resolve(&db), Some(1));
+        let edited = deserialize_rules_db("[10.rules]\ndeny perm=any all : all\n").unwrap();
+        assert_eq!(link.resolve(&edited), None);
+        let policy = Policy::new(&db).unwrap();
+        for record in [
+            "rule=0 dec=allow",
+            "rule=2 dec=allow",
+            "rule=1 dec=no-opinion",
+            "rule=1 dec=deny reason=event-build",
+        ] {
+            let mut e = event(record);
+            e.policy_identity = Some(digest.clone());
+            assert!(policy.link(&e).is_none());
+        }
+        let mut unverified = event("rule=1 dec=allow");
+        assert!(policy.link(&unverified).is_none());
+        unverified.policy_identity = policy_digest(&edited);
+        assert!(policy.link(&unverified).is_none());
     }
 
     #[test]
@@ -618,7 +845,7 @@ pub(crate) mod tests {
         assert_eq!(objects.len(), 2);
         assert_eq!(objects[0].file, "/tmp/x.py");
         assert_eq!(objects[0].access, Access::Denied);
-        assert_eq!(objects[0].rule_id, 2);
+        assert_eq!(objects[0].rule_id, Some(2));
         assert_eq!(objects[1].perm, "execute");
         let wheel = all.objects("/usr/bin/bash", AclFilter::Group(10), &trust);
         assert_eq!(wheel.len(), 1);
@@ -627,8 +854,8 @@ pub(crate) mod tests {
     #[test]
     fn time_window_filters_timed_events_only() {
         let mut log = sample_log();
-        log.events[0].when = Some(100);
-        log.events[1].when = Some(200);
+        log.report.events[0].when = Some("1970-01-01T01:01:40+01:00".parse().unwrap());
+        log.report.events[1].when = Some("1970-01-01T00:03:20Z".parse().unwrap());
         let since = log.since(Some(150));
         let files: Vec<_> = since
             .subjects(AclFilter::User(0), &TrustIndex::default())
@@ -636,8 +863,9 @@ pub(crate) mod tests {
             .map(|s| (s.file, s.access))
             .collect();
         assert_eq!(files, vec![("/usr/bin/bash".to_string(), Access::Denied)]);
-        // untimed events stay
-        assert_eq!(since.users(&users()).len(), 2);
+        // Explicit absolute windows exclude records without a known instant.
+        assert_eq!(since.users(&users()).len(), 1);
+        assert_eq!(log.since(None).users(&users()).len(), 2);
     }
 
     #[test]
@@ -649,18 +877,18 @@ pub(crate) mod tests {
         assert_eq!(window.display(), "2 Days");
         assert_eq!(TimeWindow::default().display(), "1 Hour");
         assert_eq!(
-            window.since(&LogSource::Syslog, 1_000_000, -14400),
-            Some(1_000_000 - 14400 - 172_800)
+            window.since(&LogSource::Syslog, 1_000_000),
+            Some(1_000_000 - 172_800)
         );
         assert_eq!(
-            window.since(&LogSource::Audit, 1_000_000, -14400),
+            window.since(&LogSource::Audit, 1_000_000),
             Some(1_000_000 - 172_800)
         );
         let debug = LogSource::DebugLog {
             path: "/tmp/x".into(),
             from_profiler: false,
         };
-        assert_eq!(window.since(&debug, 1_000_000, 0), None);
+        assert_eq!(window.since(&debug, 1_000_000), None);
     }
 
     #[test]

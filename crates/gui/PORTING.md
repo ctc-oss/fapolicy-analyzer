@@ -1,37 +1,38 @@
-# fapolicy-gui: GTK4 port status
+# fapolicy-gui GTK4 port
 
-GTK4 / gtk4-rs replacement for the PyGObject UI in `fapolicy_analyzer/ui`.
-Ported so far: the **main window** (with the pieces it cannot run without), the
-**trust database admin page** (Tool > Trust) with background trust checks, the
-**session manager** (open/save/autosave/restore), **Deploy** (with keep-or-revert), the
-**rules admin page** (Tool > Rules, the default first page), the **config** and
-**trust filter** editors (Daemon > Config, Daemon > Trust Filter), **policy analysis**
-(Analyze > Syslog / Audit Log / Debug Log), the **profiler** (Tool > Profiler) and
-**cache stats** (Daemon > Cache Stats) and a built-in **help viewer** (Help > User
-Guide, F1). Everything in the Python UI is ported.
+**Checkpoint 1A · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
 
-## Building and running
+This is a development preview of the Rust UI for EL9 and EL10. Preserve the
+existing Python code, tests, Glade files, resources, translations, launchers,
+packages and PyO3 bindings. The existing Rust crates are read-only dependencies.
+The two GUIs must remain independently launchable.
 
-```sh
-# add "crates/gui" to [workspace] members in the top-level Cargo.toml
-cargo build -p fapolicy-gui                 # system paths (/etc/fapolicy-analyzer, ...)
-cargo build -p fapolicy-gui --features xdg  # per-user XDG paths for development
-cargo test  -p fapolicy-gui
+**Use only isolated, disposable data.** The inherited deployment path can report
+a successful Revert without restoring the original bytes. The profiler creates
+an event file that HEAD requires to be absent. Version 2 trust sessions are
+unsupported. Do not use this preview to deploy, profile or edit real sessions.
 
-# Run (with the Cache Stats page: --features stats)
-target/debug/fapolicy-analyzer-gui -vv
-```
+## Building and testing
 
-Build requirements: `gtk4-devel` (4.12 or newer), `dbus-devel`, plus what the other
-workspace crates already need. The `stat` command (coreutils) is used at runtime for the
-trust details and the analysis details panes. Rust 1.92: gtk4 0.11.5 and gtk-rs-core 0.22 declare
-`rust-version = 1.92`, which equals the rust-toolset in EL9.8 and EL10.2, so there is
-no headroom; pin gtk4 when EL lags.
+Place `crates/gui` beside the PR #1157 crates in a private workspace. Add it to
+that copy's workspace members. The checkpoint package includes separate locked
+build inputs, an isolated display harness and the test logs. Leave upstream
+`Cargo.toml` and `Cargo.lock` unchanged.
 
-Optional features mirror `fapolicy-pyo3`: `audit` (enables Analyze > Audit Log),
-`stats` (Daemon > Cache Stats), `xdg`.
+The GUI requires GTK 4.12 and declares Rust 1.92. This checkpoint used Rust 1.97.1,
+stock gtk4-rs 0.11.5 on EL10.3 libraries, and the supplied EL9-only GTK binding
+patch with system Pango 1.48.7. Checkpoint 1B will test native builds and Rust
+1.92. Use the matching lockfile and GTK override in the private build instructions.
+Native development prerequisites include GTK, D-Bus, audit/auparse, libclang
+and gettext. The detail panes use `stat` from coreutils.
 
-## What is ported
+`audit` enables the Audit Log action, `stats` the Cache Stats action and `xdg`
+per-user XDG paths. The current EL packages enable audit only. Test the defaults,
+audit only and all features. Run package-scoped format checks, Clippy, library and
+binary tests. Keep all live daemon, service bus, rules, reports and FIFO paths
+isolated in display tests.
+
+## Mapping from Python and PyO3
 
 | Python | Rust |
 |---|---|
@@ -70,8 +71,8 @@ Optional features mirror `fapolicy-pyo3`: `audit` (enables Analyze > Audit Log),
 | pyo3 `PyRule`, `to_vec`, `to_text`, `RuleChangeset.parse`, `reload_profiler_rules` | `src/rules/mod.rs` |
 | `policy_rules_admin_page.py` (+ glade), `Switcher` | `src/pages/analysis/mod.rs`, `resources/ui/policy_analysis_page.ui` |
 | `acl_list.py`, `subject_list.py`, `object_list.py` (on `searchable_list.py`) | `src/pages/analysis/list.rs` |
-| `time_select_dialog.py`, `time_format_config_dlg`, `trust_reconciliation_dialog.py`, `confirm_change_dialog.py` | `src/pages/analysis/dialogs.rs` |
-| pyo3 `EventLog` (`by_user`/`by_group`/`by_subject`/`subjects`/`begin`), `load_syslog`/`load_auditlog`/`load_debuglog`, event/user/group epics | `src/analysis/mod.rs` |
+| `time_select_dialog.py`, `trust_reconciliation_dialog.py`, `confirm_change_dialog.py` | `src/pages/analysis/dialogs.rs` |
+| PyO3 `EventLog`, import diagnostics, rule links and identity queries | `src/analysis/mod.rs` and `src/pages/analysis/mod.rs` |
 | list markup and colors (`_trust_markup`, `__markup`, `__colors`) | `src/analysis/markup.rs` |
 | `util/acl.py` (`id`, `getgrgid`), `util/fs.py` `stat` | `src/analysis/details.rs` |
 | `profiler_page.py` (+ glade) | `src/pages/profiler.rs`, `resources/ui/profiler_page.ui` |
@@ -81,15 +82,22 @@ Optional features mirror `fapolicy-pyo3`: `audit` (enables Analyze > Audit Log),
 | `profiler_reducer.py` | `src/store/profiler.rs` |
 | output markup (`handle_tick`, `display_log_output`) | `src/profiler/output.rs` |
 | `stats/stats_view_page.py` (+ glade) | `src/pages/stats/mod.rs`, `resources/ui/stats_page.ui` |
-| `stats/views.py` (matplotlib figures) | `src/pages/stats/chart.rs` (`StatsChart`), `src/stats/chart.rs` (scales) |
-| `stats_feature.py`, pyo3 `start_stat_stream`, `stats::read` | `src/stats/service.rs` (`StatsService`) |
+| `stats/views.py` (matplotlib figures) | `src/pages/stats/chart.rs` (`StatsChart`), `src/stats/chart.rs` (scales), `src/stats/series.rs` (samples and gaps) |
+| `stats_feature.py`, pyo3 `start_stat_stream`, `stats::read_reports` | `src/stats/service.rs` (`StatsService`) |
 | `stats_reducer.py`, pyo3 `Rec.summary` | `src/store/stats.rs`, `src/stats/mod.rs` |
 | `signal_flush_cache` | `pages::stats` (Flush) |
 | `help_browser.py` (WebKit2 window), `on_helpMenu_activate` | `src/help/window.rs` (`HelpWindow`), `src/help/mod.rs` |
 | (WebKit's HTML rendering) | `src/help/html.rs` (tokenizer), `src/help/document.rs` (text layout) |
 | `help/unavailable.html` | `resources/help/unavailable.html` (embedded) |
 
-Behavior kept: menu sensitivity rules (root/PROF_UI_ENABLE/`/tmp/prof_ui_enable` for the
+## Inherited screens and controls
+
+The following descriptions document the recovered implementation. Earlier timing
+figures and tests are historical. Current screen validation in 1A covers Cache
+Stats and the syslog identity view. Changes to deployment and profiling remain
+separate checkpoints.
+
+The main window uses menu sensitivity rules (root/PROF_UI_ENABLE/`/tmp/prof_ui_enable` for the
 profiler, audit/stats features, daemon start/stop by status and root), `*` title marker
 while changesets are undeployed, Deploy enabled only when dirty, unapplied-changes prompt
 on close/quit, unsaved-page prompt on navigation, 5 s auto-dismiss toast (errors persist),
@@ -105,30 +113,14 @@ pending deletes listed as plain rows; confirm before untrusting files missing on
 whitespace paths rejected from Add File with the same warning; ancillary re-check whenever
 changes are applied.
 
-Session behavior kept: the file format is unchanged (JSON array of `{"data", "type"}`
-records; byte-identical to Python's output, verified against a Python-written file), so
-sessions and autosaves move freely between the two UIs; `-a` autosaves on every change
-to `<basename>_<YYYYmmdd_HHMMSS_ffffff>.json` (basename from `-s`, default
-`<state dir>/fapolicy-analyzer.tmp`), keeping the newest `-c` (default 2); a normal exit
-removes all autosave files, so they only survive a crash; at startup a prior session is
-offered for restore (newest file that loads); Session > Open layers a session file's
-changes on top of the current ones; Session > Save writes to the last opened/saved file.
+The session manager supports the legacy changeset array and autosave rotation.
+Byte equivalence for Unicode, ordered version 2 trust edits, repeated paths and
+explicit destinations must be established at 2A. Keep real sessions away from
+this build.
 
-Deploy behavior kept: unsaved-page warning first (via `Page::unsaved_changes`);
-confirmation listing trust adds/deletes and "N additions and M removals made" for
-rules, daemon config and trust filter, with a details view for each; optional
-"Save As..." archive; automatic pre-deploy backup of `/var/lib/fapolicyd/` and
-`/etc/fapolicyd/` (or the paths in `<config dir>/fapolicy_backup_manifest.txt`) to
-`<state dir>/Fapolicyd_Backup_<timestamp>.tgz`, newest three kept, failure only
-logged; fapolicyd stopped (15 s wait), configuration written, fapolicyd started
-(15 s wait), or just written when it is not running; then "Keep these changes?" with
-a 30 s countdown: Yes makes the deployed state the checkpoint, No / close / timeout
-redeploys the checkpoint and puts the changes back as pending.
-
-Tested end to end against a fake `org.freedesktop.systemd1` on a private bus
-(`DBUS_SYSTEM_BUS_ADDRESS`): stop/start order, files written, backup contents (taken
-before the write), revert restoring the files byte for byte, keep, and the error path
-(no systemd: nothing written, changes stay pending).
+The Deploy dialog offers a preview, optional archive and a 30-second countdown.
+Keep the controls isolated until checkpoint 3A switches to the service-aware
+backend transaction and tests Keep, timeout, close and Revert.
 
 Rules page behavior kept: editor and Rules View tabs with the Status Information pane
 below; tab reads "Rules Editor *" while the text differs from the saved rules; toolbar
@@ -155,89 +147,57 @@ away or deploying with unsaved edits uses the config text for both pages, as Pyt
 Saves are normal `DaemonConfig` / `TrustFilter` changesets, so sessions and Deploy
 (Config Details / Filter Details) already cover them.
 
-Policy analysis behavior kept: user/group, subject and object panes with details below
-each; users first as the primary pane, the switch button on the primary lists swaps
-the panes and clears the selections; the secondary lists fill from the primary
-selection, objects from the last selected subject and the selected user or group;
-User/Group tab switch drops the other tab's selection; selections survive refreshes
-where the rows still exist; same columns, markup, colors and tooltips ("ST / AT / U",
-"A / P / D", Rule, Perm); counts "N users", "N files"; details show `id`-style user
-fields, group fields and `stat` of the last selected file; double click or "Reconcile
-File" opens "Trust Reconsiliation" with Trust / Untrust as in Python; several rows give
-"Trust Files" or "Untrust Files" with "Confirm Trust Changes"; "Go To Rule" opens the
-rules page on that rule; toolbar Refresh plus Time (syslog, audit) or Open File (debug
-log); "Showing events since 1 Hour" with the time dialog, preceded by "Syslog Format
-Check" when events have no time; load failures show the Python parse error toast.
+## Policy analysis at 1A
 
-Profiler behavior kept: Execute File / Arguments / Run as User / Working Directory /
-Environment Variables; toolbar Start, Stop, Analyze (opens the debug-log analysis of
-the run's fapolicyd events) and Clear with the Python sensitivities; argument checks
-with the Python messages, reported together in one "Invalid Profiler Session
-argument(s)" toast; `$USER` / `$HOME` expansion in arguments, directory and
-environment; `PATH` in the environment expanded (`$PATH`, empty and `.` entries, `..`)
-and used to find a relative executable; the working directory defaults to the user's
-home; logs in `/var/tmp/.fapa<epoch>.{events,stdout,stderr}`; fapolicyd stopped for the
-run and started again after; "Profiler starting...", "pid: Executing cmd 0:00:05",
-"Profiler terminating..." with a dot per second, then the Target fields and the three
-logs; "Failed to initialize profiler backend." / "Failed to execute profiling
-target."; the form comes back when the page is reopened; the rules page's
-"Apply to Profiler" is enabled while a run is active (and the rules are saved).
+The worker uses the backend importers for syslog, audit and debug files. The
+model retains all parsed observations, including both logged trust values, raw
+records, timestamps, permissive state, policy identity and partial decisions.
+Rejected and ignored counts and sampled diagnostics stay with the report.
+The identity view lists the observed users and groups, including numeric IDs
+without a local account. It applies a single absolute cutoff before aggregating
+access. The time limit defaults on for audit and off for syslog. Untimed records
+remain available when the limit is off.
 
-Tested end to end with the fake systemd and a fake `/usr/sbin/fapolicyd` script:
-fapolicyd stop / start around each run, uid, gid, working directory and environment of
-the target, Stop, leaving and reopening the page mid-run, Analyze, and quitting the app
-mid-run (fapolicyd is started again before the process exits).
+Each repeated object observation has its own selection key. Bulk trust prompts
+count each selected path once. Go To Rule needs a matching policy digest and a
+valid ordinal. The handler rechecks the current draft before navigation and
+rejects stale links. Fallback and unknown decisions cannot masquerade as
+denials. Current inventory is independent of logged trust.
 
-### Profiler: deliberate differences
+The identity panes still require the keys they group by. The imported count
+includes observations missing those keys. Checkpoint 4A adds the separate All
+Events view, raw-record search and login-ID filtering. The current UI shows
+counts and sampled problems in the identity view. File metadata and account
+details continue to use the recovered GTK4 controls.
 
-- **The run belongs to the application**, not the page, and its state is in the store,
-  so leaving the page keeps the output and the Stop button working.
-- **Quitting during a run stops it and waits** (up to 30 s) for the profiling
-  instance to stop and fapolicyd to start again; Python exited and left both behind.
-- **Target output goes straight to the log files.** Python piped stdout/stderr and only
-  read them after the target exited, so a target writing more than a pipe buffer hung.
-- **The target runs with the user's primary group** as well as the uid; Python only
-  set the uid, so the target kept root's gid. Supplementary groups are dropped by
-  `std::process::Command` in both.
-- The executable found during validation (absolute path) is what runs; Python validated
-  one lookup and let the child's own `PATH` lookup run the target.
-- "Run as User" also accepts a numeric uid (the backend accepted it, the check did not).
-- Environment values may contain `=`; `expand_path` handles `:.:` (Python inserted a
-  literal `f:` there).
-- A missing `/usr/sbin/fapolicyd` is reported as "Failed to initialize profiler
-  backend." instead of a panic in a background thread; failed runs show their logs but
-  cannot be analyzed.
-- The form is insensitive while a run is active.
-- Each log shown in the output is capped at 1 MiB, with a note pointing at the file.
-- The output escapes the command line in the progress line (Python inserted it into
-  markup unescaped).
+## Cache Stats at 1A
 
-Cache stats behavior kept: the report text (same lines as `Rec.summary()`), charts
-"Object Cache" and "Subject Cache" (Hits / Misses), "Slots Used" (Object / Subjects)
-and "Cache Evictions" (Object / Subject) over the last five minutes with no time
-labels, matplotlib's first two line colors, the toolbar's Flush ("Flush Cache") writing
-command 2 to fapolicyd's FIFO, and the stream started once and kept until exit (so the
-history survives leaving the page). Built only with the `stats` feature, like the menu.
+The application starts one backend `read_reports` stream on first use. It reads
+both `/run/fapolicyd/fapolicyd.state` and `/run/fapolicyd/fapolicyd.metrics`.
+The backend handles legacy combined reports, missing and replaced files,
+independent timestamps, reset detection and the five-minute window. Each store
+update replaces the summary and both timelines together. Pending callbacks
+are ignored after shutdown. A watcher error preserves the last readable sample
+and allows a later page open to retry.
 
-Tested with a script rewriting `/var/run/fapolicyd/fapolicyd.state` every second
-(file missing at first, then appearing), Flush against a FIFO with and without a
-reader, and leaving and reopening the page.
+The report matches the PyO3 summary. Missing counters show an em dash. A count
+without a percentage remains a count. Per-worker capacities and totals are
+separate. The GTK4 charts use Cairo and Pango. Hits, misses and evictions use
+the metrics clock, while slot usage follows the state clock. Markers show
+isolated measurements. Gaps and dashed reset boundaries prevent false lines.
+Exact 64-bit counts are retained until conversion to drawing coordinates.
+Flush reports submission without claiming activation.
 
-### Cache stats: deliberate differences
+**Deliberate difference.** The spec keeps the stream alive across navigation.
+The Python UI at PR #1157 stops it after the last viewer closes. Returning to
+Cache Stats here includes samples received while another page was visible.
+The chart legend is placed above the plot to leave isolated points visible.
 
-- **No matplotlib.** The charts are a small GTK widget (cairo lines, Pango text),
-  autoscaled with "nice" ticks; text and grid follow the theme.
-- **The state file is polled** once a second by modification time instead of watched
-  with inotify. Python's watcher panicked (silently, on its thread) when the file did
-  not exist yet, and its loop only saw the stop flag after another change. A missing or
-  unreadable file is shown in the report pane until the first good read, with a hint
-  about `do_stat_report`.
-- The current report is shown right away; Python waited for the next file change.
-- A report that fails to parse (e.g. read mid-write) is skipped instead of panicking.
-- Flush runs on a worker: opening the FIFO blocks until fapolicyd reads it, which froze
-  the Python UI. A failure shows "Failed to flush the fapolicyd cache." (new msgid).
-- The time series are rebuilt from samples here, so `trust_db_pages_in_use` is right;
-  `RecTs` in fapolicy-daemon records the max pages under that name.
+## Other inherited behavior
+
+The profiler page contains a command form, log viewer and Stop and Analyze
+actions. The old backend call sequence is incompatible with HEAD. Checkpoint
+3B will adopt the backend-managed lifecycle before real runs are considered.
 
 Help viewer: the guide `help build` installs (`/usr/share/help/<lang>/fapolicy-analyzer/
 User-Guide.html`, or `help/C/User-Guide.html` in a checkout) is shown in a read-only
@@ -267,31 +227,7 @@ web link.
 - Images are scaled with gdk-pixbuf and `gdk::Texture::for_pixbuf`, which GTK 4.20
   deprecates; revisit if the GTK floor ever moves that far.
 
-### Policy analysis: deliberate differences
-
-- **Trust columns follow the trust checks**: statuses come from the store's check
-  results, so they update when checks finish or files are trusted, without re-reading
-  the log. Python re-read the log on every changeset change and only knew statuses
-  once the trust page had loaded.
-- **The log is read on a worker**, once per Refresh / Open File / time change; every
-  selection is an in-memory query. Python ran `analyze()` per selection, per subject.
-- **Audit times are not shifted** by the local UTC offset. Python added the offset for
-  every log, which is right for syslog (local wall-clock times read as UTC) but moved
-  the audit window by the offset. Debug logs carry no times and are not filtered.
-- Subject access (A / P / D) counts only events inside the time window.
-- Events without an executable subject or a path object are skipped and logged;
-  the Rust analysis behind the Python UI panicked on them.
-- User details come from the loaded user and group lists instead of running `id`
-  through a shell; `stat` runs without a shell.
-- Search filters as you type (Python filtered on Enter).
-- "Go To Rule" works on all three sources (Python wired it for debug logs only).
-- The time amount is a spin button (1 to 365); Python's entry crashed on non-numbers.
-- The reconciliation dialog shows the file's `stat` and hash in the background.
-- Pane sizes are fixed starting positions in the template instead of the main window's
-  `resize_analysis_page` (which swapped width and height).
-- New: when the panes swap, each keeps its width.
-
-### Config and trust filter pages: deliberate differences
+### Config and trust filter pages in the recovered GUI
 
 - Same editor as the rules page (no GtkSourceView): `fapolicyd-config.lang` keys are
   underlined and `=` is bold, `#` comments are gray italic. The key color is left to the
@@ -367,92 +303,29 @@ web link.
   draw on GTK 4.14; it is now a gradient overlay, shared with the analysis lists.)
 
 
-## Missing connections
+## Known issues and next steps
 
-None: every page and the help viewer are ported and there are no `todo!()` sites left.
-The `--skip-unported` development flag is gone with them.
+- **1B** — Build and test in clean EL9 and EL10 guests. Verify the compiler
+  floor, GTK dependencies and offline sources. Recheck the historical
+  `gtk_widget_unparent` warning on Ctrl+Q and fallback toolbar icons on EL10.
+- **2A and 2B** — Preserve ordered trust operations, source identity, complete
+  diagnostics and original editor text. The backend now exposes
+  `try_apply_trust_changes`, `DB::text()` and target-aware validation.
+  This checkpoint only updates two stale test expectations in these areas.
+- **3A and 3B** — Use `deploy_with_service` with explicit rollback. Let the
+  profiler create its own log and manage cancellation, reload and restoration.
+  Upstream now bounds FIFO writes and waits for daemon readiness.
+- **4A and 4B** — Complete event and administration workflows, Help, icon and
+  shortcut checks, file logging and translation extraction. Keep the existing
+  Python catalogs unchanged.
+- **5 and 6** — Measure scale and shutdown behavior. Package a separate Rust
+  preview with independent ownership using current target-specific EPEL
+  vendoring checks. Leave the existing default launcher intact.
 
-## Not ported yet
+## Development tests
 
-- **File logging**: Python logged to `<data dir>/fapolicy-analyzer.log` as well as stderr.
-  Only stderr (env_logger) is wired; `RUST_LOG` works for targeted filtering.
-- **`SU_OVERRIDE`** development override for daemon control.
-- **Translations**: templates and `strings.rs` reuse the Python msgids, so existing `.po`
-  files keep matching, but extraction must add `crates/gui/resources/ui/*.ui` and the Rust
-  sources. EL9's xgettext (0.21) has no Rust parser; extract `tr("...")` with
-  `xgettext --language=C --keyword=tr` or a small script. The About title msgid changed
-  ("Acccess" typo fixed).
-
-## Known issues outside this crate
-
-- `fapolicy_trust::ops::Changeset::apply` unwraps I/O errors, so adding a file that
-  disappears before the apply panics. The GUI applies on a worker thread and reports
-  "Error applying changes", but a `try_apply` returning `Result` would be cleaner.
-- `fapolicy_trust::filter` stores the error *kind* in `Line::Invalid` (e.g.
-  `NonAbsRootElement`) instead of the offending line, and `Display` prints it. Saving a
-  filter with an invalid line through "Confirm Config Save" therefore replaces that line
-  with the error name (Python behaves the same, through the same crate). Keeping the
-  source text in `Invalid` (and the kind as a separate field) would fix it.
-- `fapolicy_daemon::conf` never produces `Line::Duplicate`, so repeated keys are not
-  reported (the last one wins).
-- `fapolicy_analyzer::events::analysis::analyze` unwraps the subject executable and object
-  path, and the syslog date parser unwraps its numbers; the GUI does its own analysis
-  and reads logs on a worker, so a bad line can at worst fail the load with a toast.
-- `fapolicy_daemon::profiler::Profiler::deactivate` only restarts fapolicyd when the
-  profiling instance is still alive, so if that instance dies on its own the system
-  fapolicyd stays stopped. `Daemon::start` unwraps the spawn of `/usr/sbin/fapolicyd`
-  on its thread (the GUI checks the binary first). Both affect Python the same way.
-- `fapolicy_daemon::stats`: `read` unwraps the inotify watch and every parse and send
-  on its thread, `RecTs::add` pushes `trust_db_max_pages` into `trust_db_pages_in_use`,
-  and `Avg::reduce` sets `count` from `q_size` (and divides by zero with no samples).
-  The GUI only uses `stats::parse`.
-- `fapolicy_daemon::pipe` opens the FIFO with a blocking open, so any caller hangs while
-  fapolicyd is not reading it.
-- Memory: check results duplicate each entry's path and hash next to the system state's
-  trust DB (about 320 MB RSS with 150k system entries, before the page is opened; the page
-  adds about 25 MB). Sharing strings (`Arc<str>`) in `fapolicy-trust` would cut this.
-
-## Next steps
-
-1. **Workspace and packaging**: add `crates/gui` to the workspace; in the specs add
-   `BuildRequires: gtk4-devel`, build `-p fapolicy-gui --release`, install the binary as
-   `%{_sbindir}/fapolicy-analyzer` (or behind the existing `bin/fapolicy-analyzer` wrapper
-   during the transition), and run `lock2spec.py --epel 9` / `--epel 10` to see which
-   gtk-rs crates get vendored.
-2. ~~Session manager and changeset serialization~~ (done). New pages only need to emit
-   `Changeset` values through `operations::apply_changesets`; saving, autosave and
-   restore work for all four types already.
-3. ~~Trust database admin page~~ (done). Reuse its patterns: `TrustFileList` for other
-   searchable lists, `unparent_children` in every custom widget's `dispose`, store
-   selectors with a generation number for streamed results.
-4. ~~Rules admin page~~ (done).
-   ~~Config and trust filter pages~~ (done). `pages::editor::TextEditor` (syntax-tagged
-   TextView with line marks) and `pages::tree::{TreeList, status_nodes}` are shared by
-   all three editors.
-5. ~~Deploy operation~~ (done).
-6. ~~Policy analysis page~~ (done). `PageRequest::PolicyAnalysis(LogSource::DebugLog {
-   from_profiler: true, .. })` is ready for the profiler to hand its log over.
-7. ~~Profiler page~~ (done). ~~Stats page~~ (done).
-8. ~~Help viewer~~ (done, built-in).
-9. **Remove the Python UI**: drop `crates/pyo3`, maturin/uv and the python3-* Requires.
-
-## Dev tools
-
-`devtools/fake-systemd/run.sh` starts a private system bus with a fake
-`org.freedesktop.systemd1` that answers for `fapolicyd.service` (status, start, stop)
-and logs each call, so the daemon menu, status light and Deploy can be exercised
-without a real fapolicyd:
-
-```sh
-eval "$(crates/gui/devtools/fake-systemd/run.sh)"
-cargo run -p fapolicy-gui --features xdg -- -v
-cat "$FAKE_SYSTEMD_DIR/calls.log"; kill $FAKE_SYSTEMD_PIDS
-```
-
-`devtools/fake-fapolicyd/fapolicyd` stands in for `/usr/sbin/fapolicyd` on a machine
-without it (never where a real one is installed). With the fake systemd running and
-the script copied to `/usr/sbin/fapolicyd`, Tool > Profiler runs end to end as root:
-
-```sh
-sudo install -m 755 crates/gui/devtools/fake-fapolicyd/fapolicyd /usr/sbin/fapolicyd
-```
+The checkpoint bundle contains separate build scripts and an Xvfb harness
+using synthetic files, a private display and an unavailable service bus.
+The recovered `devtools/fake-systemd` and `devtools/fake-fapolicyd` helpers are
+for future disposable-guest integration tests. Never install them over live
+system files. No service operation is needed to run the model tests.

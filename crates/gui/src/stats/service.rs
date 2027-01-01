@@ -13,34 +13,21 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Watches fapolicyd's state file on a worker thread and feeds the store,
-//! replacing `stats::read` as used by `start_stat_stream`. Started the first time
-//! the stats page opens and kept running (with its history) until exit, as the
-//! Python stream was.
-//!
-//! The file is polled once a second by modification time instead of through
-//! inotify: it also works when the file appears later (the Python watcher panicked
-//! if it was missing), and the worker can always see its stop flag.
+//! Start one report stream the first time Cache Stats opens. The application
+//! owns it across page changes and signals cancellation on shutdown.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use fapolicy_daemon::stats::{parse, Rec};
+use fapolicy_daemon::stats::read_reports;
 use gtk::glib;
 
 use crate::store::{Action, StatsAction, Store};
-
-const POLL: Duration = Duration::from_secs(1);
-
-enum Message {
-    Sample(i64, Box<Rec>),
-    Unreadable(String),
-}
 
 struct Inner {
     store: Store,
@@ -51,11 +38,10 @@ struct Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
     }
 }
 
-/// Cheap to clone.
 #[derive(Clone)]
 pub struct StatsService(Rc<Inner>);
 
@@ -73,112 +59,176 @@ impl StatsService {
         &self.0.path
     }
 
-    /// Start watching (once).
     pub fn start(&self) {
         let inner = &self.0;
-        if inner.started.replace(true) {
+        if inner.stop.load(Ordering::Acquire) || inner.started.replace(true) {
             return;
         }
-        let (tx, rx) = async_channel::unbounded();
-        let path = inner.path.clone();
-        let stop = Arc::clone(&inner.stop);
-        let spawned = thread::Builder::new()
-            .name("stats".into())
-            .spawn(move || watch(&path, &stop, &tx));
-        if let Err(e) = spawned {
-            log::error!("failed to start the stats watcher: {e}");
-            inner.started.set(false);
-            return;
-        }
-        inner.store.dispatch(Action::Stats(StatsAction::Started));
+        let metrics = inner.path.with_extension("metrics");
+        let reports = match read_reports(
+            &inner.path.to_string_lossy(),
+            Some(&metrics.to_string_lossy()),
+            inner.stop.clone(),
+        ) {
+            Ok(rx) => rx,
+            Err(e) => {
+                inner.started.set(false);
+                inner
+                    .store
+                    .dispatch(Action::Stats(StatsAction::Failed(e.to_string())));
+                return;
+            }
+        };
 
-        let store = inner.store.clone();
+        inner.store.dispatch(Action::Stats(StatsAction::Started));
+        // read_reports does all file IO on its own worker. Its bounded channel
+        // carries a full history snapshot. Consume at most five per second.
+        let owner = Rc::downgrade(inner);
         glib::spawn_future_local(async move {
-            while let Ok(message) = rx.recv().await {
-                store.dispatch(Action::Stats(match message {
-                    Message::Sample(at, rec) => StatsAction::Sample { at, rec },
-                    Message::Unreadable(problem) => StatsAction::Unreadable(problem),
-                }));
+            while let Some(inner) = owner.upgrade() {
+                if inner.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                match reports.try_recv() {
+                    Ok(sample) => inner
+                        .store
+                        .dispatch(Action::Stats(StatsAction::Sample(Rc::new(sample)))),
+                    Err(TryRecvError::Empty) => {}
+                    Err(e @ TryRecvError::Disconnected) => {
+                        inner.started.set(false);
+                        inner
+                            .store
+                            .dispatch(Action::Stats(StatsAction::Failed(e.to_string())));
+                        break;
+                    }
+                }
+                drop(inner);
+                glib::timeout_future(Duration::from_millis(200)).await;
             }
         });
     }
 
-    /// Stop the watcher (application exit).
+    /// Terminal for this service. Ignore even a queued sample after shutdown.
     pub fn shutdown(&self) {
-        self.0.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default()
-}
-
-/// Read the file whenever its modification time changes; report problems once
-/// until they change.
-fn watch(path: &Path, stop: &AtomicBool, tx: &async_channel::Sender<Message>) {
-    let mut last_modified = None;
-    let mut last_problem: Option<String> = None;
-    while !stop.load(Ordering::Relaxed) {
-        let result = path
-            .metadata()
-            .and_then(|m| m.modified())
-            .map_err(|e| format!("{}: {e}", path.display()));
-        let message = match result {
-            Ok(modified) if Some(modified) == last_modified => None,
-            Ok(modified) => match parse(&path.to_string_lossy()) {
-                Ok(rec) => {
-                    last_modified = Some(modified);
-                    last_problem = None;
-                    Some(Message::Sample(now(), Box::new(rec)))
-                }
-                // fapolicyd may be mid-write; try again next round
-                Err(e) => Some(Message::Unreadable(format!("{}: {e}", path.display()))),
-            },
-            Err(problem) => Some(Message::Unreadable(problem)),
-        };
-        match message {
-            Some(Message::Unreadable(problem)) if last_problem.as_ref() == Some(&problem) => {}
-            Some(message) => {
-                if let Message::Unreadable(problem) = &message {
-                    last_problem = Some(problem.clone());
-                }
-                if tx.send_blocking(message).is_err() {
-                    return;
-                }
-            }
-            None => {}
+        if !self.0.stop.swap(true, Ordering::AcqRel) && self.0.started.replace(false) {
+            self.0.store.dispatch(Action::Stats(StatsAction::Stopped));
         }
-        thread::sleep(POLL);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fapolicy_daemon::stats::{Rec, RecTs};
+    use std::fs;
+    use std::time::{Instant, SystemTime};
+
+    fn replace(path: &Path, report: &str, mtime: u64) {
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, report).unwrap();
+        fs::File::open(&tmp)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(mtime))
+            .unwrap();
+        fs::rename(tmp, path).unwrap();
+    }
+
+    async fn sample(store: &Store, n: u64) -> Rc<(Rec, RecTs)> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while store.state().stats.samples < n {
+            assert!(
+                Instant::now() < deadline,
+                "Missing sample {n}, {:?}",
+                store.state().stats
+            );
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
+        assert_eq!(store.state().stats.samples, n);
+        store.state().stats.history.clone().unwrap()
+    }
 
     #[test]
     fn reports_missing_then_samples() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("fapolicyd.state");
-        let (tx, rx) = async_channel::unbounded();
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker = {
-            let (path, stop) = (path.clone(), Arc::clone(&stop));
-            thread::spawn(move || watch(&path, &stop, &tx))
-        };
-        assert!(matches!(rx.recv_blocking(), Ok(Message::Unreadable(_))));
-        std::fs::write(&path, "q_size: 640\nObject hits: 12\n").expect("write");
-        match rx.recv_blocking() {
-            Ok(Message::Sample(_, rec)) => {
-                assert_eq!(rec.q_size, 640);
-                assert_eq!(rec.object_hits, 12);
-            }
-            _ => panic!("expected a sample"),
-        }
-        stop.store(true, Ordering::Relaxed);
-        worker.join().expect("join");
+        glib::MainContext::new().block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("fapolicyd.state");
+            let store = Store::new();
+            let service = StatsService::new(&store, &path);
+            service.start();
+            assert!(sample(&store, 1).await.0.error.is_some());
+
+            service.clone().start();
+            replace(&path, "q_size: 640\nObject hits: 12\n", 100);
+            let report = sample(&store, 2).await;
+            assert_eq!(report.0.error, None);
+            assert_eq!(report.0.q_size, Some(640));
+            assert_eq!(report.0.object_hits, Some(12));
+            assert_eq!(report.1.timestamps, report.1.state_timestamps);
+
+            service.shutdown();
+            service.start();
+            replace(&path, "Object hits: 20\n", 200);
+            glib::timeout_future(Duration::from_millis(400)).await;
+            assert!(!store.state().stats.running);
+            assert_eq!(store.state().stats.samples, 2);
+        });
+    }
+
+    #[test]
+    fn split_reports_replacement_resets_recovery_and_legacy_precedence() {
+        glib::MainContext::new().block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let state = dir.path().join("fapolicyd.state");
+            let metrics = dir.path().join("fapolicyd.metrics");
+            let store = Store::new();
+            let service = StatsService::new(&store, &state);
+            replace(
+                &state,
+                "decision_threads: 2\nPer worker Object cache size: 100\nObject slots in use: 12\n",
+                100,
+            );
+            replace(
+                &metrics,
+                "Object hits: 3000000000\nDecision worker 0 Object hits: 2\n",
+                200,
+            );
+            service.start();
+            let first = sample(&store, 1).await;
+            assert_eq!(first.1.object_cache_size, [Some(200)]);
+            assert_eq!(first.1.object_hits, [Some(3_000_000_000)]);
+            assert_eq!(first.1.state_timestamps, [100.0]);
+            assert_eq!(first.1.timestamps, [200.0]);
+
+            replace(&metrics, "Object hits: 0\n", 300);
+            let reset = sample(&store, 2).await;
+            assert_eq!(reset.1.object_hits, [Some(3_000_000_000), Some(0)]);
+            assert_eq!(reset.1.resets, [false, true]);
+            assert_eq!(reset.1.state_timestamps, [100.0]);
+
+            fs::remove_file(&metrics).unwrap();
+            let missing = sample(&store, 3).await;
+            assert!(missing
+                .0
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("fapolicyd.metrics"));
+            assert_eq!(missing.0.object_hits, None);
+            assert_eq!(missing.1.object_hits.last(), Some(&None));
+            assert_eq!(missing.1.object_slots_in_use, [Some(12)]);
+
+            replace(&metrics, "Object hits: 99\n", 400);
+            let recovered = sample(&store, 4).await;
+            assert_eq!(recovered.0.error, None);
+            assert_eq!(recovered.0.object_hits, Some(99));
+
+            replace(&state, "Object hits: 4\nObject slots in use: 6\n", 500);
+            let legacy = sample(&store, 5).await;
+            assert_eq!(legacy.0.object_hits, Some(4));
+            assert_eq!(legacy.1.state_timestamps, [100.0, 500.0]);
+            assert_eq!(legacy.1.timestamps.last(), Some(&500.0));
+            assert_eq!(legacy.1.object_slots_in_use, [Some(12), Some(6)]);
+            service.shutdown();
+        });
     }
 }

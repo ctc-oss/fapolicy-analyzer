@@ -83,7 +83,7 @@ impl RowData {
         match self {
             RowData::Acl(acl) => acl.id.to_string(),
             RowData::Subject(row, _) => row.file.clone(),
-            RowData::Object(row, _) => row.file.clone(),
+            RowData::Object(row, _) => format!("{} {}", row.observation, row.file),
         }
     }
 
@@ -414,7 +414,8 @@ impl AnalysisList {
                 false,
                 |label, data| {
                     if let RowData::Object(row, _) = data {
-                        label.set_text(&row.rule_id.to_string());
+                        label
+                            .set_text(&row.rule_id.map_or_else(|| "—".into(), |id| id.to_string()));
                     }
                     label.set_xalign(0.5);
                     label.set_css_classes(&["trust-cell", "trust-status"]);
@@ -706,6 +707,25 @@ fn compare_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_object_rows_have_distinct_selection_keys() {
+        use crate::analysis::{Access, FileTrust};
+        let observation = |index| {
+            RowData::object(ObjectRow {
+                observation: index,
+                file: "/same path".into(),
+                trust: FileTrust::UNKNOWN,
+                access: Access::Unknown,
+                perm: "?".into(),
+                rule_id: None,
+                link: None,
+            })
+        };
+        let (first, second) = (observation(0), observation(1));
+        assert_ne!(first.key(), second.key());
+        assert_eq!(first.file(), second.file());
+    }
 
     #[test]
     fn counts() {

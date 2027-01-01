@@ -13,156 +13,142 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! fapolicyd cache statistics, replacing `start_stat_stream` / `Rec.summary` in
-//! fapolicy-pyo3 and `stats_feature.py`. The daemon's state file is parsed with
-//! `fapolicy_daemon::stats::parse`; samples are kept for five minutes, like the
-//! `Db` behind the Python stream.
+//! Cache reports from fapolicyd. The daemon crate owns the report parser,
+//! the state and metrics timelines, and the five-minute retention window.
 
 pub mod chart;
+pub mod series;
 pub mod service;
 
-use std::collections::VecDeque;
-
-use fapolicy_daemon::stats::Rec;
+use fapolicy_daemon::stats::{Rec, Usage};
 
 pub use service::StatsService;
 
-/// The report fapolicyd writes (with `do_stat_report = 1`).
-pub const STATE_FILE: &str = "/var/run/fapolicyd/fapolicyd.state";
-/// How long samples are kept (`ttl` in `stats::read`).
-pub const HISTORY_SECONDS: i64 = 300;
+pub const STATE_FILE: &str = "/run/fapolicyd/fapolicyd.state";
 
-/// `Rec.summary()`: the report as the Python page printed it.
-pub fn summary(rec: &Rec) -> String {
-    [
-        format!("q_size: {}", rec.q_size),
-        format!(
-            "Inter-thread max queue depth: {}",
-            rec.inter_thread_max_queue_depth
-        ),
-        format!("Allowed accesses: {}", rec.allowed_accesses),
-        format!("Denied accesses: {}", rec.denied_accesses),
-        format!("Trust database max pages: {}", rec.trust_db_max_pages),
-        format!(
-            "Trust database pages in use: {} ({}%)",
-            rec.trust_db_pages_in_use.0, rec.trust_db_pages_in_use.1
-        ),
-        format!("Subject cache size: {}", rec.subject_cache_size),
-        format!(
-            "Subject slots in use: {} ({}%)",
-            rec.subject_slots_in_use.0, rec.subject_slots_in_use.1
-        ),
-        format!("Subject hits: {}", rec.subject_hits),
-        format!("Subject misses: {}", rec.subject_misses),
-        format!(
-            "Subject evictions: {} ({}%)",
-            rec.subject_evictions.0, rec.subject_evictions.1
-        ),
-        format!("Object cache size: {}", rec.object_cache_size),
-        format!(
-            "Object slots in use: {} ({}%)",
-            rec.object_slots_in_use.0, rec.object_slots_in_use.1
-        ),
-        format!("Object hits: {}", rec.object_hits),
-        format!("Object misses: {}", rec.object_misses),
-        format!(
-            "Object evictions: {} ({}%)",
-            rec.object_evictions.0, rec.object_evictions.1
-        ),
-    ]
-    .join("\n")
+fn count(value: Option<u64>) -> String {
+    value.map_or_else(|| "—".to_owned(), |n| n.to_string())
 }
 
-/// Samples of the last [`HISTORY_SECONDS`], oldest first.
-#[derive(Debug, Clone, Default)]
-pub struct History(VecDeque<(i64, Rec)>);
-
-impl History {
-    /// Add a sample taken at `at` (seconds since the epoch) and drop old ones.
-    pub fn push(&mut self, at: i64, rec: Rec) {
-        self.0.push_back((at, rec));
-        while self
-            .0
-            .front()
-            .is_some_and(|(t, _)| at - t >= HISTORY_SECONDS)
-        {
-            self.0.pop_front();
-        }
+fn usage(value: Option<Usage>) -> String {
+    match value {
+        Some((n, Some(pct))) => format!("{n} ({pct}%)"),
+        Some((n, None)) => n.to_string(),
+        None => "—".to_owned(),
     }
+}
 
-    pub fn latest(&self) -> Option<&Rec> {
-        self.0.back().map(|(_, rec)| rec)
+/// Match PyO3's Rec.summary(). A missing report can coexist with valid data
+/// from the other file, so include its error alongside the available values.
+pub fn summary(rec: &Rec) -> String {
+    let scope = if rec.per_worker { "Per worker " } else { "" };
+    let mut lines = vec![
+        format!("Decision threads: {}", count(rec.decision_threads)),
+        format!("{scope}q_size: {}", count(rec.q_size)),
+        format!(
+            "Inter-thread max queue depth: {}",
+            count(rec.inter_thread_max_queue_depth)
+        ),
+        format!("Allowed accesses: {}", count(rec.allowed_accesses)),
+        format!("Denied accesses: {}", count(rec.denied_accesses)),
+        format!(
+            "Trust database max pages: {}",
+            count(rec.trust_db_max_pages)
+        ),
+        format!(
+            "Trust database pages in use: {}",
+            usage(rec.trust_db_pages_in_use)
+        ),
+        format!(
+            "{scope}Subject cache size: {}",
+            count(rec.subject_cache_size)
+        ),
+        format!("Subject slots in use: {}", usage(rec.subject_slots_in_use)),
+        format!("Subject hits: {}", count(rec.subject_hits)),
+        format!("Subject misses: {}", count(rec.subject_misses)),
+        format!("Subject evictions: {}", usage(rec.subject_evictions)),
+        format!("{scope}Object cache size: {}", count(rec.object_cache_size)),
+        format!("Object slots in use: {}", usage(rec.object_slots_in_use)),
+        format!("Object hits: {}", count(rec.object_hits)),
+        format!("Object misses: {}", count(rec.object_misses)),
+        format!("Object evictions: {}", usage(rec.object_evictions)),
+    ];
+    if rec.per_worker {
+        lines.push(format!(
+            "Total Subject cache size: {}",
+            count(rec.total_capacity(rec.subject_cache_size))
+        ));
+        lines.push(format!(
+            "Total Object cache size: {}",
+            count(rec.total_capacity(rec.object_cache_size))
+        ));
     }
-
-    pub fn len(&self) -> usize {
-        self.0.len()
+    if let Some(reset) = &rec.last_metrics_reset {
+        lines.push(format!("Last metrics reset: {reset}"));
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+    if let Some(error) = &rec.error {
+        lines.push(error.clone());
     }
-
-    /// One value over time, as chart points.
-    pub fn series(&self, value: impl Fn(&Rec) -> i32) -> Vec<(f64, f64)> {
-        self.0
-            .iter()
-            .map(|(t, rec)| (*t as f64, f64::from(value(rec))))
-            .collect()
-    }
+    lines.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const REPORT: &str = "Permissive: false
-q_size: 640
-Inter-thread max queue depth: 3
-Allowed accesses: 1200
-Denied accesses: 4
-Trust database max pages: 14848
-Trust database pages in use: 9542 (64%)
-
-Subject cache size: 1549
-Subject slots in use: 1549 (100%)
-Subject hits: 1173
-Subject misses: 40
-Subject evictions: 28 (2%)
-
-Object cache size: 8191
-Object slots in use: 750 (9%)
-Object hits: 2000
-Object misses: 777
-Object evictions: 0 (0%)
-";
-
-    fn rec() -> Rec {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("fapolicyd.state");
-        std::fs::write(&path, REPORT).expect("write");
-        fapolicy_daemon::stats::parse(path.to_str().expect("utf-8")).expect("parse")
-    }
-
     #[test]
     fn summary_matches_python() {
-        let text = summary(&rec());
-        assert!(text.starts_with("q_size: 640\nInter-thread max queue depth: 3\n"));
-        assert!(text.contains("\nSubject slots in use: 1549 (100%)\n"));
-        assert!(text.ends_with("Object evictions: 0 (0%)"));
-        assert_eq!(text.lines().count(), 16);
+        let rec = Rec {
+            q_size: Some(640),
+            inter_thread_max_queue_depth: Some(3),
+            allowed_accesses: Some(u64::MAX),
+            denied_accesses: Some(0),
+            subject_slots_in_use: Some((1549, Some(100.0))),
+            subject_evictions: Some((9, None)),
+            object_hits: Some(3_000_000_000),
+            object_evictions: Some((0, Some(0.0))),
+            ..Rec::default()
+        };
+        assert_eq!(
+            summary(&rec),
+            "Decision threads: —
+q_size: 640
+Inter-thread max queue depth: 3
+Allowed accesses: 18446744073709551615
+Denied accesses: 0
+Trust database max pages: —
+Trust database pages in use: —
+Subject cache size: —
+Subject slots in use: 1549 (100%)
+Subject hits: —
+Subject misses: —
+Subject evictions: 9
+Object cache size: —
+Object slots in use: —
+Object hits: 3000000000
+Object misses: —
+Object evictions: 0 (0%)"
+        );
     }
 
     #[test]
-    fn history_keeps_five_minutes() {
-        let mut history = History::default();
-        let mut r = rec();
-        for t in 0..400 {
-            r.object_hits = t;
-            history.push(i64::from(t), r.clone());
-        }
-        assert_eq!(history.len(), 300);
-        let hits = history.series(|r| r.object_hits);
-        assert_eq!(hits.first(), Some(&(100.0, 100.0)));
-        assert_eq!(history.latest().map(|r| r.object_hits), Some(399));
+    fn worker_capacities_and_partial_reports() {
+        let rec = Rec {
+            per_worker: true,
+            decision_threads: Some(2),
+            q_size: Some(800),
+            subject_cache_size: Some(4099),
+            object_cache_size: Some(u64::MAX),
+            subject_slots_in_use: Some((41, Some(0.5))),
+            last_metrics_reset: Some("never".into()),
+            error: Some("missing report".into()),
+            ..Rec::default()
+        };
+        let text = summary(&rec);
+        assert!(text.starts_with("Decision threads: 2\nPer worker q_size: 800\n"));
+        assert!(
+            text.contains("Per worker Subject cache size: 4099\nSubject slots in use: 41 (0.5%)")
+        );
+        assert!(text.ends_with("Total Subject cache size: 8198\nTotal Object cache size: —\nLast metrics reset: never\nmissing report"));
     }
 }

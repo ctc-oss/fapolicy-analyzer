@@ -124,7 +124,9 @@ mod tests {
         assert_eq!(trusted.status, TrustStatus::Trusted);
         assert!(trusted.last_modified().is_some());
 
-        let changed = check(&trust(&path, 5, "0000"));
+        // HEAD rejects a malformed digest before comparing the file.
+        assert_eq!(check(&trust(&path, 5, "0000")).status, TrustStatus::Unknown);
+        let changed = check(&trust(&path, 5, &"0".repeat(64)));
         assert_eq!(changed.status, TrustStatus::Discrepancy);
         assert_eq!(changed.actual.map(|a| a.hash), Some(hash.to_string()));
     }

@@ -15,16 +15,16 @@
 
 //! Cache statistics state, replacing `stats_reducer.py`.
 
-use fapolicy_daemon::stats::Rec;
+use std::rc::Rc;
 
-use crate::stats::History;
+use fapolicy_daemon::stats::{Rec, RecTs};
 
 #[derive(Debug, Clone, Default)]
 pub struct StatsState {
-    /// The state file watcher has been started.
     pub running: bool,
-    pub history: History,
-    /// Why the state file could not be read, until the next good sample.
+    /// The latest report and the corresponding five-minute timelines.
+    pub history: Option<Rc<(Rec, RecTs)>>,
+    /// A watcher failure. Recoverable report errors travel in Rec.error.
     pub problem: Option<String>,
     /// Bumped per sample, for cheap change detection.
     pub samples: u64,
@@ -33,46 +33,88 @@ pub struct StatsState {
 #[derive(Debug)]
 pub enum StatsAction {
     Started,
-    /// A new report, taken at `at` (seconds since the epoch).
-    Sample {
-        at: i64,
-        rec: Box<Rec>,
-    },
-    Unreadable(String),
+    Sample(Rc<(Rec, RecTs)>),
+    Failed(String),
+    Stopped,
 }
 
 pub fn reduce(state: &mut StatsState, action: StatsAction) {
     match action {
         StatsAction::Started => state.running = true,
-        StatsAction::Sample { at, rec } => {
-            state.history.push(at, *rec);
+        StatsAction::Sample(sample) if state.running => {
+            state.history = Some(sample);
             state.problem = None;
             state.samples += 1;
         }
-        StatsAction::Unreadable(problem) => state.problem = Some(problem),
+        StatsAction::Sample(_) => {}
+        StatsAction::Failed(problem) => {
+            state.running = false;
+            state.problem = Some(problem);
+        }
+        StatsAction::Stopped => state.running = false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fapolicy_daemon::stats::Db;
+    use std::time::{Duration, SystemTime};
 
     #[test]
     fn samples_clear_problems() {
         let mut state = StatsState::default();
-        reduce(&mut state, StatsAction::Started);
-        reduce(&mut state, StatsAction::Unreadable("missing".into()));
+        reduce(&mut state, StatsAction::Failed("missing".into()));
         assert_eq!(state.problem.as_deref(), Some("missing"));
-        reduce(
-            &mut state,
-            StatsAction::Sample {
-                at: 1,
-                rec: Box::default(),
-            },
-        );
+        assert!(!state.running);
+        reduce(&mut state, StatsAction::Started);
+        let sample = Rc::new((Rec::default(), RecTs::default()));
+        reduce(&mut state, StatsAction::Sample(sample.clone()));
         assert!(state.running);
         assert_eq!(state.problem, None);
         assert_eq!(state.samples, 1);
-        assert_eq!(state.history.len(), 1);
+        assert!(Rc::ptr_eq(state.history.as_ref().unwrap(), &sample));
+
+        reduce(&mut state, StatsAction::Failed("disconnected".into()));
+        assert_eq!(state.problem.as_deref(), Some("disconnected"));
+        assert!(Rc::ptr_eq(state.history.as_ref().unwrap(), &sample));
+        reduce(&mut state, StatsAction::Started);
+        reduce(&mut state, StatsAction::Stopped);
+        reduce(&mut state, StatsAction::Sample(Rc::default()));
+        assert_eq!(state.samples, 1);
+        assert!(Rc::ptr_eq(state.history.as_ref().unwrap(), &sample));
+    }
+
+    #[test]
+    fn history_keeps_five_minutes() {
+        // The backend prunes relative to observation time. The store should
+        // replace that snapshot, never append to or retime its two timelines.
+        let mut state = StatsState::default();
+        reduce(&mut state, StatsAction::Started);
+        let mut db = Db::default();
+        let start = SystemTime::UNIX_EPOCH;
+        for t in 0..400 {
+            let rec = Rec {
+                object_hits: Some(t),
+                ..Rec::default()
+            };
+            db.pruned_insert(
+                start + Duration::from_secs(t),
+                Duration::from_secs(300),
+                rec.clone(),
+            );
+            if t == 0 || t == 399 {
+                reduce(
+                    &mut state,
+                    StatsAction::Sample(Rc::new((rec, db.ts(Duration::MAX)))),
+                );
+            }
+        }
+        let (rec, ts) = state.history.as_deref().unwrap();
+        assert_eq!(rec.object_hits, Some(399));
+        assert_eq!(ts.timestamps.len(), 300);
+        assert_eq!(ts.timestamps[0], 100.0);
+        assert_eq!(ts.object_hits[0], Some(100));
+        assert_eq!(ts.object_hits[299], Some(399));
     }
 }

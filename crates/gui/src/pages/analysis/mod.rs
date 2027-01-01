@@ -70,11 +70,13 @@ struct State {
     generation: u64,
     loading: bool,
     window: TimeWindow,
+    since: Option<i64>,
     trust: TrustIndex,
     primary: Primary,
     user: Option<u32>,
     group: Option<u32>,
     subjects: Vec<String>,
+    /// Selection keys include an observation index as paths can repeat.
     objects: Vec<String>,
 }
 
@@ -114,6 +116,14 @@ mod imp {
     pub struct PolicyAnalysisPage {
         #[template_child]
         pub(super) time_bar: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) limit_time: TemplateChild<gtk::CheckButton>,
+        #[template_child]
+        pub(super) summary: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) import_details: TemplateChild<gtk::MenuButton>,
+        #[template_child]
+        pub(super) diagnostics: TemplateChild<gtk::TextView>,
         #[template_child]
         pub(super) delay_label: TemplateChild<gtk::Label>,
         #[template_child]
@@ -186,6 +196,14 @@ impl PolicyAnalysisPage {
         let _ = imp.ctx.set(ctx.clone());
         imp.time_bar
             .set_visible(matches!(source, LogSource::Syslog | LogSource::Audit));
+        imp.limit_time
+            .set_active(matches!(source, LogSource::Audit));
+        let this = page.downgrade();
+        imp.limit_time.connect_toggled(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.apply_time_limit();
+            }
+        });
         imp.source.replace(Some(source));
         imp.delay_label
             .set_text(&imp.state.borrow().window.display());
@@ -371,9 +389,10 @@ impl PolicyAnalysisPage {
         let syslog = system.config.system.syslog_file_path.clone();
         let this = self.downgrade();
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || EventLog::load(&source, &syslog))
-                .await
-                .unwrap_or(Err(crate::analysis::LoadError::Panicked));
+            let result =
+                gio::spawn_blocking(move || EventLog::load(&source, &syslog, &system.rules_db))
+                    .await
+                    .unwrap_or(Err(crate::analysis::LoadError::Panicked));
             let Some(this) = this.upgrade() else {
                 return;
             };
@@ -387,13 +406,14 @@ impl PolicyAnalysisPage {
     fn loaded(&self, result: Result<EventLog, crate::analysis::LoadError>) {
         let log = match result {
             Ok(log) => {
-                if log.skipped > 0 {
-                    log::warn!(
-                        "{} events without a subject executable or object path were skipped",
-                        log.skipped
-                    );
-                }
-                log::info!("{} events loaded", log.len());
+                let report = log.report();
+                log::info!(
+                    "{} events loaded, {} partial, {} rejected, {} ignored",
+                    log.len(),
+                    log.partial(),
+                    report.rejected,
+                    report.ignored
+                );
                 Some(Rc::new(log))
             }
             Err(e) => {
@@ -412,7 +432,7 @@ impl PolicyAnalysisPage {
         }
         self.rebuild_trust_index();
         self.set_loading(false);
-        self.render_all();
+        self.apply_time_limit();
     }
 
     fn set_loading(&self, loading: bool) {
@@ -445,12 +465,63 @@ impl PolicyAnalysisPage {
 
     // ---- rendering ---------------------------------------------------------
 
-    /// Start of the time window, recomputed against the current time.
+    /// Compute one cutoff for all panes, including later selection changes.
+    fn apply_time_limit(&self) {
+        let imp = self.imp();
+        let since = if imp.limit_time.is_active() {
+            self.source().and_then(|source| {
+                imp.state
+                    .borrow()
+                    .window
+                    .since(&source, glib::real_time() / 1_000_000)
+            })
+        } else {
+            None
+        };
+        imp.state.borrow_mut().since = since;
+        let log = imp.state.borrow().log.clone();
+        imp.import_details.popdown();
+        imp.import_details.set_visible(false);
+        imp.summary.set_text("");
+        let buffer = imp.diagnostics.buffer();
+        buffer.set_text("");
+        if let Some(log) = log {
+            let report = log.report();
+            let summary = if log.is_empty() && report.diagnostics.is_empty() {
+                tr("No usable fapolicyd events were found.")
+            } else {
+                tr("Showing {shown} of {imported} imported    ·    {partial} partial    ·    {rejected} rejected    ·    {ignored} ignored")
+                    .replace("{shown}", &log.since(since).events().count().to_string())
+                    .replace("{imported}", &log.len().to_string())
+                    .replace("{partial}", &log.partial().to_string())
+                    .replace("{rejected}", &report.rejected.to_string())
+                    .replace("{ignored}", &report.ignored.to_string())
+            };
+            imp.summary.set_text(&summary);
+            if !report.diagnostics.is_empty() {
+                let lines = report
+                    .diagnostics
+                    .iter()
+                    .map(|(line, reason)| {
+                        tr("Line {line} · {reason}")
+                            .replace("{line}", &line.to_string())
+                            .replace("{reason}", reason)
+                    })
+                    .collect::<Vec<_>>();
+                buffer.set_text(&lines.join("\n"));
+                buffer.place_cursor(&buffer.start_iter());
+                imp.import_details.set_label(
+                    &tr("Import details ({count} sampled)")
+                        .replace("{count}", &lines.len().to_string()),
+                );
+                imp.import_details.set_visible(true);
+            }
+        }
+        self.render_all();
+    }
+
     fn since(&self) -> Option<i64> {
-        let source = self.source()?;
-        let now = glib::DateTime::now_local().ok()?;
-        let window = self.imp().state.borrow().window;
-        window.since(&source, now.to_unix(), now.utc_offset().as_seconds())
+        self.imp().state.borrow().since
     }
 
     /// Fill every list from the log, keeping selections that still exist.
@@ -702,16 +773,13 @@ impl PolicyAnalysisPage {
     }
 
     fn on_objects_selected(&self, rows: &[RowData]) {
-        let files: Vec<String> = rows
-            .iter()
-            .filter_map(|r| r.file().map(str::to_string))
-            .collect();
+        let keys: Vec<_> = rows.iter().map(RowData::key).collect();
         {
             let mut state = self.imp().state.borrow_mut();
-            if state.objects == files {
+            if state.objects == keys {
                 return;
             }
-            state.objects = files;
+            state.objects = keys;
         }
         self.show_file_details(ListKind::Objects);
     }
@@ -770,6 +838,12 @@ impl PolicyAnalysisPage {
             (Some(system), None, Some(gid)) => group_details(gid, &system.groups),
             _ => String::new(),
         };
+        let text = match user.or(group) {
+            Some(id) if text.is_empty() => {
+                format!("{} ({id})", tr("Local account details unavailable"))
+            }
+            _ => text,
+        };
         self.imp().user_details.buffer().set_text(&text);
     }
 
@@ -781,7 +855,12 @@ impl PolicyAnalysisPage {
             match kind {
                 ListKind::Objects => (
                     &*imp.object_details,
-                    state.objects.last().cloned(),
+                    self.lists()
+                        .objects
+                        .selected()
+                        .last()
+                        .and_then(RowData::file)
+                        .map(str::to_owned),
                     &imp.details_request[1],
                 ),
                 _ => (
@@ -862,10 +941,14 @@ impl PolicyAnalysisPage {
     }
 
     /// Files to trust and untrust among `rows` (the multi-row context menu).
-    fn trust_changes(&self, rows: &[RowData]) -> (Vec<String>, Vec<String>) {
+    fn trust_changes(&self, rows: &[RowData]) -> (usize, Vec<String>, Vec<String>) {
         let mut trust = Vec::new();
         let mut untrust = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for (file, file_trust) in rows.iter().filter_map(Self::row_trust) {
+            if !seen.insert(file.clone()) {
+                continue;
+            }
             let entry = self.trust_entry(&file, file_trust.source);
             match entry.map(|e| e.status) {
                 None | Some(TrustStatus::Discrepancy) => trust.push(file),
@@ -875,18 +958,18 @@ impl PolicyAnalysisPage {
                 Some(_) => {}
             }
         }
-        (trust, untrust)
+        (seen.len(), trust, untrust)
     }
 
     fn show_context_menu(&self, list: &AnalysisList, rows: Vec<RowData>, x: f64, y: f64) {
         let menu = gio::Menu::new();
         if rows.len() == 1 {
             menu.append(Some(&tr("Reconcile File")), Some("analysis.reconcile"));
-            if list.kind() == ListKind::Objects {
+            if matches!(&rows[0], RowData::Object(row, _) if row.link.is_some()) {
                 menu.append(Some(&tr("Go To Rule")), Some("analysis.go-to-rule"));
             }
         } else if rows.len() > 1 {
-            let (trust, untrust) = self.trust_changes(&rows);
+            let (_, trust, untrust) = self.trust_changes(&rows);
             match (trust.is_empty(), untrust.is_empty()) {
                 (true, false) => menu.append(Some(&tr("Untrust Files")), Some("analysis.untrust")),
                 (false, true) => menu.append(Some(&tr("Trust Files")), Some("analysis.trust")),
@@ -932,14 +1015,40 @@ impl PolicyAnalysisPage {
             }
         });
         action("go-to-rule", |page, rows| {
-            if let Some(RowData::Object(row, _)) = rows.first() {
-                match usize::try_from(row.rule_id) {
-                    Ok(rule) => page.ctx().navigator.navigate(PageRequest::RulesAdmin {
-                        highlight_rule: Some(rule),
-                    }),
-                    Err(_) => log::warn!("event has no rule id ({})", row.rule_id),
+            let Some(RowData::Object(row, _)) = rows.first() else {
+                return;
+            };
+            let (Some(link), Some(system)) = (row.link.clone(), page.system()) else {
+                return;
+            };
+            let this = page.downgrade();
+            let generation = page.imp().state.borrow().generation;
+            glib::spawn_future_local(async move {
+                let draft = system.clone();
+                let rule = gio::spawn_blocking(move || link.resolve(&draft.rules_db))
+                    .await
+                    .ok()
+                    .flatten();
+                let Some(page) = this.upgrade() else {
+                    return;
+                };
+                if page.root().is_none() || generation != page.imp().state.borrow().generation {
+                    return;
                 }
-            }
+                if let Some(id) = rule.filter(|_| {
+                    page.system()
+                        .is_some_and(|current| Arc::ptr_eq(&system, &current))
+                }) {
+                    page.ctx().navigator.navigate(PageRequest::RulesAdmin {
+                        highlight_rule: Some(id),
+                    });
+                } else {
+                    page.ctx().store.notify_user(
+                        tr("The event does not match the current policy."),
+                        NotificationKind::Warn,
+                    );
+                }
+            });
         });
         action("trust", |page, rows| {
             glib::spawn_future_local(async move { page.change_trust(rows).await });
@@ -955,8 +1064,8 @@ impl PolicyAnalysisPage {
         let Some(window) = self.window() else {
             return;
         };
-        let (trust, untrust) = self.trust_changes(&rows);
-        if !dialogs::confirm_trust_changes(&window, rows.len(), trust.len(), untrust.len()).await {
+        let (total, trust, untrust) = self.trust_changes(&rows);
+        if !dialogs::confirm_trust_changes(&window, total, trust.len(), untrust.len()).await {
             return;
         }
         let store = &self.ctx().store;
@@ -970,27 +1079,20 @@ impl PolicyAnalysisPage {
 
     // ---- toolbar -----------------------------------------------------------
 
-    /// Time button: pick the window; warns first when the log has events
-    /// without times (`time_format_config_dlg`).
+    /// Time button updates the filter without re-importing the log.
     async fn select_time(&self) {
         let Some(window) = self.window() else {
             return;
         };
-        let untimed = self
-            .imp()
-            .state
-            .borrow()
-            .log
-            .as_ref()
-            .is_some_and(|log| log.has_untimed_events());
-        if untimed {
-            dialogs::syslog_format_warning(&window).await;
-        }
         let current = self.imp().state.borrow().window;
         if let Some(chosen) = dialogs::select_time(&window, current).await {
             self.imp().state.borrow_mut().window = chosen;
             self.imp().delay_label.set_text(&chosen.display());
-            self.refresh();
+            if self.imp().limit_time.is_active() {
+                self.apply_time_limit();
+            } else {
+                self.imp().limit_time.set_active(true);
+            }
         }
     }
 

@@ -38,13 +38,31 @@
             <property name="orientation">vertical</property>
             <property name="spacing">10</property>
             <child>
-              <object class="GtkTextView" id="summary">
-                <property name="editable">False</property>
-                <property name="cursor-visible">False</property>
-                <property name="monospace">True</property>
+              <object class="GtkLabel" id="status">
+                <property name="xalign">0</property>
+                <property name="wrap">True</property>
                 <property name="wrap-mode">word-char</property>
-                <property name="left-margin">6</property>
-                <property name="top-margin">6</property>
+                <property name="margin-start">6</property>
+                <property name="selectable">True</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkScrolledWindow">
+                <property name="vexpand">True</property>
+                <property name="hscrollbar-policy">never</property>
+                <property name="has-frame">True</property>
+                <child>
+                  <object class="GtkTextView" id="summary">
+                    <property name="editable">False</property>
+                    <property name="cursor-visible">False</property>
+                    <property name="monospace">True</property>
+                    <property name="wrap-mode">word-char</property>
+                    <property name="left-margin">8</property>
+                    <property name="right-margin">8</property>
+                    <property name="top-margin">6</property>
+                    <property name="bottom-margin">6</property>
+                  </object>
+                </child>
               </object>
             </child>
           </object>

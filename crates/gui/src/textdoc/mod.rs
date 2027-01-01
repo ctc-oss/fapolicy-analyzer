@@ -306,12 +306,23 @@ mod tests {
         assert!(matches!(parsed.changeset, Changeset::TrustFilter(_)));
         assert_eq!(
             located(&parsed.diagnostics),
-            vec![(Severity::Warning, Some(4)), (Severity::Error, Some(6))]
+            vec![
+                (Severity::Warning, Some(2)),
+                (Severity::Error, Some(4)),
+                (Severity::Warning, Some(6)),
+            ]
         );
-        assert_eq!(parsed.diagnostics[0].message, "Excessive indent, 2 spaces");
+        // A skipped nesting level is invalid. Directory fallback and
+        // relative-root diagnostics are advisory in the current parser.
         let status = status_lines(&parsed.diagnostics);
-        assert_eq!(status[0].1.len(), 1);
-        assert_eq!(status[1].1, vec!["Excessive indent, 2 spaces".to_string()]);
+        assert_eq!(status[0].1, ["Invalid:     + doc"]);
+        assert_eq!(
+            status[1].1,
+            [
+                "A parent rule without a trailing '/' has no directory fallback",
+                "Top-level filter path is relative",
+            ]
+        );
         assert!(status[2].1.is_empty());
     }
 

@@ -36,8 +36,8 @@
             <property name="margin-top">4</property>
             <property name="margin-bottom">4</property>
             <child>
-              <object class="GtkLabel">
-                <property name="label" translatable="yes">Showing events since </property>
+              <object class="GtkCheckButton" id="limit_time">
+                <property name="label" translatable="yes">Limit to the last</property>
               </object>
             </child>
             <child>
@@ -46,6 +46,44 @@
                 <style>
                   <class name="heading"/>
                 </style>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkBox">
+            <property name="spacing">6</property>
+            <property name="margin-start">8</property>
+            <property name="margin-end">8</property>
+            <property name="margin-bottom">4</property>
+            <child>
+              <object class="GtkLabel" id="summary">
+                <property name="hexpand">True</property>
+                <property name="xalign">0</property>
+                <property name="wrap">True</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkMenuButton" id="import_details">
+                <property name="visible">False</property>
+                <property name="popover">
+                  <object class="GtkPopover">
+                    <child>
+                      <object class="GtkScrolledWindow">
+                        <property name="min-content-width">380</property>
+                        <property name="max-content-height">240</property>
+                        <property name="propagate-natural-height">True</property>
+                        <child>
+                          <object class="GtkTextView" id="diagnostics">
+                            <property name="editable">False</property>
+                            <property name="accepts-tab">False</property>
+                            <property name="wrap-mode">word-char</property>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                  </object>
+                </property>
               </object>
             </child>
           </object>

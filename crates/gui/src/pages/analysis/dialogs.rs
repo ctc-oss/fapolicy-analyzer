@@ -14,7 +14,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! Dialogs of the policy analysis page: `time_select_dialog.py`,
-//! `time_format_config_dlg`, `trust_reconciliation_dialog.py` and
+//! `trust_reconciliation_dialog.py` and
 //! `confirm_change_dialog.py`.
 
 use std::path::Path;
@@ -114,20 +114,6 @@ pub async fn select_time(
     };
     window.destroy();
     confirmed.then_some(chosen)
-}
-
-/// "Syslog Format Check": events without times cannot be filtered by time.
-pub async fn syslog_format_warning(parent: &impl IsA<gtk::Window>) {
-    let dialog = gtk::AlertDialog::builder()
-        .modal(true)
-        .message(tr("Syslog Format Check"))
-        .detail(
-            tr("\nNo event time found, time filtering will not work.\nPlease update /etc/rsyslog.conf then restart the syslog service.\n\nregexp: \"RSYSLOG_TraditionalFileFormat\"\nreplace: \"RSYSLOG_FileFormat\"\n    ")
-                .trim(),
-        )
-        .buttons([tr("OK")])
-        .build();
-    let _ = dialog.choose_future(Some(parent)).await;
 }
 
 /// What the reconciliation dialog asked for.
