@@ -1,8 +1,8 @@
 # Vagrant config for demonstrating fapolicy analyzer
 
-Nothing special, `vagrant up`
-
-The default provisioning will be done from the [demo playbook](../demo)
+Run `vagrant up` in a directory containing a `Vagrantfile`. The
+[demo playbook](../demo/README.md) provisions the Python GTK 3 application.
+For the Rust GTK4 source preview, see [BUILD.md](../../BUILD.md).
 
 ### notes
 - for virtualbox playbook support you will need ansible installed

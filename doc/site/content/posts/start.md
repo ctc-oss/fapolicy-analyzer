@@ -11,7 +11,7 @@ weight: 1
 
 A colleague wants to know why a program could read one file but failed to read the next. Before you touch the policy, get your bearings in the Analyzer. You can answer several questions simply by reading the files and records you already have.
 
-Open **File Access Policy Analyzer** from the desktop. If you need the package or the window never appears, see [installation and startup]({{< relref "docs/installation.md" >}}). If the **Prior Session Detected** dialog opens, [check what you are recovering]({{< relref "posts/sessions.md" >}}) before continuing.
+This tour shows the Python desktop. Open **File Access Policy Analyzer** from the applications menu. For the package, help with startup or the separate GTK4 prototype, see [installation and startup]({{< relref "docs/installation.md" >}}). If the **Prior Session Detected** dialog opens, [check what you are recovering]({{< relref "posts/sessions.md#recover-after-an-interruption" >}}) before continuing.
 
 ## Read the window
 

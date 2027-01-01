@@ -8,10 +8,13 @@ aliases: [/docs/_contributing/]
 
 Start with the action, what you expected and what happened. A title like “Audit Log shows a decision but no object path” gives another reader a specific screen and symptom. Search the [existing issues](https://github.com/ctc-oss/fapolicy-analyzer/issues) first.
 
-Include the Analyzer version from **Help > About**, the operating system and the daemon version if known. List the exact menu path. Distinguish a disabled control from a control that opens an empty page. For a visual issue, include the window size, display scale and whether the row was selected.
+Say whether you used the Python desktop or the [Rust and GTK4 prototype]({{< relref "posts/rust-gtk4.md" >}}). Both can show the same version in **Help > About**. Include that version, the operating system and the daemon version if known. For a package, include the RPM release. For a source build, include the Git commit and the Cargo features you enabled.
+
+List the exact menu path. Distinguish a disabled control from a control that opens an empty page. For a visual issue, include the window size, display scale and whether the row was selected.
 
 ## Keep the relevant evidence
 
+- For a startup failure, copy the terminal error or the [log for that interface]({{< relref "docs/installation.md#when-the-first-screen-looks-different" >}}) before restarting. If the GTK4 preview cannot open a window, run the same executable with `--version`.
 - For an event, include the source, time range and active filters. Report imported and rejected counts. For an audit record, preserve the timestamp and serial relationship across its linked records.
 - For a validation error, give the source filename, the message and the smallest rule sequence that reproduces it. Include preceding rules if their order matters.
 - For deployment or recovery, record what the confirmation dialog showed and the final service state. Avoid repeating a disruptive operation on a production system just to obtain a screenshot.

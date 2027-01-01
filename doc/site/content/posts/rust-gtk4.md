@@ -9,7 +9,7 @@ cover: gtk4-events.png
 
 We’re building the desktop interface for **fapolicy-analyzer 2.0** in Rust with GTK4. We’ll soon deprecate the Python GTK interface. **Version 1.6 will be the last release to include the Python GUI.**
 
-If you use the Fedora or EPEL packages, you can keep using the Python application. The new interface is available as a [source preview in `crates/gui`](https://github.com/ctc-oss/fapolicy-analyzer/pull/1158). Trying the preview leaves your current desktop launcher in place.
+If you use the Fedora or EPEL packages, you can keep using the Python application. The new interface is available as a [source preview in `crates/gui`](https://github.com/ctc-oss/fapolicy-analyzer/pull/1158). You can [run the prototype from a checkout]({{< relref "docs/installation.md#try-the-gtk4-prototype-from-source" >}}) and keep your current desktop launcher.
 
 ## What will feel familiar?
 

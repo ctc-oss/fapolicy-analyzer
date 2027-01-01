@@ -7,24 +7,41 @@ feature, etc.
 
 ### Building
 
-See [BUILD.md](BUILD.md) for development environment setup.
+See [BUILD.md](BUILD.md) for native dependencies and launch commands.
+The packaged desktop uses Python and GTK3. Develop the
+[Rust GTK4 prototype](crates/gui/README.md) in `crates/gui` and leave the
+existing Python implementation unchanged when porting a workflow. Compare
+the two interfaces with the same sample data on a test system.
 
 ### Before Submitting a Pull Request
 
--   Clone the repository
--   Create a branch from `master`
--   Run `make shell` in the repository root
--   Change necessary code for bug fix, a new feature
--   Check linting and format it
+Create a branch from `master`. Run the checks for your change from the
+repository root. For the GTK4 prototype, test both the default build and
+the optional `audit`, `stats` and `xdg` features.
 
-```bash
-make lint
-make format
+```sh
+cargo fmt --all -- --check
+cargo test --locked -p fapolicy-gui --all-targets
+cargo test --locked -p fapolicy-gui --all-targets --all-features
+cargo clippy --locked -p fapolicy-gui --all-targets --all-features --no-deps -- -D warnings
 ```
 
--   Make sure all  unit-tests pass and that there is greater than 90% converage.
+[Rust CI](.github/workflows/rust.yml) also checks the whole workspace,
+which needs the GTK4 development files even when you work on another crate.
+
+```sh
+cargo check --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
+```
+
+For the combined Python and Rust checks, set up the Python environment
+described in [BUILD.md](BUILD.md#python-requirements). Run formatting and
+linting, then check that tests pass and Python coverage stays above 90%.
 
 ```bash
+make format
+make lint
 make test
 ```
 
@@ -63,8 +80,8 @@ The [fapolicyd](https://github.com/linux-application-whitelisting/fapolicyd) pro
 
 ## Reporting an issue
 
-Before submitting an issue:
-
--   A clear title
--   Provide as detailed a description as possible and ideally the steps to
-    duplicate the issue.
+Give the issue a clear title and include the steps to reproduce it, what you
+expected and what happened. Identify the desktop, distribution and version.
+For GTK4 include `git rev-parse --short HEAD`, the Cargo command with its
+features and the output of `pkg-config --modversion gtk4 pango`. Use sample
+logs or remove private paths and account details from screenshots and logs.

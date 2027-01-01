@@ -1,8 +1,13 @@
 File Access Policy Analyzer
 ---------------------------
 
-This is a GUI tool to support the configuration and management of the
-File Access Policy Daemon (fapolicyd).
+File Access Policy Analyzer helps you configure and manage the File Access
+Policy Daemon (fapolicyd). The Fedora and EPEL packages provide the Python
+GTK 3 desktop application in fapolicy-analyzer-gui and the command-line
+tools in fapolicy-analyzer-cli.
+
+The Rust GTK4 preview is available from source only. See BUILD.md in the
+source repository for instructions.
 
 
 fapolicyd dependency

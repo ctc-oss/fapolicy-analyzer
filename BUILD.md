@@ -1,17 +1,59 @@
 Building
 ===
 
-The build of fapolicy-analyzer and its command line utilities uses Maturin and uv.
+Choose the desktop or tools you want to build. The source tree includes
+both interfaces while the Fedora and EPEL packages ship Python and GTK3.
 
 ## Minimal Build Environment
-1. Install uv - `pip install uv`
-2. Install maturin - `uv tool install maturin`
-3. Build fapolicy-analyzer - `uv run maturin develop`
-4. Launch fapolicy-analyzer - `uv run gui`
 
-The project Makefile has a number of command combinations for common operations.
+Install [Rust](#rust-requirements) and the [native dependencies](#system-dependencies)
+for your target, then work from the repository root.
+
+| Target | Command | Result |
+| --- | --- | --- |
+| Python GTK3 desktop | `make run` | Builds the PyO3 extension and launches the Python GUI with `uv` |
+| Rust GTK4 prototype | `cargo build --locked -p fapolicy-gui` | Builds `fapolicy-analyzer-gui` |
+| Command-line tools | `cargo build --locked -p fapolicy-tools --bins` | Builds `tdb`, `rulec` and `faprofiler` |
+
+Cargo writes debug binaries to `target/debug/` by default. Use `--release`
+for optimized binaries in `target/release/`. The GTK4 desktop and CLI use
+Cargo directly. Only the Python desktop needs `uv` and Maturin.
+
+## Rust GTK4 prototype
+
+The [GUI crate](crates/gui/Cargo.toml) pins gtk4-rs `0.11.5` with `v4_12`.
+Check for GTK 4.12 or later **and** Pango 1.50 or later. The first two
+commands exit successfully without output when the versions are sufficient.
+
+```sh
+pkg-config --atleast-version=4.12 gtk4
+pkg-config --atleast-version=1.50 pango
+pkg-config --modversion gtk4 pango
+cargo run --locked -p fapolicy-gui -- --help
+```
+
+The help command works without a display or an initialized trust database.
+To open a window on a test system, run `cargo run --locked -p fapolicy-gui`.
+Add `--features audit` for **Audit Log**. See the [prototype guide](crates/gui/README.md)
+for startup requirements, optional features, session recovery and a sample log.
+
+| System checked | GTK | Pango | With the locked bindings |
+| --- | --- | --- | --- |
+| EL 10.3 | 4.16.7 | 1.54.0 | Meets both requirements |
+| EL 9.9 | 4.12.3 | 1.48.7 | Pango is too old |
+
+The GTK feature chain enables `pango/v1_50` even with the GUI's default
+features. The workspace uses the system Pango library and unmodified
+bindings. On EL9 use the packaged Python desktop or build the prototype in
+an environment with compatible libraries. The RPM build matrix tests the
+packaged application separately.
 
 ## Python Requirements
+
+Install `uv` and the GTK3 dependencies. `make build` uses Maturin to build
+the extension. `make run` includes the `pypiui` dependency group for the
+Python GTK bindings. Use `make run2` if those bindings are already available
+in the environment.
 
 The minimum supported Python version is 3.9. The [Python workflow](.github/workflows/python.yml)
 tests every CPython minor from 3.9 (RHEL 9.9) through 3.15 (Fedora Rawhide).
@@ -33,11 +75,12 @@ See the [pyproject.toml](pyproject.toml) for project dependencies.
 
 ## Rust Requirements
 
-The minimum supported Rust version is 1.88. CI checks the locked workspace on
-1.88 and runs formatting, Clippy and tests on stable Rust. Keep `Cargo.lock` and
-`uv.lock` in version control when updating dependencies. Fedora RPM builds use
-the distribution's packaged Rust crates. Only EPEL builds use a crate archive
-generated from `Cargo.lock`.
+Use Rust **1.97.1** to reproduce the locked workspace check in
+[Rust CI](.github/workflows/rust.yml). The GUI crate declares Rust 1.92 as
+its minimum. CI runs formatting, Clippy and tests on stable Rust. Keep
+`Cargo.lock` and `uv.lock` in version control when updating dependencies.
+Fedora RPM builds use the distribution's packaged Rust crates. Only EPEL
+builds use a crate archive generated from `Cargo.lock`.
 
 See the Cargo.toml files in each individual [crate](crates) for detailed Rust dependencies.
 
@@ -57,6 +100,12 @@ and RPM artifacts.
 | Fedora 46, 45, 44 and 43 | [fapolicy-analyzer.spec](fapolicy-analyzer.spec) |
 | EPEL 9 | [scripts/srpm/fapolicy-analyzer.el9.spec](scripts/srpm/fapolicy-analyzer.el9.spec) |
 | EPEL 10 | [scripts/srpm/fapolicy-analyzer.el10.spec](scripts/srpm/fapolicy-analyzer.el10.spec) |
+
+During `%prep` all three specs remove the `crates/gui` workspace member
+from the build copy of `Cargo.toml` before Cargo resolves dependencies.
+The `gui` build option still controls the Python desktop. The
+`fapolicy-analyzer-gui` RPM contains that desktop, while the Cargo binary
+of the same name is available only from source.
 
 The three specs share the application and help archives. Fedora uses
 `%cargo_generate_buildrequires` to request Rust dependencies from the system
@@ -85,7 +134,8 @@ python3 -m unittest discover -s scripts/srpm
 scripts/srpm/vendor-rs.sh 1.5.1 dist
 ```
 
-The temporary Cargo vendor directory uses the upstream lock. The two
+The temporary Cargo vendor directory covers the full workspace, including
+the prototype, using the upstream lock. The two
 `vendor-rs-<version>.elN.tar.gz` files contain only the reviewed fallbacks in
 [epel_vendor.py](scripts/srpm/epel_vendor.py). Both include dbus, libdbus-sys,
 lmdb and lmdb-sys. EL10 also includes pyo3-log. The script drops the staged
@@ -101,8 +151,10 @@ for compilation. It fails on missing crate sources or unused fallbacks.
 When the workspace or repositories change, run these checks.
 
 1. Run `cargo2rpm --path Cargo.toml buildrequires --with-check --all-features`
-   on a system with cargo2rpm. Match the generated version ranges and
-   features to the short package names in each EPEL spec using DNF.
+   in the RPM build tree after `%prep`. Running it in the original checkout
+   would include GTK4 dependencies outside the RPM build. Use DNF to match
+   the generated version ranges and features to the short package names
+   in each EPEL spec.
    Compare the selected source and feature RPMs on every target. Keep the
    full version range wherever shortening it would lose a required package.
    Include `pyo3/extension-module` and the dependencies of any fallbacks.
@@ -123,7 +175,30 @@ branch or a release tag. The optional Coverity scan on `master` uses
 
 ## System Dependencies
 
-### Build
+### Rust builds
+
+The shared backend needs a C toolchain, pkg-config, libclang, D-Bus,
+OpenSSL and the audit and auparse development libraries. These last two
+are required even when the **Audit Log** menu is disabled. Add the GTK4
+development files for `fapolicy-gui` and for workspace-wide checks.
+
+On Fedora or EL10 with the development repositories enabled, install
+the native prerequisites for the Rust GUI and tools.
+
+```sh
+sudo dnf install gcc gcc-c++ make pkgconf-pkg-config clang clang-libs \
+  dbus-devel audit-libs-devel openssl-devel gtk4-devel pango-devel gettext-devel
+```
+
+On Ubuntu 24.04 the [CI setup](.github/actions/install-deps/action.yml)
+uses the following packages for the Rust workspace, including the PyO3 crate.
+
+```sh
+sudo apt-get install build-essential python3-dev pkg-config libclang-dev \
+  libdbus-1-dev libssl-dev libaudit-dev libauparse-dev libgtk-4-dev
+```
+
+### Python desktop and packaging
 - uv
 - maturin
 - python3-devel
@@ -141,7 +216,7 @@ branch or a release tag. The optional Coverity scan on `master` uses
 - lmdb-devel
 - openssl-devel
 
-### Run tests
+### Python desktop tests
 
 - python3-gobject
 - python3-configargparse

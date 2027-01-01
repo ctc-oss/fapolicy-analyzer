@@ -1,6 +1,8 @@
 # Analyzer journal
 
-The [project site](https://ctc-oss.github.io/fapolicy-analyzer/) hosts GUI walkthroughs and component articles. The [user guide](https://github.com/ctc-oss/fapolicy-analyzer/wiki/User-Guide) is maintained separately and also ships with the application.
+The [project site](https://ctc-oss.github.io/fapolicy-analyzer/) hosts GUI walkthroughs and component articles. The [user guide](https://github.com/ctc-oss/fapolicy-analyzer/wiki/User-Guide) is maintained separately and ships with the Python desktop.
+
+The walkthroughs show the packaged Python and GTK3 interface unless they identify the [Rust and GTK4 prototype](site/content/posts/rust-gtk4.md). For prototype articles, follow the [source build instructions](../crates/gui/README.md) and identify any optional features needed to reproduce the example.
 
 ## Preview a change
 
@@ -27,7 +29,7 @@ Hugo writes the output to `public/`. Keep generated files out of commits. The Pa
 2. Fill in the title, date and a short description. Set `series` to `How-to` for a task or `Deep dive` for a component. Reuse a `topic` from a related article where possible. The article list groups by date, newest first. An optional positive `weight` controls ordering within a day.
 3. Place a sanitized PNG in `assets/images/`. Use its filename for `cover`. Include the full screenshot in the article. The thumbnail can show a detail, so the full view should be available to readers.
 4. Link to the new article from the appropriate menu in `content/docs/_index.md` and related posts. Remove `draft: true` when it is ready. When moving an article, keep the old path in its `aliases`.
-5. Check the article at desktop and phone widths and in both themes. Verify menu labels and captions against the current GUI. Test the image viewer, tab order, search and links. Also read the article with JavaScript disabled.
+5. Check the article at desktop and phone widths and in both themes. Verify menu labels and captions against the interface shown. Test the image viewer, tab order, search and links. Also read the article with JavaScript disabled.
 
 ### Article examples
 
