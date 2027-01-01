@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+     Copyright Concurrent Technologies Corporation 2021
+
+     This program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+     the Free Software Foundation, either version 3 of the License, or
+     (at your option) any later version.
+
+     This program is distributed in the hope that it will be useful,
+     but WITHOUT ANY WARRANTY; without even the implied warranty of
+     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+     GNU General Public License for more details.
+
+     You should have received a copy of the GNU General Public License
+     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+<!--
+     GTK4 port of fapolicy_analyzer/glade/confirm_deployment_dialog.glade.
+     GtkDialog is deprecated in GTK4, so this is a modal GtkWindow; the result is
+     delivered asynchronously (src/deploy/dialogs.rs). The message and checkbox
+     texts are set in code from the original msgids (whitespace normalized).
+     The Rule/Config/Filter Details buttons are added in code when there are diffs.
+-->
+<interface domain="fapolicy-analyzer">
+  <requires lib="gtk" version="4.12"/>
+  <template class="FapolicyConfirmDeploymentDialog" parent="GtkWindow">
+    <property name="title" translatable="yes">Deploy Changesets?</property>
+    <property name="modal">True</property>
+    <property name="default-width">600</property>
+    <property name="default-height">380</property>
+    <child>
+      <object class="GtkBox">
+        <property name="orientation">vertical</property>
+        <property name="spacing">8</property>
+        <property name="margin-start">12</property>
+        <property name="margin-end">12</property>
+        <property name="margin-top">12</property>
+        <property name="margin-bottom">12</property>
+        <child>
+          <object class="GtkLabel" id="message">
+            <property name="xalign">0</property>
+            <property name="wrap">True</property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkScrolledWindow">
+            <property name="has-frame">True</property>
+            <property name="vexpand">True</property>
+            <property name="min-content-height">160</property>
+            <property name="child">
+              <object class="GtkColumnView" id="changes_view">
+                <property name="show-column-separators">True</property>
+              </object>
+            </property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkCheckButton" id="save_state"/>
+        </child>
+        <child>
+          <object class="GtkBox">
+            <property name="spacing">6</property>
+            <child>
+              <object class="GtkBox" id="details_box">
+                <property name="spacing">6</property>
+                <property name="hexpand">True</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton" id="no_button">
+                <property name="label" translatable="yes">No</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton" id="yes_button">
+                <property name="label" translatable="yes">Yes</property>
+                <style>
+                  <class name="suggested-action"/>
+                </style>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </template>
+</interface>

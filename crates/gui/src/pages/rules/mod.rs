@@ -1,0 +1,381 @@
+// Copyright Concurrent Technologies Corporation 2026
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+//! Tool > Rules: the rules admin page, replacing `rules/rules_admin_page.py`.
+//!
+//! The editor holds the working text. Validate parses it and shows the result in
+//! the Rules View, Status Information and as underlines in the editor. Save
+//! applies it as a rules changeset (asking first when it has invalid rules); the
+//! page then reloads from the new system state. Profile writes the rules for a
+//! running profiler.
+
+mod view;
+
+use std::sync::Arc;
+
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::{gio, glib};
+
+use crate::dialogs;
+use crate::i18n::tr;
+use crate::operations::apply_changesets;
+use crate::page::{Page, PageContext, UnsavedChanges};
+use crate::pages::editor::{Syntax, TextEditor};
+use crate::pages::tree::TreeList;
+use crate::rules::highlight::rule_lines;
+use crate::rules::{rule_items, rules_text, Parsed, RuleItem};
+use crate::store::{Changeset, NotificationKind};
+use crate::toolbar::{ActionGroups, UiAction};
+
+use view::{status_nodes, RulesView};
+
+mod imp {
+    use std::cell::{Cell, OnceCell, RefCell};
+
+    use super::*;
+    use crate::store::Subscription;
+
+    #[derive(Default, gtk::CompositeTemplate)]
+    #[template(file = "../../../resources/ui/rules_admin_page.ui")]
+    pub struct RulesAdminPage {
+        #[template_child]
+        pub(super) notebook: TemplateChild<gtk::Notebook>,
+        #[template_child]
+        pub(super) editor_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) editor_tab_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) view_box: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) status_frame: TemplateChild<gtk::Frame>,
+
+        pub(super) ctx: OnceCell<PageContext>,
+        pub(super) editor: OnceCell<TextEditor>,
+        pub(super) view: OnceCell<RulesView>,
+        pub(super) status: OnceCell<TreeList>,
+        /// Rules text as last loaded from the system state.
+        pub(super) loaded_text: RefCell<Option<String>>,
+        /// The editor text has been validated since the last edit.
+        pub(super) validated: Cell<bool>,
+        pub(super) subscription: RefCell<Option<Subscription>>,
+        /// Refreshes the toolbar when profiling starts or ends (Profile button).
+        pub(super) profiler_watch: RefCell<Option<Subscription>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for RulesAdminPage {
+        const NAME: &'static str = "FapolicyRulesAdminPage";
+        type Type = super::RulesAdminPage;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+            klass.set_layout_manager_type::<gtk::BinLayout>();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for RulesAdminPage {
+        fn dispose(&self) {
+            self.subscription.take();
+            self.profiler_watch.take();
+            self.dispose_template();
+            crate::widget::unparent_children(&*self.obj());
+        }
+    }
+
+    impl WidgetImpl for RulesAdminPage {}
+}
+
+glib::wrapper! {
+    pub struct RulesAdminPage(ObjectSubclass<imp::RulesAdminPage>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl RulesAdminPage {
+    pub fn new(ctx: &PageContext) -> RulesAdminPage {
+        let page: RulesAdminPage = glib::Object::new();
+        let imp = page.imp();
+        let _ = imp.ctx.set(ctx.clone());
+
+        let editor = TextEditor::new(Syntax::Rules);
+        imp.editor_box.append(editor.widget());
+        let this = page.downgrade();
+        editor.connect_edited(move || {
+            if let Some(this) = this.upgrade() {
+                this.on_edited();
+            }
+        });
+        let _ = imp.editor.set(editor);
+
+        let view = RulesView::new();
+        imp.view_box.append(view.widget());
+        let _ = imp.view.set(view);
+
+        // severity groups start collapsed, as in the Python status pane
+        let status = TreeList::new(|_| false);
+        imp.status_frame.set_child(Some(&status));
+        let _ = imp.status.set(status);
+
+        let this = page.downgrade();
+        let subscription = ctx.store.select(
+            |state| state.system.as_ref().map(|s| Arc::as_ptr(s) as usize),
+            move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.load_from_system();
+                }
+            },
+        );
+        imp.subscription.replace(Some(subscription));
+        let navigator = std::rc::Rc::clone(&ctx.navigator);
+        let watch = ctx.store.select(
+            |state| state.profiler.is_running(),
+            move |_| navigator.refresh_toolbar(),
+        );
+        imp.profiler_watch.replace(Some(watch));
+        page
+    }
+
+    fn ctx(&self) -> &PageContext {
+        self.imp()
+            .ctx
+            .get()
+            .expect("RulesAdminPage is always constructed through RulesAdminPage::new")
+    }
+
+    fn editor(&self) -> &TextEditor {
+        self.imp().editor.get().expect("set in RulesAdminPage::new")
+    }
+
+    fn view(&self) -> &RulesView {
+        self.imp().view.get().expect("set in RulesAdminPage::new")
+    }
+
+    fn status(&self) -> &TreeList {
+        self.imp().status.get().expect("set in RulesAdminPage::new")
+    }
+
+    /// Show the rules of the current system state (Python `on_next_system`).
+    /// Edits are kept when the system changed for another reason (e.g. a trust
+    /// change) and its rules text is what was loaded before.
+    fn load_from_system(&self) {
+        let Some(system) = self.ctx().store.state().system.clone() else {
+            return;
+        };
+        let text = rules_text(&system.rules_db);
+        let imp = self.imp();
+        if imp.loaded_text.borrow().as_deref() == Some(text.as_str()) {
+            return;
+        }
+        if self.is_dirty() {
+            log::info!("rules changed underneath unsaved edits; reloading");
+        }
+
+        let rules = rule_items(&system.rules_db);
+        self.editor().set_text(&text);
+        imp.loaded_text.replace(Some(text));
+        self.show_rules(&rules);
+        imp.validated.set(true);
+        self.update_dirty_state();
+    }
+
+    fn show_rules(&self, rules: &[RuleItem]) {
+        self.view().render(rules.to_vec());
+        self.status().set_roots(status_nodes(rules));
+        let editor = self.editor();
+        let lines = rule_lines(&editor.text(), rules)
+            .into_iter()
+            .filter_map(|(id, line)| {
+                let rule = rules.iter().find(|r| r.id == id)?;
+                Some((line, rule.worst()?))
+            });
+        editor.mark_lines(lines);
+    }
+
+    fn on_edited(&self) {
+        self.imp().validated.set(false);
+        self.update_dirty_state();
+    }
+
+    /// The editor text differs from what was loaded.
+    pub fn is_dirty(&self) -> bool {
+        self.imp()
+            .loaded_text
+            .borrow()
+            .as_deref()
+            .is_some_and(|loaded| loaded != self.editor().text())
+    }
+
+    fn update_dirty_state(&self) {
+        let label = if self.is_dirty() {
+            tr("Rules Editor *")
+        } else {
+            tr("Rules Editor")
+        };
+        self.imp().editor_tab_label.set_text(&label);
+        self.ctx().navigator.refresh_toolbar();
+    }
+
+    /// Parse the editor text; a text that cannot be parsed at all is reported.
+    fn parse(&self) -> Option<Parsed> {
+        match Parsed::from_text(&self.editor().text()) {
+            Ok(parsed) => Some(parsed),
+            Err(e) => {
+                log::error!("Error setting changeset rules: {e}");
+                self.ctx().store.notify_user(
+                    tr("Error parsing the rules text. See log for more details."),
+                    NotificationKind::Error,
+                );
+                None
+            }
+        }
+    }
+
+    /// Validate button.
+    pub fn validate(&self) {
+        if let Some(parsed) = self.parse() {
+            self.show_rules(&parsed.rules);
+            self.imp().validated.set(true);
+            self.ctx().navigator.refresh_toolbar();
+        }
+    }
+
+    /// Save button. Invalid rules need confirmation (`saveOverrideDialog`).
+    pub async fn save(&self) {
+        let Some(parsed) = self.parse() else {
+            return;
+        };
+        self.show_rules(&parsed.rules);
+        self.imp().validated.set(true);
+        self.ctx().navigator.refresh_toolbar();
+
+        if parsed.has_errors() && !self.confirm_override().await {
+            return;
+        }
+        // On success the system changes and `load_from_system` shows the saved text.
+        apply_changesets(&self.ctx().store, vec![Changeset::Rules(parsed.changes)]).await;
+    }
+
+    async fn confirm_override(&self) -> bool {
+        let Some(window) = self.root().and_downcast::<gtk::Window>() else {
+            return false;
+        };
+        dialogs::confirm(
+            &window,
+            &tr("Confirm Rule Save"),
+            &tr("There are syntax errors in the text editor.\n\nProceed only if you are sure you know what you are doing."),
+            &tr("Cancel"),
+            &tr("Proceed"),
+        )
+        .await
+    }
+
+    /// Profile button: give a running profiler the current (saved) rules.
+    pub async fn load_in_profiler(&self) {
+        let Some(system) = self.ctx().store.state().system.clone() else {
+            return;
+        };
+        let result = gio::spawn_blocking(move || crate::rules::reload_profiler_rules(&system))
+            .await
+            .unwrap_or_else(|_| Err(crate::rules::ProfilerReloadError::NoRulesDir));
+        if let Err(e) = result {
+            log::error!("profiler rules reload failed: {e}");
+            self.ctx()
+                .store
+                .notify_user(e.to_string(), NotificationKind::Error);
+        }
+    }
+
+    /// Select a rule in the Rules View (from the policy analysis "rule view" link).
+    pub fn highlight_rule(&self, rule_id: usize) {
+        self.imp().notebook.set_current_page(Some(1));
+        if !self.view().highlight_rule(rule_id) {
+            log::warn!("rule {rule_id} not found");
+        }
+    }
+
+    fn actions(&self) -> ActionGroups {
+        let action = |name: &str, tooltip: &str, icon: &str, run: fn(RulesAdminPage)| {
+            let this = self.downgrade();
+            UiAction::new(tr(name), tr(tooltip), icon, move || {
+                if let Some(this) = this.upgrade() {
+                    run(this);
+                }
+            })
+        };
+
+        let this = self.downgrade();
+        let validate = action("Validate", "Validate Rules", "emblem-default", |page| {
+            page.validate()
+        })
+        .with_sensitivity(move || this.upgrade().is_some_and(|p| !p.imp().validated.get()));
+
+        let this = self.downgrade();
+        let save = action("Save", "Save Rules", "document-save", |page| {
+            glib::spawn_future_local(async move { page.save().await });
+        })
+        .with_sensitivity(move || this.upgrade().is_some_and(|p| p.is_dirty()));
+
+        // Enabled only while a profiling session runs and the rules are saved.
+        let this = self.downgrade();
+        let store = self.ctx().store.clone();
+        let profile = action(
+            "Profile",
+            "Apply to Profiler",
+            "media-seek-forward",
+            |page| {
+                glib::spawn_future_local(async move { page.load_in_profiler().await });
+            },
+        )
+        .with_sensitivity(move || {
+            let profiling_active = store.state().profiler.is_running();
+            profiling_active && this.upgrade().is_some_and(|p| !p.is_dirty())
+        });
+
+        ActionGroups::new().with_group("rules", [validate, save, profile])
+    }
+}
+
+/// [`Page`] adapter.
+pub struct RulesPage(RulesAdminPage);
+
+impl RulesPage {
+    pub fn new(ctx: &PageContext, highlight_rule: Option<usize>) -> RulesPage {
+        let page = RulesAdminPage::new(ctx);
+        if let Some(rule_id) = highlight_rule {
+            page.highlight_rule(rule_id);
+        }
+        RulesPage(page)
+    }
+}
+
+impl Page for RulesPage {
+    fn widget(&self) -> gtk::Widget {
+        self.0.clone().upcast()
+    }
+
+    fn actions(&self) -> ActionGroups {
+        self.0.actions()
+    }
+
+    fn unsaved_changes(&self) -> Option<UnsavedChanges> {
+        self.0.is_dirty().then_some(UnsavedChanges::Rules)
+    }
+}

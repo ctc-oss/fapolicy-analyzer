@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+     Copyright Concurrent Technologies Corporation 2021
+
+     This program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+     the Free Software Foundation, either version 3 of the License, or
+     (at your option) any later version.
+
+     This program is distributed in the hope that it will be useful,
+     but WITHOUT ANY WARRANTY; without even the implied warranty of
+     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+     GNU General Public License for more details.
+
+     You should have received a copy of the GNU General Public License
+     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+<!--
+     GTK4 port of system_trust_database_admin.glade and
+     ancillary_trust_database_admin.glade, which share this layout. The file list
+     (which needs its trust kind at construction) and the buttons for each kind
+     are added in src/pages/trust/admin.rs.
+-->
+<interface domain="fapolicy-analyzer">
+  <requires lib="gtk" version="4.12"/>
+  <template class="FapolicyTrustAdmin" parent="GtkWidget">
+    <child>
+      <object class="GtkBox">
+        <property name="homogeneous">True</property>
+        <property name="spacing">10</property>
+        <property name="margin-start">5</property>
+        <property name="margin-end">5</property>
+        <property name="margin-top">5</property>
+        <property name="margin-bottom">5</property>
+        <child>
+          <object class="GtkBox" id="left_box">
+            <property name="orientation">vertical</property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkBox">
+            <property name="orientation">vertical</property>
+            <property name="spacing">6</property>
+            <child>
+              <object class="FapolicyTrustFileDetails" id="details"/>
+            </child>
+            <child>
+              <object class="GtkBox" id="button_box">
+                <property name="homogeneous">True</property>
+                <property name="spacing">10</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </template>
+</interface>

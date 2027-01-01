@@ -4,6 +4,7 @@ members = [
     "crates/analyzer",
     "crates/app",
     "crates/daemon",
+    "crates/gui",
     "crates/pyo3",
     "crates/rules",
     "crates/tools",

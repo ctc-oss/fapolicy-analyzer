@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+     Copyright Concurrent Technologies Corporation 2021
+
+     This program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+     the Free Software Foundation, either version 3 of the License, or
+     (at your option) any later version.
+
+     This program is distributed in the hope that it will be useful,
+     but WITHOUT ANY WARRANTY; without even the implied warranty of
+     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+     GNU General Public License for more details.
+
+     You should have received a copy of the GNU General Public License
+     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+<!--
+     GTK4 port of fapolicy_analyzer/glade/policy_rules_admin_page.glade. The lists
+     are added to the notebooks in code (src/pages/analysis/). The user and
+     subject panes swap places in code when the primary list changes (the Python
+     Switcher re-packed leftPane); users start as the primary list.
+-->
+<interface domain="fapolicy-analyzer">
+  <requires lib="gtk" version="4.12"/>
+  <template class="FapolicyPolicyAnalysisPage" parent="GtkWidget">
+    <property name="vexpand">True</property>
+    <property name="hexpand">True</property>
+    <child>
+      <object class="GtkBox">
+        <property name="orientation">vertical</property>
+        <child>
+          <object class="GtkBox" id="time_bar">
+            <property name="visible">False</property>
+            <property name="margin-start">6</property>
+            <property name="margin-top">4</property>
+            <property name="margin-bottom">4</property>
+            <child>
+              <object class="GtkLabel">
+                <property name="label" translatable="yes">Showing events since </property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkLabel" id="delay_label">
+                <property name="margin-start">4</property>
+                <style>
+                  <class name="heading"/>
+                </style>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkPaned" id="main_pane">
+            <property name="vexpand">True</property>
+            <property name="position">600</property>
+            <property name="shrink-start-child">False</property>
+            <property name="shrink-end-child">False</property>
+            <property name="start-child">
+              <object class="GtkPaned" id="left_pane">
+                <property name="position">260</property>
+                <property name="shrink-start-child">False</property>
+                <property name="shrink-end-child">False</property>
+                <property name="start-child">
+                  <object class="GtkPaned" id="user_pane">
+            <property name="orientation">vertical</property>
+            <property name="resize-start-child">True</property>
+            <property name="shrink-start-child">False</property>
+            <property name="resize-end-child">False</property>
+            <property name="shrink-end-child">True</property>
+            <property name="start-child">
+              <object class="GtkNotebook" id="user_tabs">
+                <property name="vexpand">True</property>
+              </object>
+            </property>
+            <property name="end-child">
+              <object class="GtkScrolledWindow">
+                <property name="has-frame">True</property>
+                <property name="height-request">120</property>
+                <property name="margin-top">4</property>
+                <property name="child">
+                  <object class="GtkTextView" id="user_details">
+                    <property name="editable">False</property>
+                    <property name="cursor-visible">False</property>
+                    <property name="wrap-mode">word-char</property>
+                    <property name="left-margin">6</property>
+                    <property name="top-margin">4</property>
+                  </object>
+                </property>
+              </object>
+            </property>
+          </object>
+                </property>
+                <property name="end-child">
+                  <object class="GtkPaned" id="subject_pane">
+            <property name="orientation">vertical</property>
+            <property name="resize-start-child">True</property>
+            <property name="shrink-start-child">False</property>
+            <property name="resize-end-child">False</property>
+            <property name="shrink-end-child">True</property>
+            <property name="start-child">
+              <object class="GtkNotebook" id="subject_tabs">
+                <property name="vexpand">True</property>
+              </object>
+            </property>
+            <property name="end-child">
+              <object class="GtkScrolledWindow">
+                <property name="has-frame">True</property>
+                <property name="height-request">120</property>
+                <property name="margin-top">4</property>
+                <property name="child">
+                  <object class="GtkTextView" id="subject_details">
+                    <property name="editable">False</property>
+                    <property name="cursor-visible">False</property>
+                    <property name="wrap-mode">word-char</property>
+                    <property name="left-margin">6</property>
+                    <property name="top-margin">4</property>
+                  </object>
+                </property>
+              </object>
+            </property>
+          </object>
+                </property>
+              </object>
+            </property>
+            <property name="end-child">
+              <object class="GtkPaned" id="object_pane">
+            <property name="orientation">vertical</property>
+            <property name="resize-start-child">True</property>
+            <property name="shrink-start-child">False</property>
+            <property name="resize-end-child">False</property>
+            <property name="shrink-end-child">True</property>
+            <property name="start-child">
+              <object class="GtkNotebook" id="object_tabs">
+                <property name="vexpand">True</property>
+              </object>
+            </property>
+            <property name="end-child">
+              <object class="GtkScrolledWindow">
+                <property name="has-frame">True</property>
+                <property name="height-request">120</property>
+                <property name="margin-top">4</property>
+                <property name="child">
+                  <object class="GtkTextView" id="object_details">
+                    <property name="editable">False</property>
+                    <property name="cursor-visible">False</property>
+                    <property name="wrap-mode">word-char</property>
+                    <property name="left-margin">6</property>
+                    <property name="top-margin">4</property>
+                  </object>
+                </property>
+              </object>
+            </property>
+          </object>
+            </property>
+          </object>
+        </child>
+      </object>
+    </child>
+  </template>
+</interface>

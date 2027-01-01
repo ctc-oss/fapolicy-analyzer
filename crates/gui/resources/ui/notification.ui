@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+     Copyright Concurrent Technologies Corporation 2021
+
+     This program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+     the Free Software Foundation, either version 3 of the License, or
+     (at your option) any later version.
+
+     This program is distributed in the hope that it will be useful,
+     but WITHOUT ANY WARRANTY; without even the implied warranty of
+     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+     GNU General Public License for more details.
+
+     You should have received a copy of the GNU General Public License
+     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+<!-- GTK4 port of fapolicy_analyzer/glade/notification.glade -->
+<interface domain="fapolicy-analyzer">
+  <requires lib="gtk" version="4.12"/>
+  <template class="FapolicyNotification" parent="GtkWidget">
+    <property name="halign">center</property>
+    <property name="valign">start</property>
+    <child>
+      <object class="GtkRevealer" id="revealer">
+        <property name="transition-type">slide-down</property>
+        <child>
+          <object class="GtkBox" id="container">
+            <property name="valign">start</property>
+            <property name="spacing">20</property>
+            <style>
+              <class name="app-notification"/>
+            </style>
+            <child>
+              <object class="GtkLabel" id="message">
+                <property name="wrap">True</property>
+                <property name="width-chars">30</property>
+                <property name="max-width-chars">100</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton" id="close_button">
+                <property name="label" translatable="yes">x</property>
+                <property name="has-frame">False</property>
+                <property name="valign">center</property>
+                <signal name="clicked" handler="on_close_clicked" swapped="true"/>
+                <style>
+                  <class name="close"/>
+                </style>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </template>
+</interface>

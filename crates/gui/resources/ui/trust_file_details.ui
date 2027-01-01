@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+     Copyright Concurrent Technologies Corporation 2021
+
+     This program is free software: you can redistribute it and/or modify
+     it under the terms of the GNU General Public License as published by
+     the Free Software Foundation, either version 3 of the License, or
+     (at your option) any later version.
+
+     This program is distributed in the hope that it will be useful,
+     but WITHOUT ANY WARRANTY; without even the implied warranty of
+     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+     GNU General Public License for more details.
+
+     You should have received a copy of the GNU General Public License
+     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+<!-- GTK4 port of fapolicy_analyzer/glade/trust_file_details.glade (GtkAlignment -> margins) -->
+<interface domain="fapolicy-analyzer">
+  <requires lib="gtk" version="4.12"/>
+  <template class="FapolicyTrustFileDetails" parent="GtkWidget">
+    <property name="hexpand">True</property>
+    <property name="vexpand">True</property>
+    <child>
+      <object class="GtkGrid">
+        <property name="row-homogeneous">True</property>
+        <property name="column-homogeneous">True</property>
+        <property name="row-spacing">6</property>
+        <child>
+          <object class="GtkFrame">
+            <property name="label" translatable="yes">In Database</property>
+            <property name="child">
+              <object class="GtkScrolledWindow">
+                <property name="vexpand">True</property>
+                <property name="child">
+                  <object class="GtkTextView" id="in_database_view">
+                    <property name="editable">False</property>
+                    <property name="cursor-visible">False</property>
+                    <property name="accepts-tab">False</property>
+                    <property name="monospace">True</property>
+                    <property name="wrap-mode">word-char</property>
+                    <property name="left-margin">12</property>
+                    <property name="top-margin">4</property>
+                  </object>
+                </property>
+              </object>
+            </property>
+            <layout>
+              <property name="column">0</property>
+              <property name="row">0</property>
+            </layout>
+          </object>
+        </child>
+        <child>
+          <object class="GtkFrame">
+            <property name="label" translatable="yes">On File System</property>
+            <property name="child">
+              <object class="GtkScrolledWindow">
+                <property name="vexpand">True</property>
+                <property name="child">
+                  <object class="GtkTextView" id="on_file_system_view">
+                    <property name="editable">False</property>
+                    <property name="cursor-visible">False</property>
+                    <property name="accepts-tab">False</property>
+                    <property name="monospace">True</property>
+                    <property name="wrap-mode">word-char</property>
+                    <property name="left-margin">12</property>
+                    <property name="top-margin">4</property>
+                  </object>
+                </property>
+              </object>
+            </property>
+            <layout>
+              <property name="column">0</property>
+              <property name="row">1</property>
+            </layout>
+          </object>
+        </child>
+        <child>
+          <object class="GtkFrame">
+            <property name="label" translatable="yes">File Trust Status</property>
+            <property name="child">
+              <object class="GtkScrolledWindow">
+                <property name="vexpand">True</property>
+                <property name="child">
+                  <object class="GtkTextView" id="trust_status_view">
+                    <property name="editable">False</property>
+                    <property name="cursor-visible">False</property>
+                    <property name="accepts-tab">False</property>
+                    <property name="wrap-mode">word-char</property>
+                    <property name="left-margin">12</property>
+                    <property name="top-margin">4</property>
+                  </object>
+                </property>
+              </object>
+            </property>
+            <layout>
+              <property name="column">0</property>
+              <property name="row">2</property>
+            </layout>
+          </object>
+        </child>
+      </object>
+    </child>
+  </template>
+</interface>

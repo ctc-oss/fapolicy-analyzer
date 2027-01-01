@@ -1,0 +1,55 @@
+[package]
+name = "fapolicy-gui"
+description = "GTK4 user interface for the fapolicy-analyzer"
+license = "GPL-3.0-or-later"
+version = "1.5.1"
+edition = "2021"
+# gtk4 0.11.5 / gtk-rs-core 0.22 declare rust-version 1.92, which is exactly the
+# rust-toolset in EL9.8 and EL10.2. Pin gtk4 before bumping past what EL ships.
+rust-version = "1.92"
+build = "build.rs"
+
+[lib]
+name = "fapolicy_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fapolicy-analyzer-gui"
+path = "src/main.rs"
+
+[dependencies]
+# v4_12 is the EL9 floor (gtk4 4.12.3); do not raise without dropping EL9
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+gettext-rs = { version = "0.7", features = ["gettext-system"] }
+clap = { version = "4.5", features = ["derive"] }
+env_logger = "0.11"
+log = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# matches the toml major pulled in by confy 0.4 in fapolicy-app
+toml = "0.5"
+thiserror = "2"
+# bounded worker -> main loop channel for trust checks (as in the gtk-rs book)
+async-channel = "2"
+# already in the tree through fapolicy-trust
+rayon = "1.5"
+# pre-deploy backups of fapolicyd's data (fapd_dbase.py used Python's tarfile)
+tar = "0.4"
+flate2 = "1"
+
+fapolicy-analyzer = { path = "../analyzer" }
+fapolicy-app = { path = "../app" }
+fapolicy-daemon = { path = "../daemon" }
+fapolicy-rules = { path = "../rules" }
+fapolicy-trust = { path = "../trust" }
+fapolicy-util = { path = "../util" }
+
+[dev-dependencies]
+tempfile = "3.3"
+
+[features]
+default = []
+# mirror the fapolicy-pyo3 features so packaging can enable the same set
+audit = []
+stats = []
+xdg = ["fapolicy-app/xdg"]
