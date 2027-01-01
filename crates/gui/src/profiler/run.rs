@@ -13,168 +13,228 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! One profiling run on a worker thread, replacing `PyProfiler.profile_all` in
-//! fapolicy-pyo3: stop fapolicyd, start the profiling instance
-//! (`fapolicy_daemon::profiler::Profiler`), run the target, put fapolicyd back.
-//!
-//! The target's stdout and stderr go straight to their log files instead of pipes
-//! read after it exits, so a chatty target cannot fill a pipe and hang.
+//! One worker owns the daemon, the target and any reloads until restoration.
+//! No other thread writes policy files or borrows the backend session.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions, Permissions};
 use std::io;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fapolicy_daemon::profiler::Profiler;
+use async_channel::{Receiver, Sender};
+use fapolicy_daemon::error::Error;
+use fapolicy_daemon::profiler::{run_target, Profiler};
+use fapolicy_rules::db::DB;
+use tempfile::TempDir;
 use thiserror::Error;
 
 use super::args::Session;
 
-/// The fapolicyd binary the profiling instance runs (`Daemon::start`).
-pub const FAPOLICYD: &str = "/usr/sbin/fapolicyd";
-/// Where the logs go (`PyProfiler::new`).
 pub const LOG_DIR: &str = "/var/tmp";
-const POLL: Duration = Duration::from_millis(200);
 
-/// The three files a run writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogPaths {
-    /// fapolicyd's debug output: the events to analyze.
     pub events: PathBuf,
     pub stdout: PathBuf,
     pub stderr: PathBuf,
 }
 
 impl LogPaths {
-    /// `<dir>/.fapa<epoch>.{events,stdout,stderr}`, as the Python backend named them.
-    pub fn in_dir(dir: &Path, epoch: u64) -> LogPaths {
-        let path = |suffix: &str| dir.join(format!(".fapa{epoch}.{suffix}"));
-        LogPaths {
-            events: path("events"),
-            stdout: path("stdout"),
-            stderr: path("stderr"),
+    fn in_dir(dir: &Path) -> Self {
+        Self {
+            events: dir.join("events"),
+            stdout: dir.join("stdout"),
+            stderr: dir.join("stderr"),
         }
     }
 }
 
 #[derive(Debug, Error)]
 pub enum RunError {
-    #[error("{FAPOLICYD} is not installed")]
-    NoFapolicyd,
-    #[error("failed to start the profiling daemon: {0}")]
-    Activate(String),
-    #[error("failed to run the target: {0}")]
-    Exec(#[source] io::Error),
-    #[error("failed to wait for the target: {0}")]
-    Wait(#[source] io::Error),
+    #[error("{0}")]
+    Activate(Error),
+    #[error("{0}")]
+    Exec(Error),
+    #[error("The profiling worker stopped unexpectedly. Check the service and policy.")]
+    Worker,
 }
 
-impl RunError {
-    /// Whether the backend failed before the target could run (`PROFILER_INIT_ERROR`)
-    /// rather than the target itself (`PROFILER_EXEC_ERROR`).
-    pub fn is_init(&self) -> bool {
-        matches!(self, RunError::NoFapolicyd | RunError::Activate(_))
-    }
-}
-
-/// Progress reported to the main loop.
 #[derive(Debug)]
 pub enum RunEvent {
-    /// The target is running.
-    Exec { pid: u32 },
-    /// Whole seconds since the target started.
+    Exec {
+        pid: u32,
+    },
     Tick(u64),
-    /// The run is over and fapolicyd is back in its previous state.
+    Reloaded(Result<(), String>),
+    /// Sent only after the backend has attempted recovery.
     Done(Result<(), RunError>),
 }
 
-/// A running profiling session.
 pub struct RunHandle {
     kill: Arc<AtomicBool>,
+    reloads: Sender<DB>,
     thread: JoinHandle<()>,
     pub logs: LogPaths,
 }
 
 impl RunHandle {
-    /// Ask the target to stop (`ProcHandle.kill`).
     pub fn kill(&self) {
-        self.kill.store(true, Ordering::Relaxed);
+        self.kill.store(true, Ordering::Release);
     }
 
     pub fn is_finished(&self) -> bool {
         self.thread.is_finished()
     }
+
+    pub fn reload(&self, rules: DB) -> Result<(), String> {
+        if self.kill.load(Ordering::Acquire) {
+            return Err("Profiling is stopping".into());
+        }
+        self.reloads.try_send(rules).map_err(|e| {
+            if e.is_closed() {
+                "No active profiling session"
+            } else {
+                "A rule reload is already pending"
+            }
+            .to_string()
+        })
+    }
 }
 
-/// Create the log files and start the run on a worker. Events go to `events`.
-pub fn start(
-    session: Session,
-    log_dir: &Path,
-    events: async_channel::Sender<RunEvent>,
-) -> io::Result<RunHandle> {
-    let epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default();
-    let logs = LogPaths::in_dir(log_dir, epoch);
-    // created up front so a bad log directory fails the start, as in Python
-    File::create(&logs.events)?;
-    let stdout = File::create(&logs.stdout)?;
-    let stderr = File::create(&logs.stderr)?;
-
-    let kill = Arc::new(AtomicBool::new(false));
-    let thread = {
-        let kill = Arc::clone(&kill);
-        let events_log = logs.events.clone();
-        thread::Builder::new()
-            .name("profiler".into())
-            .spawn(move || {
-                let result = run(&session, events_log, stdout, stderr, &kill, &events);
-                let _ = events.send_blocking(RunEvent::Done(result));
-            })?
-    };
-    Ok(RunHandle { kill, thread, logs })
+impl Drop for RunHandle {
+    fn drop(&mut self) {
+        self.kill();
+    }
 }
 
-fn run(
-    session: &Session,
-    events_log: PathBuf,
+/// Prepare on a blocking worker. A private directory reserves all three
+/// names, but only Profiler::activate_cancellable creates the event file.
+pub(super) struct Prepared {
+    dir: TempDir,
     stdout: File,
     stderr: File,
-    kill: &AtomicBool,
-    events: &async_channel::Sender<RunEvent>,
-) -> Result<(), RunError> {
-    // The profiling instance is started by a thread that unwraps the spawn, so a
-    // missing binary would only show as a panic on stderr.
-    if !Path::new(FAPOLICYD).exists() {
-        return Err(RunError::NoFapolicyd);
-    }
-    let mut profiler = Profiler::new();
-    profiler.events_log = Some(events_log);
-    profiler
-        .activate_with_rules(None)
-        .map_err(|e| RunError::Activate(e.to_string()))?;
-
-    let result = run_target(session, stdout, stderr, kill, events);
-
-    if let Err(e) = profiler.deactivate() {
-        log::warn!("profiler deactivate failed: {e}");
-    }
-    result
 }
 
-fn run_target(
-    session: &Session,
-    stdout: File,
-    stderr: File,
-    kill: &AtomicBool,
-    events: &async_channel::Sender<RunEvent>,
-) -> Result<(), RunError> {
+impl Prepared {
+    pub(super) fn new(parent: &Path) -> io::Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix(".fapa-")
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in(parent)?;
+        let logs = LogPaths::in_dir(dir.path());
+        let output = |path: &Path| {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+        };
+        Ok(Self {
+            stdout: output(&logs.stdout)?,
+            stderr: output(&logs.stderr)?,
+            dir,
+        })
+    }
+
+    pub(super) fn start(self, session: Session, events: Sender<RunEvent>) -> io::Result<RunHandle> {
+        let logs = LogPaths::in_dir(self.dir.path());
+        let kill = Arc::new(AtomicBool::new(false));
+        let (reloads, requests) = async_channel::bounded(1);
+        let thread = {
+            let kill = kill.clone();
+            thread::Builder::new()
+                .name("profiler".into())
+                .spawn(move || {
+                    let result = catch_unwind(AssertUnwindSafe(|| {
+                        self.run(session, &kill, &events, requests)
+                    }))
+                    .unwrap_or(Err(RunError::Worker));
+                    if let Err(error) = &result {
+                        // The last-resort application shutdown may no longer pump GTK.
+                        log::error!("profiling failed: {error}");
+                    }
+                    let _ = events.send_blocking(RunEvent::Done(result));
+                })?
+        };
+        Ok(RunHandle {
+            kill,
+            thread,
+            reloads,
+            logs,
+        })
+    }
+
+    fn run(
+        self,
+        session: Session,
+        kill: &AtomicBool,
+        events: &Sender<RunEvent>,
+        reloads: Receiver<DB>,
+    ) -> Result<(), RunError> {
+        let mut profiler = Profiler::new();
+        profiler.events_log = Some(self.dir.path().join("events"));
+        if let Err(error) = profiler.activate_cancellable(None, kill) {
+            // Activation already calls finish. A combined recovery failure is
+            // a distinct error and must be shown even when Stop was pressed.
+            if matches!(&error, Error::IOError(e) if e.kind() == io::ErrorKind::Interrupted)
+                && kill.load(Ordering::Acquire)
+            {
+                return Ok(());
+            }
+            return Err(RunError::Activate(error));
+        }
+
+        let mut command = target(&session, self.stdout, self.stderr);
+        let mut dir = Some(self.dir);
+        let result = run_target(
+            &mut command,
+            kill,
+            || {
+                if let Ok(db) = reloads.try_recv() {
+                    let result = if kill.load(Ordering::Acquire) {
+                        Err("Profiling is stopping".into())
+                    } else {
+                        profiler.reload(&db).map_err(|e| e.to_string())
+                    };
+                    let _ = events.send_blocking(RunEvent::Reloaded(result));
+                }
+                profiler.is_active()
+            },
+            |pid, elapsed| {
+                let event = if elapsed == 0 {
+                    // Only publish paths for a capture that actually started.
+                    if let Some(dir) = dir.take() {
+                        let _ = dir.keep();
+                    }
+                    RunEvent::Exec { pid }
+                } else {
+                    RunEvent::Tick(elapsed)
+                };
+                let _ = events.send_blocking(event);
+            },
+        );
+        reloads.close();
+        if reloads.try_recv().is_ok() {
+            let _ = events.send_blocking(RunEvent::Reloaded(Err(
+                "The profiling session ended before rules were submitted".into(),
+            )));
+        }
+        profiler.finish(result).map_err(RunError::Exec)
+    }
+}
+
+/// Blocking setup for callers outside the GTK main loop.
+pub fn start(session: Session, log_dir: &Path, events: Sender<RunEvent>) -> io::Result<RunHandle> {
+    Prepared::new(log_dir)?.start(session, events)
+}
+
+fn target(session: &Session, stdout: File, stderr: File) -> Command {
     let mut command = Command::new(&session.program);
     command
         .args(&session.args)
@@ -189,80 +249,100 @@ fn run_target(
     if let Some(uid) = session.uid {
         command.uid(uid);
     }
-    let mut child = command.spawn().map_err(RunError::Exec)?;
-    let _ = events.send_blocking(RunEvent::Exec { pid: child.id() });
-
-    let started = Instant::now();
-    let mut last_tick = 0;
-    let mut killed = false;
-    loop {
-        if child.try_wait().map_err(RunError::Wait)?.is_some() {
-            return Ok(());
-        }
-        if kill.load(Ordering::Relaxed) && !killed {
-            killed = true;
-            if let Err(e) = child.kill() {
-                log::warn!("failed to kill profiling target: {e}");
-            }
-        }
-        thread::sleep(POLL);
-        let seconds = started.elapsed().as_secs();
-        if seconds > last_tick {
-            last_tick = seconds;
-            let _ = events.send_blocking(RunEvent::Tick(seconds));
-        }
-    }
+    command
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
-    fn log_names() {
-        let logs = LogPaths::in_dir(Path::new("/var/tmp"), 42);
-        assert_eq!(logs.events, PathBuf::from("/var/tmp/.fapa42.events"));
-        assert_eq!(logs.stderr, PathBuf::from("/var/tmp/.fapa42.stderr"));
+    fn log_names() -> io::Result<()> {
+        let parent = tempfile::tempdir()?;
+        let old = parent.path().join("events");
+        fs::write(&old, "previous capture")?;
+        let a = Prepared::new(parent.path())?;
+        let b = Prepared::new(parent.path())?;
+        assert_ne!(a.dir.path(), b.dir.path());
+        let logs = LogPaths::in_dir(a.dir.path());
+        assert!(!logs.events.exists());
+        for (path, mode) in [
+            (a.dir.path(), 0o700),
+            (&logs.stdout, 0o600),
+            (&logs.stderr, 0o600),
+        ] {
+            assert_eq!(path.metadata()?.permissions().mode() & 0o777, mode);
+        }
+        drop(a);
+        assert!(!logs.stdout.exists());
+        assert_eq!(fs::read_to_string(old)?, "previous capture");
+        Ok(())
     }
 
-    #[test]
-    fn target_output_goes_to_files_and_can_be_killed() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let out = dir.path().join("out");
-        let err = dir.path().join("err");
-        let session = Session {
-            program: PathBuf::from("/bin/sh"),
-            args: vec!["-c".into(), "echo hello; echo oops >&2; sleep 30".into()],
+    fn shell(parent: &Path, script: &str) -> Session {
+        Session {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
             display: "sh".into(),
             uid: None,
             gid: None,
-            pwd: dir.path().to_path_buf(),
-            env: vec![],
+            pwd: parent.into(),
+            env: vec![("CHECK_OUTPUT".into(), "hello".into())],
             form: Default::default(),
-        };
-        let (tx, rx) = async_channel::unbounded();
-        let kill = Arc::new(AtomicBool::new(false));
-        let killer = Arc::clone(&kill);
-        let worker = thread::spawn(move || {
-            run_target(
-                &session,
-                File::create(&out).expect("out"),
-                File::create(&err).expect("err"),
-                &killer,
-                &tx,
-            )
-        });
-        assert!(matches!(rx.recv_blocking(), Ok(RunEvent::Exec { .. })));
-        assert!(matches!(rx.recv_blocking(), Ok(RunEvent::Tick(1))));
-        kill.store(true, Ordering::Relaxed);
-        worker.join().expect("join").expect("run");
+        }
+    }
+
+    #[test]
+    fn target_output_goes_to_files_and_can_be_killed() -> Result<(), Error> {
+        let parent = tempfile::tempdir()?;
+        let files = Prepared::new(parent.path())?;
+        let session = shell(
+            parent.path(),
+            "echo $CHECK_OUTPUT; echo oops >&2; exec sleep 30",
+        );
+        let mut command = target(&session, files.stdout, files.stderr);
+        let kill = AtomicBool::new(false);
+        let mut ticks = vec![];
+        run_target(
+            &mut command,
+            &kill,
+            || true,
+            |_, elapsed| {
+                ticks.push(elapsed);
+                if elapsed == 1 {
+                    kill.store(true, Ordering::Release);
+                }
+            },
+        )?;
+        assert_eq!(ticks, [0, 1]);
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("out")).expect("read"),
+            fs::read_to_string(files.dir.path().join("stdout"))?,
             "hello\n"
         );
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("err")).expect("read"),
+            fs::read_to_string(files.dir.path().join("stderr"))?,
             "oops\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_target_and_early_stop_are_distinct() -> Result<(), Error> {
+        let parent = tempfile::tempdir()?;
+        let session = shell(parent.path(), "exit 7");
+        let files = Prepared::new(parent.path())?;
+        let mut command = target(&session, files.stdout, files.stderr);
+        let kill = AtomicBool::new(true);
+        run_target(
+            &mut command,
+            &kill,
+            || false,
+            |_, _| panic!("launched after stop"),
+        )?;
+        kill.store(false, Ordering::Release);
+        let err = run_target(&mut command, &kill, || true, |_, _| {}).expect_err("nonzero exit");
+        assert!(err.to_string().contains('7'));
+        Ok(())
     }
 }

@@ -149,7 +149,19 @@ impl MainWindow {
             },
         );
 
-        self.imp().subscriptions.replace(vec![dirty, daemon]);
+        let win = self.downgrade();
+        let profiling = store.select(
+            |state| state.profiler.phase,
+            move |_| {
+                if let Some(win) = win.upgrade() {
+                    win.rebuild_toolbar();
+                    win.show_daemon_status(win.ctx().store.state().daemon_status);
+                }
+            },
+        );
+        self.imp()
+            .subscriptions
+            .replace(vec![dirty, daemon, profiling]);
     }
 
     /// Title gets a leading "*" while there are undeployed changesets.
@@ -175,7 +187,9 @@ impl MainWindow {
             .ctx
             .get()
             .is_some_and(|ctx| ctx.daemon.control_permitted());
-        let (start, stop) = status.controls_enabled(permitted && !self.imp().deploying.get());
+        let (start, stop) = status.controls_enabled(
+            permitted && !self.imp().deploying.get() && !self.ctx().profiler.is_running(),
+        );
         self.action_set_enabled("win.fapd-start", start);
         self.action_set_enabled("win.fapd-stop", stop);
     }
@@ -265,10 +279,31 @@ impl MainWindow {
     fn rebuild_toolbar(&self) {
         let imp = self.imp();
         let base = imp.base_actions.get().cloned().unwrap_or_default();
-        let merged = match imp.page.borrow().as_ref() {
-            Some(page) => base.merge(&page.actions()),
-            None => base,
+        let page = imp
+            .page
+            .borrow()
+            .as_ref()
+            .map(|p| p.actions())
+            .unwrap_or_default();
+        let base = if self.ctx().profiler.is_running()
+            && !page.groups().any(|(name, _)| name == "profiler")
+        {
+            let service = self.ctx().profiler.clone();
+            let store = self.ctx().store.clone();
+            let stop = UiAction::new(
+                tr("Stop"),
+                tr("Stop Profiling"),
+                "media-playback-stop",
+                move || service.stop(),
+            )
+            .with_sensitivity(move || {
+                store.state().profiler.phase != crate::store::ProfilerPhase::Stopping
+            });
+            base.with_group("actions", [stop])
+        } else {
+            base
         };
+        let merged = base.merge(&page);
         imp.toolbar.rebuild(&merged);
     }
 

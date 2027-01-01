@@ -184,7 +184,10 @@ impl WindowImpl for MainWindow {
         let obj = self.obj();
         let store = &obj.ctx().store;
         if self.close_confirmed.get()
-            || (!store.mutating() && !store.state().is_dirty() && obj.unsaved_page().is_none())
+            || (!obj.ctx().profiler.is_running()
+                && !store.mutating()
+                && !store.state().is_dirty()
+                && obj.unsaved_page().is_none())
         {
             return self.parent_close_request();
         }
@@ -197,8 +200,14 @@ impl WindowImpl for MainWindow {
             crate::operations::idle(store).await;
             let dirty = store.state().is_dirty() || win.unsaved_page().is_some();
             if !dirty || crate::dialogs::discard_unapplied_changes(&win).await {
-                win.imp().close_confirmed.set(true);
-                win.close();
+                win.set_sensitive(false);
+                if win.ctx().profiler.stop_before_close().await {
+                    win.imp().close_confirmed.set(true);
+                    win.close();
+                } else {
+                    win.set_sensitive(true);
+                    win.imp().closing.set(false);
+                }
             } else {
                 win.imp().closing.set(false);
             }

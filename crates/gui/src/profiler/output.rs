@@ -29,7 +29,7 @@ use crate::store::{ProfilerPhase, ProfilerState};
 pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
 fn escape(text: &str) -> String {
-    markup_escape_text(text).to_string()
+    markup_escape_text(&text.replace('\0', "�")).to_string()
 }
 
 /// `str(datetime.timedelta(seconds=n))`: "0:00:05", "1:02:03".
@@ -43,7 +43,7 @@ pub fn format_elapsed(seconds: u64) -> String {
 }
 
 fn starting() -> String {
-    "<span size='large'><b>Profiler starting...</b></span>".to_string()
+    crate::i18n::tr("<span size='large'><b>Starting profiler in permissive mode...</b></span>")
 }
 
 /// What the pane shows while a run is in progress; `None` when idle.
@@ -116,7 +116,7 @@ pub fn read_log(path: &Path) -> io::Result<String> {
 }
 
 /// The finished run: target fields, then each log (`display_log_output`).
-pub fn done_markup(form: &ProfilerForm, sections: &[LogSection]) -> String {
+pub fn done_markup(form: &ProfilerForm, sections: &[LogSection], error: Option<&str>) -> String {
     let mut markup = target_markup(form) + "\n\n";
     for section in sections {
         markup.push_str(&format!(
@@ -135,6 +135,9 @@ pub fn done_markup(form: &ProfilerForm, sections: &[LogSection]) -> String {
             )),
         }
         markup.push_str("\n\n");
+    }
+    if let Some(error) = error {
+        markup.push_str(&format!("<b>{}</b>", escape(error)));
     }
     markup.trim_end().to_string()
 }
@@ -191,7 +194,9 @@ mod tests {
                     content: Err(io::Error::from(io::ErrorKind::NotFound)),
                 },
             ],
+            Some("bad <policy> & restart\0 failed"),
         );
+        assert!(markup.contains("bad &lt;policy&gt; &amp; restart� failed"));
         assert!(markup.contains("cmd: ls\narg: None"));
         assert!(markup.contains("(<b>/var/tmp/x</b>)\na &amp; b\n"));
         assert!(markup.contains("Failed to open log"));

@@ -132,6 +132,10 @@ impl Daemon {
 
         // Serialize manual controls with deployment and rollback.
         let _reservation = store.mutation().await;
+        if store.state().profiler.is_running() {
+            log::warn!("The profiler owns the service");
+            return;
+        }
         let handle = self.handle.clone();
         let result = gio::spawn_blocking(move || match command {
             Command::Start => handle.start(),

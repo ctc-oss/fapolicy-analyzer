@@ -14,13 +14,12 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! fapolicyd rules model for the rules page, replacing the rules parts of
-//! fapolicy-pyo3 (`PyRule`, `to_vec`, `to_text`, `RuleChangeset.parse`,
-//! `reload_profiler_rules`). GTK-free.
+//! fapolicy-pyo3 (`PyRule`, `to_vec`, `to_text`, `RuleChangeset.parse`).
+//! The active profiler owns all reloads. GTK-free.
 
 pub mod highlight;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use fapolicy_rules::db::{Entry, DB as RulesDB};
 use fapolicy_rules::error::Error as RuleError;
@@ -28,7 +27,6 @@ use fapolicy_rules::ops::Changeset as RuleChanges;
 use fapolicy_rules::Target;
 use thiserror::Error;
 
-use crate::store::SystemState;
 use crate::textdoc::Diagnostic;
 
 /// Severity of a rule message (`Info.category`: e, w, i).
@@ -211,32 +209,6 @@ fn diagnostics_at(db: &RulesDB, starts: HashMap<&str, usize>) -> Vec<Diagnostic>
             })
         })
         .collect()
-}
-
-#[derive(Debug, Error)]
-pub enum ProfilerReloadError {
-    #[error("invalid rules_file_path in the configuration")]
-    NoRulesDir,
-    #[error("failed to write {}: {source}", path.display())]
-    Write {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    #[error("failed to signal fapolicyd: {0}")]
-    Signal(#[from] fapolicy_daemon::error::Error),
-}
-
-/// Write `compiled.rules` next to the rules dir and tell fapolicyd to reload
-/// (`reload_profiler_rules`), so a running profiling instance picks up the rules.
-pub fn reload_profiler_rules(system: &SystemState) -> Result<(), ProfilerReloadError> {
-    let path = PathBuf::from(&system.config.system.rules_file_path)
-        .parent()
-        .ok_or(ProfilerReloadError::NoRulesDir)?
-        .join("compiled.rules");
-    fapolicy_rules::write::compiled_rules(&system.rules_db, &path)
-        .map_err(|source| ProfilerReloadError::Write { path, source })?;
-    fapolicy_daemon::pipe::reload_rules()?;
-    Ok(())
 }
 
 #[cfg(test)]

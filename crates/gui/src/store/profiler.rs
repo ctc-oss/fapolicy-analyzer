@@ -13,9 +13,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Profiling session state, replacing `profiler_reducer.py`. It lives in the store
-//! so a run keeps going (and is shown again) when the user leaves the page, and
-//! so the rules page knows when "Apply to Profiler" makes sense.
+//! Application-owned profiling state. Only Exec publishes a capture. Failed
+//! validation, startup cancellation and log collisions cannot expose old logs.
 
 use crate::profiler::args::ProfilerForm;
 use crate::profiler::run::LogPaths;
@@ -24,38 +23,33 @@ use crate::profiler::run::LogPaths;
 pub enum ProfilerPhase {
     #[default]
     Idle,
-    /// fapolicyd is being swapped for the profiling instance.
     Starting,
     Running,
-    /// Stop was pressed; waiting for the target and fapolicyd.
     Stopping,
 }
 
-/// A finished run, kept for the output pane and Analyze.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishedRun {
     pub display: String,
     pub form: ProfilerForm,
     pub logs: Option<LogPaths>,
-    /// The target ran under the profiling daemon (its events can be analyzed).
-    pub succeeded: bool,
-    /// Bumped per run so the page reloads the output once.
+    pub error: Option<String>,
     pub serial: u64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ProfilerState {
     pub phase: ProfilerPhase,
-    /// The form of the last started run (restored when the page reopens).
     pub form: ProfilerForm,
-    /// Command line of the current run.
     pub display: Option<String>,
     pub pid: Option<u32>,
     pub elapsed: Option<u64>,
-    /// Ticks since Stop was pressed (the Python page appended a dot per tick).
     pub stopping_ticks: u32,
     pub logs: Option<LogPaths>,
     pub finished: Option<FinishedRun>,
+    pub reload_pending: bool,
+    /// Keep increasing across Clear so a late output read is never reused.
+    pub serial: u64,
 }
 
 impl ProfilerState {
@@ -63,142 +57,168 @@ impl ProfilerState {
         self.phase != ProfilerPhase::Idle
     }
 
-    /// Events log of the last finished run, for Analyze.
-    pub fn analysis_log(&self) -> Option<&LogPaths> {
-        self.finished
-            .as_ref()
-            .filter(|f| f.succeeded)
-            .and_then(|f| f.logs.as_ref())
+    pub fn can_reload(&self) -> bool {
+        self.phase == ProfilerPhase::Running && !self.reload_pending
     }
-}
 
-/// What a started run reports to the store.
-#[derive(Debug)]
-pub struct RunStart {
-    pub display: String,
-    pub form: ProfilerForm,
-    pub logs: LogPaths,
+    pub fn analysis_log(&self) -> Option<&LogPaths> {
+        self.finished.as_ref()?.logs.as_ref()
+    }
 }
 
 #[derive(Debug)]
 pub enum ProfilerAction {
-    Started(Box<RunStart>),
-    Exec(u32),
+    Started(ProfilerForm),
+    Exec {
+        pid: u32,
+        display: String,
+        logs: LogPaths,
+    },
     Tick(u64),
+    Reloading,
+    Reloaded,
     Stopping,
     Done {
-        succeeded: bool,
+        error: Option<String>,
     },
-    /// Clear Fields.
     Cleared,
 }
 
 pub fn reduce(state: &mut ProfilerState, action: ProfilerAction) {
     match action {
-        ProfilerAction::Started(start) => {
-            let RunStart {
-                display,
+        ProfilerAction::Started(form) if !state.is_running() => {
+            *state = ProfilerState {
+                phase: ProfilerPhase::Starting,
                 form,
-                logs,
-            } = *start;
-            state.phase = ProfilerPhase::Starting;
-            state.form = form;
-            state.display = Some(display);
-            state.pid = None;
-            state.elapsed = None;
-            state.stopping_ticks = 0;
-            state.logs = Some(logs);
+                serial: state.serial + 1,
+                ..Default::default()
+            };
         }
-        ProfilerAction::Exec(pid) => {
+        ProfilerAction::Exec { pid, display, logs }
+            if state.is_running() && state.pid.is_none() =>
+        {
+            state.display = Some(display);
+            state.logs = Some(logs);
             state.pid = Some(pid);
             if state.phase == ProfilerPhase::Starting {
                 state.phase = ProfilerPhase::Running;
             }
         }
-        ProfilerAction::Tick(seconds) => {
+        ProfilerAction::Tick(seconds) if state.is_running() => {
             state.elapsed = Some(seconds);
             if state.phase == ProfilerPhase::Stopping {
                 state.stopping_ticks += 1;
             }
         }
-        ProfilerAction::Stopping => {
-            if state.is_running() {
-                state.phase = ProfilerPhase::Stopping;
-            }
-        }
-        ProfilerAction::Done { succeeded } => {
-            let serial = state.finished.as_ref().map_or(1, |f| f.serial + 1);
+        ProfilerAction::Reloading if state.can_reload() => state.reload_pending = true,
+        ProfilerAction::Reloaded => state.reload_pending = false,
+        ProfilerAction::Stopping if state.is_running() => state.phase = ProfilerPhase::Stopping,
+        ProfilerAction::Done { error } if state.is_running() => {
             state.finished = Some(FinishedRun {
                 display: state.display.take().unwrap_or_default(),
                 form: state.form.clone(),
                 logs: state.logs.take(),
-                succeeded,
-                serial,
+                error,
+                serial: state.serial,
             });
             state.phase = ProfilerPhase::Idle;
             state.pid = None;
             state.elapsed = None;
+            state.reload_pending = false;
         }
-        ProfilerAction::Cleared => {
-            if !state.is_running() {
-                *state = ProfilerState {
-                    finished: None,
-                    ..ProfilerState::default()
-                };
-            }
+        ProfilerAction::Cleared if !state.is_running() => {
+            *state = ProfilerState {
+                serial: state.serial,
+                ..Default::default()
+            };
         }
+        _ => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
+
+    fn start() -> ProfilerAction {
+        ProfilerAction::Started(ProfilerForm {
+            executable: "ls".into(),
+            ..Default::default()
+        })
+    }
+
+    fn exec() -> ProfilerAction {
+        ProfilerAction::Exec {
+            pid: 42,
+            display: "ls -l".into(),
+            logs: LogPaths {
+                events: "events".into(),
+                stdout: "stdout".into(),
+                stderr: "stderr".into(),
+            },
+        }
+    }
 
     #[test]
     fn run_lifecycle() {
         let mut state = ProfilerState::default();
-        let logs = LogPaths::in_dir(Path::new("/var/tmp"), 1);
-        reduce(
-            &mut state,
-            ProfilerAction::Started(Box::new(RunStart {
-                display: "ls -l".into(),
-                form: ProfilerForm {
-                    executable: "ls".into(),
-                    ..Default::default()
-                },
-                logs: logs.clone(),
-            })),
-        );
-        assert!(state.is_running());
-        reduce(&mut state, ProfilerAction::Exec(42));
-        assert_eq!(state.phase, ProfilerPhase::Running);
+        reduce(&mut state, start());
+        assert!(!state.can_reload());
+        reduce(&mut state, exec());
+        assert!(state.can_reload());
         reduce(&mut state, ProfilerAction::Tick(1));
+        reduce(&mut state, ProfilerAction::Reloading);
+        assert!(!state.can_reload());
+        reduce(&mut state, ProfilerAction::Reloaded);
+        assert!(state.can_reload());
         reduce(&mut state, ProfilerAction::Stopping);
         reduce(&mut state, ProfilerAction::Tick(2));
         assert_eq!(state.stopping_ticks, 1);
-        reduce(&mut state, ProfilerAction::Done { succeeded: true });
+        assert!(!state.can_reload());
+        reduce(&mut state, ProfilerAction::Done { error: None });
         assert!(!state.is_running());
-        assert_eq!(state.analysis_log(), Some(&logs));
+        assert!(state.analysis_log().is_some());
         assert_eq!(state.form.executable, "ls");
-        let finished = state.finished.clone().expect("finished");
-        assert_eq!(finished.display, "ls -l");
-        assert_eq!(finished.serial, 1);
-        // a failed run keeps its logs for display but cannot be analyzed
+        assert_eq!(state.finished.as_ref().expect("finished").display, "ls -l");
+        assert_eq!(state.serial, 1);
+        reduce(&mut state, start());
+        assert!(state.analysis_log().is_none());
         reduce(
             &mut state,
-            ProfilerAction::Started(Box::new(RunStart {
-                display: "x".into(),
-                form: ProfilerForm::default(),
-                logs: logs.clone(),
-            })),
+            ProfilerAction::Done {
+                error: Some("activation failed".into()),
+            },
         );
-        reduce(&mut state, ProfilerAction::Done { succeeded: false });
-        assert_eq!(state.analysis_log(), None);
-        assert_eq!(state.finished.as_ref().map(|f| f.serial), Some(2));
+        assert!(state.analysis_log().is_none());
+        assert_eq!(state.serial, 2);
         reduce(&mut state, ProfilerAction::Cleared);
         assert!(state.finished.is_none());
         assert!(state.form.is_empty());
+        reduce(&mut state, start());
+        assert_eq!(state.serial, 3);
+    }
+
+    #[test]
+    fn stop_wins_over_exec_and_errors_preserve_real_captures() {
+        let mut state = ProfilerState::default();
+        reduce(&mut state, start());
+        reduce(&mut state, ProfilerAction::Stopping);
+        reduce(&mut state, exec());
+        assert_eq!(state.phase, ProfilerPhase::Stopping);
+        assert!(!state.can_reload());
+        reduce(
+            &mut state,
+            ProfilerAction::Done {
+                error: Some("restart failed".into()),
+            },
+        );
+        assert!(state.analysis_log().is_some());
+        reduce(&mut state, exec());
+        assert_eq!(state.phase, ProfilerPhase::Idle);
+        assert!(state.pid.is_none());
+        assert_eq!(
+            state.finished.as_ref().and_then(|r| r.error.as_deref()),
+            Some("restart failed")
+        );
     }
 }

@@ -193,7 +193,10 @@ impl ProfilerPageWidget {
                         [
                             (format!("`{}` stdout", run.display), logs.stdout.clone()),
                             (format!("`{}` stderr", run.display), logs.stderr.clone()),
-                            ("fapolicyd".to_string(), logs.events.clone()),
+                            (
+                                tr("fapolicyd (permissive, active policy unconfirmed)"),
+                                logs.events.clone(),
+                            ),
                         ]
                         .into_iter()
                         .map(|(title, path)| LogSection {
@@ -203,8 +206,18 @@ impl ProfilerPageWidget {
                         })
                         .collect::<Vec<_>>()
                     })
-                    .map(|sections| (run.serial, done_markup(&run.form, &sections)))
-                    .unwrap_or_else(|| (run.serial, done_markup(&run.form, &[])))
+                    .map(|sections| {
+                        (
+                            run.serial,
+                            done_markup(&run.form, &sections, run.error.as_deref()),
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        (
+                            run.serial,
+                            done_markup(&run.form, &[], run.error.as_deref()),
+                        )
+                    })
             })
             .await;
             let (Some(this), Ok((serial, markup))) = (this.upgrade(), sections) else {
@@ -266,14 +279,14 @@ impl ProfilerPageWidget {
             })
         };
 
-        let idle = phase.clone();
+        let store = self.ctx().store.clone();
         let start = action(
             "Start",
             "Start Profiling",
             "media-playback-start",
             Self::start,
         )
-        .with_sensitivity(move || idle() == ProfilerPhase::Idle);
+        .with_sensitivity(move || store.state().can_profile());
         let stoppable = phase.clone();
         let stop = action("Stop", "Stop Profiling", "media-playback-stop", Self::stop)
             .with_sensitivity(move || {

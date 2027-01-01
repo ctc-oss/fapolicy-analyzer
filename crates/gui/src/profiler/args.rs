@@ -224,13 +224,23 @@ pub fn validate(form: &ProfilerForm, ctx: &Context<'_>) -> Result<Session, Vec<A
     } else {
         PathBuf::from(expand(&form.directory))
     };
-    if !form.directory.is_empty() {
-        if !pwd.exists() {
-            errors.push(ArgError::PwdDoesntExist(form.directory.clone()));
-        } else if !pwd.is_dir() {
-            errors.push(ArgError::PwdIsntDir(form.directory.clone()));
+    let label = || {
+        if form.directory.is_empty() {
+            pwd.display().to_string()
+        } else {
+            form.directory.clone()
         }
+    };
+    if !pwd.exists() {
+        errors.push(ArgError::PwdDoesntExist(label()));
+    } else if !pwd.is_dir() {
+        errors.push(ArgError::PwdIsntDir(label()));
     }
+    // Resolve once. The child changes directory before it executes the target.
+    let pwd = std::path::absolute(&pwd).unwrap_or_else(|_| {
+        errors.push(ArgError::PwdDoesntExist(label()));
+        pwd.clone()
+    });
 
     // environment, with PATH expanded against the working directory
     let mut env = match parse_env(&expand(&form.env)) {
@@ -306,7 +316,7 @@ mod tests {
                 name: "root".into(),
                 uid: 0,
                 gid: 0,
-                home: "/root".into(),
+                home: "/".into(),
                 shell: "/bin/bash".into(),
             },
             User {
@@ -427,6 +437,21 @@ mod tests {
             parse_env("nonsense"),
             Err(ArgError::EnvFormat("nonsense".into()))
         );
+    }
+
+    #[test]
+    fn implicit_home_must_exist_and_relative_cwd_is_absolute() {
+        let mut entries = users();
+        entries[0].home = "/nonexistent-home-3b".into();
+        let error = validate(&form("/bin/sh"), &ctx(&entries)).expect_err("missing home");
+        assert_eq!(
+            error,
+            vec![ArgError::PwdDoesntExist(entries[0].home.clone())]
+        );
+        let mut target = form("/bin/sh");
+        target.directory = ".".into();
+        let session = validate(&target, &ctx(&entries)).expect("cwd");
+        assert!(session.pwd.is_absolute());
     }
 
     #[test]

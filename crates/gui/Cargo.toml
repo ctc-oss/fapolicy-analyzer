@@ -36,7 +36,8 @@ rayon = "1.5"
 # pre-deploy backups of fapolicyd's data (fapd_dbase.py used Python's tarfile)
 tar = "0.4"
 flate2 = "1"
-tempfile = "3.3"
+# Private capture directories use TempDir::keep.
+tempfile = "3.20"
 # Match the ordered line diff used by the existing PyO3 bindings.
 similar = "2.1"
 

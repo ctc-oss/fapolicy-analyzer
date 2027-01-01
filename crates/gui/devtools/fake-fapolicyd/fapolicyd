@@ -1,13 +1,22 @@
 #!/bin/sh
-# Stand-in for /usr/sbin/fapolicyd when trying the profiler page on a machine
-# without fapolicyd (a container or dev VM). Never install it where a real
-# fapolicyd exists. It prints the readiness line the profiler waits for, then a
-# couple of debug-style events per second on stderr until it is killed.
+# Only for an isolated guest with a private policy and a simulated service.
+# Never install this file on the host. The test harness owns any FIFO reader.
+case "$*" in
+    --version) echo 'fapolicyd 1.3.3'; exit 0 ;;
+    '--debug --permissive --no-details') ;;
+    *) exit 2 ;;
+esac
+mode=${FAPA_FAKE_MODE:-ready}
+if [ -f /run/fake-mode ]; then read -r mode </run/fake-mode || :; fi
 echo "fapolicyd: Initializing ($*)" >&2
-sleep 1
+trap 'exit 0' TERM
+case "$mode" in
+    early) echo 'fixture startup failed' >&2; exit 23 ;;
+    delayed) sleep 1 ;;
+    timeout) while :; do sleep 0.1; done ;;
+esac
 echo "fapolicyd: Starting to listen for events" >&2
-while true; do
-  echo "rule=1 dec=allow perm=execute uid=0 gid=0 pid=$$ exe=/usr/bin/bash : path=/usr/bin/ls ftype=application/x-executable trust=1" >&2
-  echo "rule=9 dec=deny_audit perm=open uid=1000 gid=1000 pid=$$ exe=/usr/bin/python3 : path=/tmp/evil.py ftype=text/x-python trust=0" >&2
-  sleep 1
-done
+echo "rule=1 dec=allow perm=execute uid=0 gid=0 pid=$$ exe=/usr/bin/bash : path=/usr/bin/ls ftype=application/x-executable trust=1" >&2
+echo "rule=9 dec=deny_audit perm=open uid=1000 gid=1000 pid=$$ exe=/usr/bin/python3 : path=/tmp/evil.py ftype=text/x-python trust=0" >&2
+if [ "$mode" = death ]; then sleep 1; exit 24; fi
+while :; do sleep 0.1; done

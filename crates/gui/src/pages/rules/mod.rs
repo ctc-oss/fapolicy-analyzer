@@ -18,7 +18,7 @@
 //! The editor holds the working text. Validate parses it and shows the result in
 //! the Rules View, Status Information and as underlines in the editor. Save
 //! applies it as a rules changeset (asking first when it has invalid rules); the
-//! page then reloads from the new system state. Profile writes the rules for a
+//! page then reloads from the new system state. Profile submits the saved rules to a
 //! running profiler.
 
 mod view;
@@ -26,9 +26,9 @@ mod view;
 use std::sync::Arc;
 
 use fapolicy_rules::{db::DB as RulesDB, Target};
+use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gio, glib};
 
 use crate::dialogs;
 use crate::i18n::tr;
@@ -152,7 +152,7 @@ impl RulesAdminPage {
         imp.subscription.replace(Some(subscription));
         let navigator = std::rc::Rc::clone(&ctx.navigator);
         let watch = ctx.store.select(
-            |state| state.profiler.is_running(),
+            |state| state.profiler.can_reload(),
             move |_| navigator.refresh_toolbar(),
         );
         imp.profiler_watch.replace(Some(watch));
@@ -346,18 +346,9 @@ impl RulesAdminPage {
     }
 
     /// Profile button: give a running profiler the current (saved) rules.
-    pub async fn load_in_profiler(&self) {
-        let Some(system) = self.ctx().store.state().system.clone() else {
-            return;
-        };
-        let result = gio::spawn_blocking(move || crate::rules::reload_profiler_rules(&system))
-            .await
-            .unwrap_or_else(|_| Err(crate::rules::ProfilerReloadError::NoRulesDir));
-        if let Err(e) = result {
-            log::error!("profiler rules reload failed: {e}");
-            self.ctx()
-                .store
-                .notify_user(e.to_string(), NotificationKind::Error);
+    pub fn load_in_profiler(&self) {
+        if !self.is_dirty() {
+            self.ctx().profiler.reload();
         }
     }
 
@@ -399,11 +390,11 @@ impl RulesAdminPage {
             "Apply to Profiler",
             "media-seek-forward",
             |page| {
-                glib::spawn_future_local(async move { page.load_in_profiler().await });
+                page.load_in_profiler();
             },
         )
         .with_sensitivity(move || {
-            let profiling_active = store.state().profiler.is_running();
+            let profiling_active = store.state().profiler.can_reload();
             profiling_active && this.upgrade().is_some_and(|p| !p.is_dirty())
         });
 

@@ -104,7 +104,11 @@ impl AppState {
     }
 
     pub fn can_deploy(&self) -> bool {
-        self.pending && !self.recovery_required
+        self.pending && self.can_profile()
+    }
+
+    pub fn can_profile(&self) -> bool {
+        !self.recovery_required && !self.profiler.is_running()
     }
 }
 
@@ -558,6 +562,31 @@ mod tests {
         }
         assert_eq!(state.changesets.len(), 2);
         assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn profiling_reserves_service_control_without_discarding_pending_work() {
+        let mut state = AppState {
+            pending: true,
+            ..Default::default()
+        };
+        assert!(state.can_deploy());
+        reduce(
+            &mut state,
+            Action::Profiler(ProfilerAction::Started(Default::default())),
+        );
+        assert!(!state.can_deploy());
+        assert!(!state.can_profile());
+        reduce(&mut state, Action::Profiler(ProfilerAction::Stopping));
+        assert!(!state.can_deploy());
+        reduce(
+            &mut state,
+            Action::Profiler(ProfilerAction::Done { error: None }),
+        );
+        assert!(state.can_deploy());
+        assert!(state.can_profile());
+        reduce(&mut state, Action::RecoveryRequired);
+        assert!(!state.can_profile());
     }
 
     #[test]

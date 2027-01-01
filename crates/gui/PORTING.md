@@ -1,6 +1,6 @@
 # fapolicy-gui GTK4 port
 
-**Checkpoint 3A · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
+**Checkpoint 3B · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
 
 This is a development preview of the Rust UI for EL9 and EL10. Preserve the
 existing Python code, tests, Glade files, resources, translations, launchers,
@@ -9,20 +9,22 @@ The two GUIs must remain independently launchable.
 
 **Use only isolated, disposable data.** Deployment and rollback have been
 exercised against a private D-Bus service with synthetic policy files. Real
-systemd, a live daemon and production recovery remain unverified. The profiler
-still creates an event file that the backend expects to create itself.
+systemd and production recovery remain unverified. The profiler worker also
+ran against real fapolicyd 2.0.1 in two diskless guests, each with its own
+kernel and a simulated inactive service. Never install the test daemon or
+test policy on a live system.
 
 ## Building and testing
 
 Place `crates/gui` beside the PR #1157 crates in a private workspace. Add it to
 that copy's workspace members. The checkpoint package includes separate locked
 build inputs, an isolated display harness and the test logs. Leave upstream
-`Cargo.toml` and `Cargo.lock` unchanged. The GUI now directly depends on
-`similar` and uses `tempfile` at runtime. Both were already in the locked graph.
-Use the new 3A build locks for the GUI dependency list.
+`Cargo.toml` and `Cargo.lock` unchanged. The existing 3A build locks still apply.
+The declared `tempfile` minimum is now 3.20 for `TempDir::keep`. Both targets
+already lock 3.27.0. No package or lockfile was added or updated.
 
 The GUI pins gtk4-rs 0.11.5 with the GTK 4.12 API floor and requires Rust 1.92.
-PR #1157 keeps its existing Rust 1.88 workflow. The 3A runs used upstream Rust
+PR #1157 keeps its existing Rust 1.88 workflow. The 3B runs used upstream Rust
 1.92.0 on x86_64 in separate Rocky 9.9 and 10.3 RPM roots with matching EPEL
 repositories enabled. These roots shared the host kernel. The scripts use
 checksum-verified, locked sources with Cargo offline and the network isolated.
@@ -40,7 +42,7 @@ checksum-verified, locked sources with Cargo offline and the network isolated.
 
 `audit` enables the Audit Log action, `stats` the Cache Stats action and `xdg`
 per-user XDG paths. The current EL packages enable audit only. On each target,
-default, audit only, stats only, XDG only and all features passed the 190 GUI
+default, audit only, stats only, XDG only and all features passed the 194 GUI
 library tests, Clippy on all GUI targets with warnings denied, symbol checks
 and CLI help. Package formatting passed. The binary has no separate tests.
 The profiler argument test now creates its own non-executable file because
@@ -99,7 +101,8 @@ checks remain separate milestones.
 | `config_text_view.py`, `trust_filter_text_view.py`, `fapolicyd-config.lang`, `fapolicyd-filter.lang` | `src/pages/editor.rs` (`Syntax::Doc`), `src/textdoc/highlight.rs` |
 | `config_status_info.py`, `trust_filter_status_info.py` | `pages::tree::status_nodes` |
 | pyo3 `config_text`/`trust_filter_text`, `config_info`/`trust_filter_info`, `ConfigChangeset`/`TrustFilterChangeset` | `src/textdoc/mod.rs` |
-| pyo3 `PyRule`, `to_vec`, `to_text`, `RuleChangeset.parse`, `reload_profiler_rules` | `src/rules/mod.rs` |
+| pyo3 `PyRule`, `to_vec`, `to_text`, `RuleChangeset.parse` | `src/rules/mod.rs` |
+| `rules/rules_admin_page.py`, pyo3 `reload_profiler_rules` | `src/pages/rules/mod.rs`, `ProfilerService::reload`, `src/profiler/run.rs` |
 | `policy_rules_admin_page.py` (+ glade), `Switcher` | `src/pages/analysis/mod.rs`, `resources/ui/policy_analysis_page.ui` |
 | `acl_list.py`, `subject_list.py`, `object_list.py` (on `searchable_list.py`) | `src/pages/analysis/list.rs` |
 | `time_select_dialog.py`, `trust_reconciliation_dialog.py`, `confirm_change_dialog.py` | `src/pages/analysis/dialogs.rs` |
@@ -109,7 +112,8 @@ checks remain separate milestones.
 | `profiler_page.py` (+ glade) | `src/pages/profiler.rs`, `resources/ui/profiler_page.ui` |
 | `FaProfArgs`, `_args_user_home_expansion`, `expand_path`, `_make_profiling_args` | `src/profiler/args.rs` |
 | pyo3 `Profiler` / `ProcHandle` / `ExecHandle` (`profile_all`) | `src/profiler/run.rs` |
-| `profiler_feature.py` (start / kill epics) | `src/profiler/mod.rs` (`ProfilerService`) |
+| `profiler_feature.py` (start / kill epics and shutdown) | `src/profiler/mod.rs` (`ProfilerService`), `src/application.rs`, `src/window/imp.rs` |
+| Profiler Stop outside the current page, service control | `src/window/mod.rs`, `src/daemon.rs`, `src/store/mod.rs` |
 | `profiler_reducer.py` | `src/store/profiler.rs` |
 | output markup (`handle_tick`, `display_log_output`) | `src/profiler/output.rs` |
 | `stats/stats_view_page.py` (+ glade) | `src/pages/stats/mod.rs`, `resources/ui/stats_page.ui` |
@@ -302,7 +306,7 @@ text. Deploy has its own unsaved changes prompt.
 The following descriptions document the recovered implementation. Earlier timing
 figures and tests are historical. Checkpoint 1A exercised Cache Stats and the
 syslog identity view. Checkpoint 1B covered startup and shutdown for all routes.
-Profiling remains a separate checkpoint.
+See the 3B section for the current profiling flow.
 
 The main window uses menu sensitivity rules (root/PROF_UI_ENABLE/`/tmp/prof_ui_enable` for the
 profiler, audit/stats features, daemon start/stop by status and root), `*` title marker
@@ -363,11 +367,67 @@ The Python UI at PR #1157 stops it after the last viewer closes. Returning to
 Cache Stats here includes samples received while another page was visible.
 The chart legend is placed above the plot to leave isolated points visible.
 
-## Other inherited behavior
+## Profiler lifecycle and reload at 3B
 
-The profiler page contains a command form, log viewer and Stop and Analyze
-actions. The old backend call sequence is incompatible with HEAD. Checkpoint
-3B will adopt the backend-managed lifecycle before real runs are considered.
+### Behavior kept
+
+- Start validates the five form fields together. A worker resolves the selected
+  user or numeric UID, primary GID, executable, arguments, working directory and
+  environment. The target inherits the environment with the submitted overrides.
+  A missing program or working directory prevents activation.
+- The application owns the run across page changes. One worker owns one
+  `fapolicy_daemon::profiler::Profiler` from `activate_cancellable` through
+  `run_target`, any calls to `reload`, and `finish`. The backend holds the policy
+  lock, records the prior service state and starts a foreground permissive
+  daemon. Readiness precedes launch. An initially inactive service stays
+  inactive. Cancellation during startup also runs backend cleanup.
+- The target writes stdout and stderr directly to separate files. The form
+  is read-only during the run. The page shows the PID, command and elapsed
+  time, restores the form on return, and offers Clear Fields when idle.
+  On completion, Target Output includes the capture paths, escaped output
+  and any execution and recovery errors. Analyze opens the debug event
+  import for a run that reached Exec, including targets that exited nonzero.
+- Start uses the existing policy. Apply to Profiler on Rules submits the
+  saved rules through the active session. An unsaved buffer cannot be
+  submitted. The backend validates the candidate and can restore the
+  previous override when the FIFO write fails. A successful submission
+  still says “Rules submitted. Active policy is unconfirmed.” Only a
+  daemon report can establish the active ruleset identity.
+- Stop requests cancellation and waits for the worker to finish. The
+  backend supervises the immediate child, restores the original compiled
+  rules or their prior absence, and attempts to restart a previously active
+  service. A failed restore can retain a backup and suppress service restart.
+  The GUI presents the reported path and both errors when available.
+  Inspect the policy and service before trying again.
+
+### Deliberate differences from Python
+
+- Reserve one private `/var/tmp/.fapa-*` directory per attempt, with mode
+  0700 and separate 0600 files named `stdout`, `stderr` and `events`.
+  The backend creates `events` exclusively. The recovered GUI used to create
+  that file first, making every activation collide. PR #1157's Python
+  binding already leaves the path unused. Private directories keep the
+  three files together and prevent reuse of names from a previous run.
+  Only keep the directory once a target starts. Failed setup leaves no
+  new logs. A completed capture stays on disk for later analysis.
+- Resolve relative working directories once and check the default home
+  before stopping the service. Clear earlier output when starting a new
+  attempt. Use a run serial across Clear to reject late reads. Bound each
+  displayed stream to its first MiB to keep the viewer responsive. Identify
+  omitted bytes and preserve the full file. Invalid UTF-8 and embedded NULs
+  render as replacement characters so binary output does not truncate a log.
+- Show Stop on other pages during a run. Disable Deploy and manual service
+  control from validation through recovery to avoid overlapping service
+  requests. Editing and saving rules remain available. Enable Profile only
+  while a target runs with a clean buffer and no pending request. The worker
+  processes one reload at a time to keep writes ordered with restoration.
+- After the ordinary discard prompt, closing the window requests Stop while
+  the main loop remains responsive. A failure or a 30-second deadline keeps
+  the window open to show the diagnostic. The deadline does not claim successful
+  recovery or force a restart. Application shutdown has a separate bounded
+  fallback if it bypasses the window.
+
+## Other inherited behavior
 
 Help viewer: the guide `help build` installs (`/usr/share/help/<lang>/fapolicy-analyzer/
 User-Guide.html`, or `help/C/User-Guide.html` in a checkout) is shown in a read-only
@@ -439,10 +499,11 @@ web link.
   Check fragment boundaries when repairing malformed input. The load failure
   dialog shared with Python still mentions the trust database and rules even
   when a configuration or filter read fails. Consult the log for the cause.
-- **3B** — Replace the inherited direct profiler rule writer with the active
-  session's reload operation. Let the profiler create its own log and manage
-  cancellation, reload and restoration. Upstream bounds FIFO writes and
-  waits for daemon readiness.
+- **Profiler limitations.** The shared backend stops the direct child.
+  Descendants that detach can outlive it. This also affects Python. A
+  successful FIFO write has no acknowledgement. A service restart can fail
+  even after the correct policy is back on disk. During lengthy diagnostics
+  a notification can overlap the toolbar. Check that layout again in 4B.
 - **4A and 4B** — Complete event and administration workflows, Help, icon and
   shortcut checks, file logging and translation extraction. Keep the existing
   Python catalogs unchanged.
@@ -465,3 +526,12 @@ The separate deployment harness uses a private implementation of
 probe checks partial writes, stale input and a simulated native checker
 refusal. Both use disposable mounts. The original development helpers
 remain unchanged. Never install test helpers over live system files.
+
+The 3B Xvfb controller uses the script in `devtools/fake-fapolicyd` inside
+a private guest. Its modes cover delayed readiness, timeout, startup refusal
+and early death. A separate worker probe checks policy locks, exact recovery,
+output volume and reload backpressure. The diskless EL9 and EL10.3 guests
+link the all-feature GUI library, use real fapolicyd, its native checker
+and kernel fanotify, and compare the reported ruleset identity with the
+candidate. Service control is simulated. SELinux is disabled in those
+guests. See the checkpoint report for reproduction and evidence.
