@@ -31,7 +31,7 @@ use gtk::{gio, glib};
 
 use crate::dialogs;
 use crate::i18n::tr;
-use crate::operations::apply_changesets;
+use crate::operations::apply_locked;
 use crate::page::{Page, PageContext, UnsavedChanges};
 use crate::pages::editor::{Syntax, TextEditor};
 use crate::pages::tree::TreeList;
@@ -68,6 +68,8 @@ mod imp {
         pub(super) status: OnceCell<TreeList>,
         /// Rules text as last loaded from the system state.
         pub(super) loaded_text: RefCell<Option<String>>,
+        /// Buffer submitted by the writer currently holding the queue.
+        pub(super) submitted: RefCell<Option<String>>,
         /// The editor text has been validated since the last edit.
         pub(super) validated: Cell<bool>,
         pub(super) subscription: RefCell<Option<Subscription>>,
@@ -184,8 +186,14 @@ impl RulesAdminPage {
         if imp.loaded_text.borrow().as_deref() == Some(text.as_str()) {
             return;
         }
-        if self.is_dirty() {
-            log::info!("rules changed underneath unsaved edits; reloading");
+        // A session import or a slow save can complete after the user
+        // has typed again. Update the comparison base, never the newer text.
+        if self.is_dirty()
+            && imp.submitted.borrow().as_deref() != Some(self.editor().text().as_str())
+        {
+            imp.loaded_text.replace(Some(text));
+            self.update_dirty_state();
+            return;
         }
 
         let rules = rule_items(&system.rules_db);
@@ -259,6 +267,7 @@ impl RulesAdminPage {
 
     /// Save button. Invalid rules need confirmation (`saveOverrideDialog`).
     pub async fn save(&self) {
+        let submitted = self.editor().text();
         let Some(parsed) = self.parse() else {
             return;
         };
@@ -269,8 +278,11 @@ impl RulesAdminPage {
         if parsed.has_errors() && !self.confirm_override().await {
             return;
         }
-        // On success the system changes and `load_from_system` shows the saved text.
-        apply_changesets(&self.ctx().store, vec![Changeset::Rules(parsed.changes)]).await;
+        let store = &self.ctx().store;
+        let _reservation = store.mutation().await;
+        self.imp().submitted.replace(Some(submitted));
+        apply_locked(store, vec![Changeset::Rules(parsed.changes)]).await;
+        self.imp().submitted.take();
     }
 
     async fn confirm_override(&self) -> bool {

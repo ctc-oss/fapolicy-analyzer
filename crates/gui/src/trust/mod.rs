@@ -21,7 +21,12 @@ pub mod apply;
 pub mod changes;
 pub mod checker;
 
+use std::path::Path;
+
+use fapolicy_trust::db::Rec;
+use fapolicy_trust::source::TrustSource;
 use fapolicy_trust::stat::{Actual, Status};
+#[cfg(test)]
 use fapolicy_trust::Trust;
 
 pub use checker::TrustChecker;
@@ -29,70 +34,104 @@ pub use checker::TrustChecker;
 /// Which trust database an entry comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrustKind {
-    /// fapolicyd's rpm-backed trust (read only here).
+    /// All published records in fapolicyd's LMDB snapshot (read only).
     System,
     /// fapolicyd.trust and trust.d, which the analyzer edits.
     Ancillary,
 }
 
-/// On-disk check result, the `T` / `D` / `U` tags of the Python UI.
+/// The checker distinguishes missing files, failed reads and unverifiable records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TrustStatus {
     /// File matches the trusted size and hash.
     Trusted,
     /// File exists but differs from the trust entry.
     Discrepancy,
-    /// File is missing, or the check has not run.
+    Missing,
+    Error,
     Unknown,
 }
 
-/// One checked trust entry.
+/// Keep the entire checked row. A published key can have multiple backend
+/// values, even when the displayed name, size and digest are identical.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustEntry {
-    pub path: String,
-    /// Size recorded in the trust database.
-    pub size: u64,
-    /// Hash recorded in the trust database.
-    pub hash: String,
+    pub record: Rec,
     pub status: TrustStatus,
-    /// What is on disk now; `None` when the file is missing.
-    pub actual: Option<Actual>,
+    /// Editable source relative to trust.d, or "" for the primary file.
+    /// Published rows never have a destination.
+    pub destination: Option<String>,
 }
 
 impl TrustEntry {
-    /// Seconds since the epoch the file was last modified, if it exists.
-    pub fn last_modified(&self) -> Option<u64> {
-        self.actual.as_ref().map(|a| a.last_modified)
-    }
-}
-
-impl From<Status> for TrustEntry {
-    fn from(status: Status) -> Self {
-        let (trust, actual, status) = match status {
-            Status::Trusted(t, a) => (t, Some(a), TrustStatus::Trusted),
-            Status::Discrepancy(t, a) => (t, Some(a), TrustStatus::Discrepancy),
-            Status::Missing(t) => (t, None, TrustStatus::Unknown),
+    pub(crate) fn checked(record: &Rec, directory: &Path) -> Self {
+        let record = record.clone().checked();
+        let status = match &record.status {
+            Some(Status::Trusted(..)) => TrustStatus::Trusted,
+            Some(Status::Discrepancy(..)) => TrustStatus::Discrepancy,
+            Some(Status::Missing(_)) => TrustStatus::Missing,
+            None if !record.is_verifiable() => TrustStatus::Unknown,
+            None if record.msg.is_some() => TrustStatus::Error,
+            None => TrustStatus::Unknown,
         };
-        let Trust { path, size, hash } = trust;
-        TrustEntry {
-            path,
-            size,
-            hash,
+        let destination = match &record.source {
+            Some(TrustSource::Ancillary) => Some(String::new()),
+            Some(TrustSource::DFile(path)) => Path::new(path)
+                .strip_prefix(directory)
+                .ok()
+                .and_then(Path::to_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
+            _ => None,
+        };
+        Self {
+            record,
             status,
-            actual,
+            destination,
         }
     }
+
+    pub fn path(&self) -> &str {
+        &self.record.trusted.path
+    }
+
+    /// Only match the backend candidate this observation came from.
+    pub fn matches(&self, rec: &Rec) -> bool {
+        self.record.source == rec.source
+            && self.record.trusted == rec.trusted
+            && self.record.raw_entry() == rec.raw_entry()
+    }
+
+    pub fn source_label(&self) -> String {
+        let source = self.record.origin();
+        match self.record.source_id() {
+            Some(id) => format!("{source} ({id})"),
+            None => source.to_owned(),
+        }
+    }
+
+    pub fn actual(&self) -> Option<&Actual> {
+        match &self.record.status {
+            Some(Status::Trusted(_, actual) | Status::Discrepancy(_, actual)) => Some(actual),
+            _ => None,
+        }
+    }
+
+    pub fn has_check(&self) -> bool {
+        self.record.is_verifiable() && self.record.algorithm().is_some() && self.actual().is_some()
+    }
+
+    pub fn last_modified(&self) -> Option<u64> {
+        self.actual().map(|a| a.last_modified)
+    }
 }
 
-/// Check one trust entry against the file system. I/O errors other than "not
-/// found" are reported as unknown, as the Python binding did.
-pub fn check(trust: &Trust) -> TrustEntry {
-    fapolicy_trust::stat::check(trust)
-        .unwrap_or_else(|e| {
-            log::debug!("trust check failed for {}: {e:?}", trust.path);
-            Status::Missing(trust.clone())
-        })
-        .into()
+#[cfg(test)]
+fn check(trust: &Trust) -> TrustEntry {
+    TrustEntry::checked(
+        &Rec::from_source(trust.clone(), TrustSource::Ancillary),
+        Path::new(""),
+    )
 }
 
 #[cfg(test)]
@@ -107,8 +146,8 @@ mod tests {
 
     #[test]
     fn missing_file_is_unknown() {
-        let entry = check(&trust("/definitely/not/here", 1, "abc"));
-        assert_eq!(entry.status, TrustStatus::Unknown);
+        let entry = check(&trust("/definitely/not/here", 1, &"a".repeat(64)));
+        assert_eq!(entry.status, TrustStatus::Missing);
         assert_eq!(entry.last_modified(), None);
     }
 
@@ -128,6 +167,49 @@ mod tests {
         assert_eq!(check(&trust(&path, 5, "0000")).status, TrustStatus::Unknown);
         let changed = check(&trust(&path, 5, &"0".repeat(64)));
         assert_eq!(changed.status, TrustStatus::Discrepancy);
-        assert_eq!(changed.actual.map(|a| a.hash), Some(hash.to_string()));
+        assert_eq!(changed.actual().map(|a| a.hash.as_str()), Some(hash));
+    }
+
+    #[test]
+    fn unreadable_is_not_missing_and_invalid_is_not_a_discrepancy() {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().to_str().expect("UTF-8");
+        let failed = check(&trust(path, 0, &"0".repeat(64)));
+        assert_eq!(failed.status, TrustStatus::Error);
+        assert!(failed.record.diagnostic().is_some());
+        assert!(!failed.has_check());
+        let invalid = check(&trust(path, 0, "0000"));
+        assert_eq!(invalid.status, TrustStatus::Unknown);
+        assert!(invalid.record.diagnostic().is_some());
+        assert!(!invalid.record.is_verifiable());
+    }
+
+    #[test]
+    fn equal_paths_keep_their_own_source_and_digest() {
+        let directory = tempfile::tempdir().expect("directory");
+        let path = directory.path().join("file");
+        std::fs::write(&path, b"").expect("fixture");
+        let file = path.to_str().expect("UTF-8");
+        let fragment = directory.path().join("site.trust");
+        let primary = Rec::from_source(
+            trust(
+                file,
+                0,
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            TrustSource::Ancillary,
+        );
+        let secondary = Rec::from_source(
+            trust(file, 0, &"a".repeat(64)),
+            TrustSource::DFile(fragment.display().to_string()),
+        );
+        let p = TrustEntry::checked(&primary, directory.path());
+        let f = TrustEntry::checked(&secondary, directory.path());
+        assert_eq!(p.path(), f.path());
+        assert_eq!(p.destination.as_deref(), Some(""));
+        assert_eq!(f.destination.as_deref(), Some("site.trust"));
+        assert_eq!(p.status, TrustStatus::Trusted);
+        assert_eq!(f.status, TrustStatus::Discrepancy);
+        assert!(p.has_check() && f.has_check());
     }
 }

@@ -25,7 +25,7 @@ use gtk::prelude::*;
 use crate::analysis::{FileTrust, TimeUnit, TimeWindow, TrustSource};
 use crate::dialogs::{self, close_on_escape};
 use crate::i18n::tr;
-use crate::pages::trust::details::{status_message, TrustFileDetails};
+use crate::pages::trust::details::TrustFileDetails;
 use crate::trust::{TrustEntry, TrustStatus};
 
 fn button_row(buttons: &[&gtk::Button]) -> gtk::Box {
@@ -125,24 +125,12 @@ pub enum Reconcile {
 
 /// Which of Trust / Untrust the dialog offers (`set_btn_visibility`).
 pub fn reconcile_choices(trust: FileTrust, db_status: Option<TrustStatus>) -> (bool, bool) {
-    let trusted = db_status == Some(TrustStatus::Trusted);
-    match trust.source {
-        TrustSource::System => (!trusted, false),
-        TrustSource::Ancillary => (!trusted, trusted),
-        TrustSource::Unknown => (true, false),
+    match (trust.source, db_status) {
+        (TrustSource::System | TrustSource::Ancillary, Some(TrustStatus::Discrepancy))
+        | (TrustSource::Unknown, None) => (true, false),
+        (TrustSource::Ancillary, Some(TrustStatus::Trusted)) => (false, true),
+        _ => (false, false),
     }
-}
-
-/// "In Database" text of the reconciliation dialog.
-fn database_text(file: &str, entry: Option<&TrustEntry>) -> String {
-    let unknown = "Unknown";
-    format!(
-        "{}: {file}\n{}: {}\nSHA256: {}",
-        tr("FILE"),
-        tr("SIZE"),
-        entry.map_or_else(|| unknown.to_string(), |e| e.size.to_string()),
-        entry.map_or(unknown, |e| e.hash.as_str()),
-    )
 }
 
 /// "Trust Reconsiliation" for one file: its database entry, what is on disk and
@@ -151,24 +139,17 @@ pub async fn reconcile(
     parent: &impl IsA<gtk::Window>,
     file: &str,
     trust: FileTrust,
-    entry: Option<TrustEntry>,
+    entry: Option<&TrustEntry>,
+    editable: bool,
 ) -> Option<Reconcile> {
     let details = TrustFileDetails::default();
     details.set_size_request(560, 420);
-    let status = match trust.kind() {
-        Some(kind) => status_message(
-            kind,
-            entry.as_ref().map_or(TrustStatus::Unknown, |e| e.status),
-        ),
-        None => tr("The trust status of this file is unknown"),
+    details.show_record(trust.kind(), file, entry);
+    let (can_trust, can_untrust) = if editable && Path::new(file).is_absolute() {
+        reconcile_choices(trust, entry.filter(|e| e.has_check()).map(|e| e.status))
+    } else {
+        (false, false)
     };
-    details.show_texts(
-        &database_text(file, entry.as_ref()),
-        &status,
-        Path::new(file),
-    );
-
-    let (can_trust, can_untrust) = reconcile_choices(trust, entry.as_ref().map(|e| e.status));
     let trust_button = gtk::Button::builder()
         .label(tr("Trust"))
         .visible(can_trust)
@@ -301,13 +282,21 @@ mod tests {
             (false, false)
         );
         assert_eq!(reconcile_choices(FileTrust::UNKNOWN, None), (true, false));
+        for status in [
+            None,
+            Some(TrustStatus::Error),
+            Some(TrustStatus::Missing),
+            Some(TrustStatus::Unknown),
+        ] {
+            assert_eq!(reconcile_choices(at, status), (false, false));
+        }
     }
 
     #[test]
     fn database_text_unknown() {
         assert_eq!(
-            database_text("/x", None),
-            "FILE: /x\nSIZE: Unknown\nSHA256: Unknown"
+            crate::pages::trust::details::database_text("/x", None),
+            "File: /x\nSource: Unknown\nSize: Unknown\nUnknown algorithm: Unknown"
         );
     }
 }

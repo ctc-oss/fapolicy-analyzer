@@ -42,9 +42,9 @@ use crate::analysis::details::{group_details, stat, user_details};
 use crate::analysis::{AclFilter, EventLog, TimeWindow, TrustIndex, TrustSource};
 use crate::i18n::tr;
 use crate::page::{LogSource, Page, PageContext, PageRequest};
-use crate::store::{CheckProgress, NotificationKind, SystemState};
+use crate::store::{CheckProgress, NotificationKind, SystemState, TrustActionKind};
 use crate::toolbar::{ActionGroups, UiAction};
-use crate::trust::{TrustEntry, TrustKind, TrustStatus};
+use crate::trust::{apply, changes::TrustTarget, TrustEntry, TrustKind};
 
 use dialogs::Reconcile;
 use list::{AnalysisList, ListKind, RowData};
@@ -902,13 +902,32 @@ impl PolicyAnalysisPage {
             TrustSource::Unknown => return None,
         };
         let state = self.ctx().store.state();
+        let rec = state.system.as_ref()?.trust_db.get(file)?;
         state
             .trust
             .get(kind)
             .entries
             .iter()
-            .find(|e| e.path == file)
-            .map(|e| (**e).clone())
+            .find(|entry| entry.matches(rec))
+            .map(|entry| (**entry).clone())
+    }
+
+    // A log identifies a path, not which of several sources the user wants
+    // to edit. Ambiguous rows must be edited on the trust page instead.
+    fn can_edit_trust(&self, file: &str, source: TrustSource) -> bool {
+        self.ctx()
+            .store
+            .state()
+            .system
+            .as_ref()
+            .is_some_and(|system| {
+                let db = &system.trust_db;
+                Path::new(file).is_absolute()
+                    && fapolicy_app::sys::trust_source_errors(system).is_empty()
+                    && db.editable_for(file).len() <= 1
+                    && db.active_for(file).len() <= 1
+                    && (source != TrustSource::Unknown || db.get(file).is_none())
+            })
     }
 
     fn row_trust(row: &RowData) -> Option<(String, crate::analysis::FileTrust)> {
@@ -929,19 +948,27 @@ impl PolicyAnalysisPage {
             return;
         };
         let entry = self.trust_entry(&file, trust.source);
-        match dialogs::reconcile(&window, &file, trust, entry).await {
-            Some(Reconcile::Trust) => {
-                crate::trust::apply::add_files(&self.ctx().store, &[file]).await
-            }
-            Some(Reconcile::Untrust) => {
-                crate::trust::apply::delete_files(&self.ctx().store, &[file]).await
-            }
-            None => {}
+        let store = &self.ctx().store;
+        let revision = store.state().revision;
+        let editable = self.can_edit_trust(&file, trust.source);
+        let decision = dialogs::reconcile(&window, &file, trust, entry.as_ref(), editable).await;
+        if store.state().revision != revision {
+            return;
         }
+        let action = match decision {
+            Some(Reconcile::Trust) => TrustActionKind::Add,
+            Some(Reconcile::Untrust) => TrustActionKind::Del,
+            None => return,
+        };
+        let target = TrustTarget {
+            path: file,
+            destination: entry.and_then(|entry| entry.destination),
+        };
+        apply::files(store, vec![target], action).await;
     }
 
     /// Files to trust and untrust among `rows` (the multi-row context menu).
-    fn trust_changes(&self, rows: &[RowData]) -> (usize, Vec<String>, Vec<String>) {
+    fn trust_changes(&self, rows: &[RowData]) -> (usize, Vec<TrustTarget>, Vec<TrustTarget>) {
         let mut trust = Vec::new();
         let mut untrust = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -949,13 +976,21 @@ impl PolicyAnalysisPage {
             if !seen.insert(file.clone()) {
                 continue;
             }
-            let entry = self.trust_entry(&file, file_trust.source);
-            match entry.map(|e| e.status) {
-                None | Some(TrustStatus::Discrepancy) => trust.push(file),
-                Some(TrustStatus::Trusted) if file_trust.source == TrustSource::Ancillary => {
-                    untrust.push(file)
-                }
-                Some(_) => {}
+            if !self.can_edit_trust(&file, file_trust.source) {
+                continue;
+            }
+            let entry = self
+                .trust_entry(&file, file_trust.source)
+                .filter(TrustEntry::has_check);
+            let choices = dialogs::reconcile_choices(file_trust, entry.as_ref().map(|e| e.status));
+            let target = TrustTarget {
+                path: file,
+                destination: entry.and_then(|entry| entry.destination),
+            };
+            match choices {
+                (true, false) => trust.push(target),
+                (false, true) => untrust.push(target),
+                _ => {}
             }
         }
         (seen.len(), trust, untrust)
@@ -1064,16 +1099,20 @@ impl PolicyAnalysisPage {
         let Some(window) = self.window() else {
             return;
         };
+        let store = &self.ctx().store;
+        let revision = store.state().revision;
         let (total, trust, untrust) = self.trust_changes(&rows);
         if !dialogs::confirm_trust_changes(&window, total, trust.len(), untrust.len()).await {
             return;
         }
-        let store = &self.ctx().store;
+        if store.state().revision != revision {
+            return;
+        }
         if !trust.is_empty() {
-            crate::trust::apply::add_files(store, &trust).await;
+            apply::files(store, trust, TrustActionKind::Add).await;
         }
         if !untrust.is_empty() {
-            crate::trust::apply::delete_files(store, &untrust).await;
+            apply::files(store, untrust, TrustActionKind::Del).await;
         }
     }
 

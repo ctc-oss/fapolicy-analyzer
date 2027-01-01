@@ -147,7 +147,7 @@ pub(super) fn reduce(checks: &mut TrustChecks, action: TrustAction) {
             error,
         } => {
             let check = checks.get_mut(kind);
-            if check.generation == generation {
+            if check.generation == generation && check.is_running() {
                 check.progress = CheckProgress::Failed(error);
             }
         }
@@ -161,11 +161,11 @@ mod tests {
 
     fn entry(path: &str) -> TrustEntry {
         TrustEntry {
-            path: path.to_string(),
-            size: 0,
-            hash: String::new(),
+            record: fapolicy_trust::db::Rec::without_source(fapolicy_trust::Trust::new(
+                path, 0, "",
+            )),
             status: TrustStatus::Unknown,
-            actual: None,
+            destination: None,
         }
     }
 
@@ -205,6 +205,15 @@ mod tests {
         assert_eq!(checks.system.progress, CheckProgress::Done);
         assert_eq!(checks.system.entries.len(), 4);
         assert_eq!(checks.system.percent(), None);
+        reduce(
+            &mut checks,
+            TrustAction::Failed {
+                kind: TrustKind::System,
+                generation: 1,
+                error: "late failure".into(),
+            },
+        );
+        assert_eq!(checks.system.progress, CheckProgress::Done);
         // the other database is untouched
         assert_eq!(checks.ancillary.progress, CheckProgress::Idle);
     }
@@ -221,7 +230,7 @@ mod tests {
         assert!(checks.system.entries.is_empty());
 
         reduce(&mut checks, checked(2, &["/new"]));
-        assert_eq!(checks.system.entries[0].path, "/new");
+        assert_eq!(checks.system.entries[0].path(), "/new");
     }
 
     #[test]

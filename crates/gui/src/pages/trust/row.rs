@@ -16,19 +16,19 @@
 //! One row of a trust file list (the Python `_row_data` tuple).
 
 use std::cmp::Ordering;
-use std::path::Path;
 use std::rc::Rc;
-use std::time::UNIX_EPOCH;
 
 use gtk::glib;
 use gtk::subclass::prelude::*;
 
-use crate::trust::changes::{ChangeMark, PendingTrustChanges};
+use crate::i18n::tr;
+use crate::trust::changes::{ChangeMark, PendingTrustChanges, TrustTarget};
 use crate::trust::{TrustEntry, TrustKind, TrustStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RowData {
     pub path: String,
+    pub source: String,
     pub status: TrustStatus,
     /// Last modified, seconds since the epoch; `None` when missing.
     pub mtime: Option<u64>,
@@ -42,36 +42,35 @@ pub struct RowData {
 impl RowData {
     pub fn from_entry(entry: Rc<TrustEntry>, pending: &PendingTrustChanges, clock: &Clock) -> Self {
         let mtime = entry.last_modified();
+        let source = match &entry.destination {
+            Some(name) => destination_label(Some(name)),
+            None => entry.source_label(),
+        };
         RowData {
-            path: entry.path.clone(),
+            path: entry.path().to_owned(),
+            source,
             status: entry.status,
             mtime,
-            mtime_text: clock.format(mtime),
-            change: pending.mark(&entry.path),
+            mtime_text: if entry.status == TrustStatus::Missing {
+                tr("Missing")
+            } else {
+                clock.format(mtime)
+            },
+            change: pending
+                .mark(entry.path(), entry.destination.as_deref())
+                .filter(|mark| *mark == ChangeMark::Add),
             entry: Some(entry),
         }
     }
 
-    /// A path a pending changeset deletes. Status reflects only whether the file
-    /// exists (`d` or `u`), as in `AncillaryTrustFileList.load_store`.
-    pub fn pending_delete(path: &str, clock: &Clock) -> Self {
-        let mtime = Path::new(path)
-            .metadata()
-            .ok()
-            .filter(|m| m.is_file())
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs());
-        let status = if Path::new(path).is_file() {
-            TrustStatus::Discrepancy
-        } else {
-            TrustStatus::Unknown
-        };
+    /// Deleted rows have no checker result. Never probe a former path on GTK.
+    pub fn pending_delete(target: &TrustTarget) -> Self {
         RowData {
-            path: path.to_string(),
-            status,
-            mtime,
-            mtime_text: clock.format(mtime),
+            path: target.path.clone(),
+            source: destination_label(target.destination.as_deref()),
+            status: TrustStatus::Unknown,
+            mtime: None,
+            mtime_text: String::new(),
             change: Some(ChangeMark::Delete),
             entry: None,
         }
@@ -81,23 +80,33 @@ impl RowData {
         self.entry.is_none()
     }
 
-    /// "Trust" applies to files whose contents no longer match (status `d`).
-    pub fn is_trustable(&self) -> bool {
-        self.status == TrustStatus::Discrepancy
+    pub fn destination(&self) -> Option<&str> {
+        self.entry.as_ref()?.destination.as_deref()
     }
 
-    /// "Untrust" applies to trusted entries and to missing ones that are still in
-    /// the database (a pending delete cannot be deleted again).
+    pub fn is_trustable(&self) -> bool {
+        self.status == TrustStatus::Discrepancy
+            && self.entry.as_ref().is_some_and(|entry| entry.has_check())
+    }
+
     pub fn is_untrustable(&self) -> bool {
-        match self.status {
-            TrustStatus::Trusted => true,
-            TrustStatus::Unknown => !self.is_pending_delete(),
-            TrustStatus::Discrepancy => false,
-        }
+        self.entry.as_ref().is_some_and(|entry| match self.status {
+            TrustStatus::Trusted => entry.has_check(),
+            TrustStatus::Missing => entry.record.is_verifiable(),
+            _ => false,
+        })
     }
 
     pub fn style(&self, kind: TrustKind) -> RowStyle {
         RowStyle::of(kind, self.status, self.is_pending_delete())
+    }
+}
+
+fn destination_label(destination: Option<&str>) -> String {
+    match destination {
+        Some("") => tr("Primary"),
+        Some(fragment) => fragment.to_owned(),
+        None => tr("Unknown"),
     }
 }
 
@@ -109,31 +118,21 @@ pub struct RowStyle {
 }
 
 impl RowStyle {
-    /// Same colors as `__status_markup` in the Python lists. The system list has
-    /// no separate unknown style; it falls into the discrepancy branch.
-    pub fn of(kind: TrustKind, status: TrustStatus, pending_delete: bool) -> RowStyle {
-        const TRUSTED: &str = "<b><u>T</u></b> / D";
-        const DISCREPANCY: &str = "T / <b><u>D</u></b>";
+    pub fn of(_kind: TrustKind, status: TrustStatus, pending_delete: bool) -> RowStyle {
         if pending_delete {
             return RowStyle {
-                markup: "T/D",
+                markup: "?",
                 css_class: "trust-plain",
             };
         }
-        match (status, kind) {
-            (TrustStatus::Trusted, _) => RowStyle {
-                markup: TRUSTED,
-                css_class: "trust-trusted",
-            },
-            (TrustStatus::Unknown, TrustKind::Ancillary) => RowStyle {
-                markup: "T / D",
-                css_class: "trust-unknown",
-            },
-            (TrustStatus::Discrepancy, _) | (TrustStatus::Unknown, TrustKind::System) => RowStyle {
-                markup: DISCREPANCY,
-                css_class: "trust-discrepancy",
-            },
-        }
+        let (markup, css_class) = match status {
+            TrustStatus::Trusted => ("<b><u>T</u></b> / D", "trust-trusted"),
+            TrustStatus::Discrepancy => ("T / <b><u>D</u></b>", "trust-discrepancy"),
+            TrustStatus::Missing => ("U", "trust-unknown"),
+            TrustStatus::Error => ("E", "trust-unknown"),
+            TrustStatus::Unknown => ("?", "trust-unknown"),
+        };
+        RowStyle { markup, css_class }
     }
 }
 
@@ -161,7 +160,7 @@ impl Clock {
 
     pub fn format(&self, mtime: Option<u64>) -> String {
         let Some(secs) = mtime.and_then(|s| i64::try_from(s).ok()) else {
-            return crate::i18n::tr("Missing");
+            return String::new();
         };
         let pattern = if secs >= self.midnight {
             "%H:%M:%S"
@@ -188,7 +187,11 @@ pub mod order {
     }
 
     pub fn path(a: &RowData, b: &RowData) -> Ordering {
-        a.path.cmp(&b.path)
+        a.path.cmp(&b.path).then_with(|| a.source.cmp(&b.source))
+    }
+
+    pub fn source(a: &RowData, b: &RowData) -> Ordering {
+        a.source.cmp(&b.source).then_with(|| a.path.cmp(&b.path))
     }
 
     pub fn change(a: &RowData, b: &RowData) -> Ordering {
@@ -241,22 +244,40 @@ mod tests {
     use super::*;
 
     fn data(status: TrustStatus, entry: bool) -> RowData {
-        RowData {
-            path: "/x".into(),
-            status,
-            mtime: None,
-            mtime_text: String::new(),
-            change: None,
-            entry: entry.then(|| {
-                Rc::new(TrustEntry {
-                    path: "/x".into(),
-                    size: 0,
-                    hash: String::new(),
-                    status,
-                    actual: None,
-                })
-            }),
+        use fapolicy_trust::{
+            db::Rec,
+            source::TrustSource,
+            stat::{Actual, Status},
+            Trust,
+        };
+        if !entry {
+            return RowData::pending_delete(&TrustTarget {
+                path: "/x".into(),
+                destination: Some(String::new()),
+            });
         }
+        let trust = Trust::new("/x", 0, &"0".repeat(64));
+        let actual = Actual {
+            size: 0,
+            hash: trust.hash.clone(),
+            last_modified: 0,
+        };
+        let mut record = Rec::from_source(trust.clone(), TrustSource::Ancillary);
+        record.status = match status {
+            TrustStatus::Trusted => Some(Status::Trusted(trust, actual)),
+            TrustStatus::Discrepancy => Some(Status::Discrepancy(trust, actual)),
+            TrustStatus::Missing => Some(Status::Missing(trust)),
+            _ => None,
+        };
+        RowData::from_entry(
+            Rc::new(TrustEntry {
+                record,
+                status,
+                destination: Some(String::new()),
+            }),
+            &PendingTrustChanges::default(),
+            &Clock::now(),
+        )
     }
 
     #[test]
@@ -265,7 +286,11 @@ mod tests {
         assert!(!data(TrustStatus::Trusted, true).is_trustable());
 
         assert!(data(TrustStatus::Trusted, true).is_untrustable());
-        assert!(data(TrustStatus::Unknown, true).is_untrustable());
+        assert!(data(TrustStatus::Missing, true).is_untrustable());
+        for status in [TrustStatus::Unknown, TrustStatus::Error] {
+            assert!(!data(status, true).is_untrustable());
+            assert!(!data(status, true).is_trustable());
+        }
         // already pending deletion
         assert!(!data(TrustStatus::Unknown, false).is_untrustable());
         assert!(!data(TrustStatus::Discrepancy, true).is_untrustable());
@@ -281,13 +306,13 @@ mod tests {
         );
         assert_eq!(
             RowStyle::of(System, Unknown, false).css_class,
-            "trust-discrepancy"
+            "trust-unknown"
         );
         assert_eq!(
             RowStyle::of(Ancillary, Unknown, false).css_class,
             "trust-unknown"
         );
-        assert_eq!(RowStyle::of(Ancillary, Unknown, false).markup, "T / D");
+        assert_eq!(RowStyle::of(Ancillary, Unknown, false).markup, "?");
         assert_eq!(
             RowStyle::of(Ancillary, Trusted, true).css_class,
             "trust-plain"
@@ -315,6 +340,19 @@ mod tests {
         assert_eq!(order::path(&a, &b), Ordering::Greater);
         assert_eq!(order::status(&a, &b), Ordering::Less);
         a.mtime = Some(5);
+        b.mtime = None;
         assert_eq!(order::mtime(&a, &b), Ordering::Greater); // missing sorts first
+    }
+
+    #[test]
+    fn a_pending_delete_cannot_be_edited_again() {
+        let deleted = RowData::pending_delete(&TrustTarget {
+            path: "/dev/null".into(),
+            destination: Some("site.trust".into()),
+        });
+        assert_eq!(deleted.source, "site.trust");
+        assert_eq!(deleted.mtime, None);
+        assert_eq!(deleted.status, TrustStatus::Unknown);
+        assert!(!deleted.is_trustable() && !deleted.is_untrustable());
     }
 }

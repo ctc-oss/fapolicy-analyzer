@@ -16,21 +16,15 @@
 //! "In Database" / "On File System" / "File Trust Status" panes, replacing
 //! `trust_file_details.py` and the detail text built in the trust admin classes.
 
-use std::fs::File;
-use std::io::BufReader;
-use std::path::Path;
-
+use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gio, glib};
 
 use super::row::RowData;
 use crate::i18n::tr;
 use crate::trust::{TrustEntry, TrustKind, TrustStatus};
 
 mod imp {
-    use std::cell::Cell;
-
     use super::*;
 
     #[derive(Default, gtk::CompositeTemplate)]
@@ -42,8 +36,6 @@ mod imp {
         pub(super) on_file_system_view: TemplateChild<gtk::TextView>,
         #[template_child]
         pub(super) trust_status_view: TemplateChild<gtk::TextView>,
-        /// Bumped per request; a file system lookup only lands if still current.
-        pub(super) request: Cell<u64>,
     }
 
     #[glib::object_subclass]
@@ -86,7 +78,6 @@ impl Default for TrustFileDetails {
 
 impl TrustFileDetails {
     pub fn clear(&self) {
-        self.next_request();
         let imp = self.imp();
         for view in [
             &*imp.in_database_view,
@@ -97,72 +88,153 @@ impl TrustFileDetails {
         }
     }
 
-    /// Show the details of a row. The file system pane runs `stat` and hashes the
-    /// file in the background; the Python UI did this on the main thread.
+    /// Render exactly the snapshot used for the selected row, even if the
+    /// file changes or disappears between the check and the selection.
     pub fn show(&self, kind: TrustKind, row: &RowData) {
-        let in_database = row.entry.as_deref().map(database_text).unwrap_or_default();
+        if let Some(entry) = &row.entry {
+            self.show_record(Some(kind), &row.path, Some(entry));
+        } else {
+            self.show_texts(
+                &stored_text(&row.path, &row.source, None),
+                &file_system_text(None),
+                &tr("Pending removal"),
+            );
+        }
+    }
+
+    pub fn show_record(&self, kind: Option<TrustKind>, file: &str, entry: Option<&TrustEntry>) {
+        let status = entry
+            .and_then(|entry| entry.record.diagnostic())
+            .map(str::to_owned)
+            .unwrap_or_else(|| match (kind, entry) {
+                (Some(kind), Some(entry)) => status_message(kind, entry.status),
+                _ => tr("The trust status of this file is unknown"),
+            });
         self.show_texts(
-            &in_database,
-            &status_message(kind, row.status),
-            Path::new(&row.path),
+            &database_text(file, entry),
+            &file_system_text(entry),
+            &status,
         );
     }
 
-    /// Fill the panes with given database and status texts; the file system pane
-    /// is computed for `path` in the background.
-    pub fn show_texts(&self, in_database: &str, status: &str, path: &Path) {
-        let request = self.next_request();
+    fn show_texts(&self, stored: &str, actual: &str, status: &str) {
         let imp = self.imp();
-        imp.in_database_view.buffer().set_text(in_database);
-        imp.trust_status_view.buffer().set_text(status);
-        imp.on_file_system_view.buffer().set_text(&tr("Loading..."));
-
-        let path = path.to_path_buf();
-        let this = self.downgrade();
-        glib::spawn_future_local(async move {
-            let text = gio::spawn_blocking(move || file_system_text(&path))
-                .await
-                .unwrap_or_default();
-            if let Some(this) = this.upgrade() {
-                if this.imp().request.get() == request {
-                    this.imp().on_file_system_view.buffer().set_text(&text);
-                }
+        // A soft wrap must not introduce an apparent hyphen into a digest
+        // or filename. Keep a single literal-text tag in each buffer.
+        for (view, text) in [
+            (&*imp.in_database_view, stored),
+            (&*imp.on_file_system_view, actual),
+            (&*imp.trust_status_view, status),
+        ] {
+            let buffer = view.buffer();
+            let table = buffer.tag_table();
+            if table.lookup("literal").is_none() {
+                table.add(
+                    &gtk::TextTag::builder()
+                        .name("literal")
+                        .insert_hyphens(false)
+                        .build(),
+                );
             }
-        });
-    }
-
-    fn next_request(&self) -> u64 {
-        let request = self.imp().request.get() + 1;
-        self.imp().request.set(request);
-        request
+            buffer.set_text(text);
+            let (start, end) = buffer.bounds();
+            buffer.apply_tag_by_name("literal", &start, &end);
+        }
     }
 }
 
-/// msgid kept from the Python f-string so existing translations match.
-fn database_text(entry: &TrustEntry) -> String {
-    tr("File: {trust.path}\nSize: {trust.size}\nSHA256: {trust.hash}")
-        .replace("{trust.path}", &entry.path)
-        .replace("{trust.size}", &entry.size.to_string())
-        .replace("{trust.hash}", &entry.hash)
+// Substitute once so a filename like "{source}" remains literal.
+fn fields(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some((before, tail)) = rest.split_once('{') {
+        out.push_str(before);
+        let Some((key, after)) = tail.split_once('}') else {
+            out.push('{');
+            rest = tail;
+            break;
+        };
+        if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
+            out.push_str(value);
+        } else {
+            out.push('{');
+            out.push_str(key);
+            out.push('}');
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
-/// `stat` output plus the current SHA256. `stat` runs without a shell, so paths
-/// with quotes or spaces are passed safely (the Python code used `getoutput`).
-pub fn file_system_text(path: &Path) -> String {
-    let stat = crate::analysis::details::stat(path);
-    let sha = File::open(path)
-        .ok()
-        .filter(|f| f.metadata().is_ok_and(|m| m.is_file()))
-        .and_then(|f| fapolicy_util::sha::sha256_digest(BufReader::new(f)).ok())
-        .unwrap_or_default();
+fn metadata(size: Option<u64>, algorithm: Option<&str>, hash: Option<&str>) -> String {
+    let unknown = tr("Unknown");
+    let size = size.map(|size| size.to_string());
+    fields(
+        &tr("Size: {size}\n{algorithm}: {digest}"),
+        &[
+            ("size", size.as_deref().unwrap_or(&unknown)),
+            ("algorithm", algorithm.unwrap_or(&tr("Unknown algorithm"))),
+            (
+                "digest",
+                hash.filter(|hash| !hash.is_empty()).unwrap_or(&unknown),
+            ),
+        ],
+    )
+}
 
-    tr("{fs.stat(trust.path)}\nSHA256: {fs.sha(trust.path)}")
-        .replace("{fs.stat(trust.path)}", &stat)
-        .replace("{fs.sha(trust.path)}", &sha)
+pub(crate) fn database_text(file: &str, entry: Option<&TrustEntry>) -> String {
+    let source = entry
+        .map(TrustEntry::source_label)
+        .unwrap_or_else(|| tr("Unknown"));
+    stored_text(file, &source, entry)
+}
+
+fn stored_text(file: &str, source: &str, entry: Option<&TrustEntry>) -> String {
+    if let Some(entry) = entry {
+        if !entry.record.is_verifiable() {
+            if let Some((_, value)) = entry.record.raw_entry() {
+                let raw = format!("b'{}'", value.escape_ascii());
+                return fields(
+                    &tr("Key: {key}\nSource: {source}\nValue: {value}"),
+                    &[("key", file), ("source", source), ("value", &raw)],
+                );
+            }
+        }
+    }
+    let header = fields(
+        &tr("File: {path}\nSource: {source}\n"),
+        &[("path", file), ("source", source)],
+    );
+    header
+        + &metadata(
+            entry.map(|e| e.record.trusted.size),
+            entry.and_then(|e| e.record.algorithm()),
+            entry.map(|e| e.record.trusted.hash.as_str()),
+        )
+}
+
+fn file_system_text(entry: Option<&TrustEntry>) -> String {
+    let actual = entry.and_then(TrustEntry::actual);
+    let mut text = metadata(
+        actual.map(|a| a.size),
+        entry.and_then(|e| e.record.algorithm()),
+        actual.map(|a| a.hash.as_str()),
+    );
+    if let Some(time) = actual
+        .and_then(|a| i64::try_from(a.last_modified).ok())
+        .and_then(|secs| glib::DateTime::from_unix_local(secs).ok())
+        .and_then(|time| time.format("%Y-%m-%d %H:%M:%S %Z").ok())
+    {
+        text.push_str(&tr("\nModified: {time}").replace("{time}", time.as_str()));
+    }
+    text
 }
 
 pub fn status_message(kind: TrustKind, status: TrustStatus) -> String {
     let msgid = match (kind, status) {
+        (_, TrustStatus::Error) => "The file could not be read.",
+        (_, TrustStatus::Missing) => "The file is missing.",
         (TrustKind::System, TrustStatus::Trusted) => {
             "This file is trusted in the System Trust Database."
         }
@@ -187,22 +259,29 @@ pub fn status_message(kind: TrustKind, status: TrustStatus) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use fapolicy_trust::{db::Rec, source::TrustSource, Trust};
+    use std::path::Path;
 
     use super::*;
 
+    fn checked(path: &str) -> TrustEntry {
+        let record = Rec::from_source(
+            Trust::new(path, 42, &"a".repeat(64)),
+            TrustSource::Ancillary,
+        );
+        TrustEntry::checked(&record, Path::new(""))
+    }
+
     #[test]
     fn database_text_fills_placeholders() {
-        let entry = TrustEntry {
-            path: "/usr/bin/ls".into(),
-            size: 42,
-            hash: "abc".into(),
-            status: TrustStatus::Trusted,
-            actual: None,
-        };
+        let path = "/usr/bin/{source}";
+        let entry = checked(path);
         assert_eq!(
-            database_text(&entry),
-            "File: /usr/bin/ls\nSize: 42\nSHA256: abc"
+            database_text(path, Some(&entry)),
+            format!(
+                "File: {path}\nSource: Primary\nSize: 42\nSHA-256: {}",
+                "a".repeat(64)
+            )
         );
     }
 
@@ -210,19 +289,23 @@ mod tests {
     fn file_system_text_handles_odd_paths() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("it's a file");
-        File::create(&path)
-            .and_then(|mut f| f.write_all(b"hello"))
-            .expect("write");
-
-        let text = file_system_text(&path);
-        assert!(text.contains("it's a file"), "{text}");
-        assert!(text
-            .ends_with("SHA256: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"));
+        std::fs::write(&path, b"hello").expect("write");
+        let entry = checked(path.to_str().expect("UTF-8"));
+        std::fs::write(&path, b"different").expect("replace");
+        let text = file_system_text(Some(&entry));
+        assert!(text.contains(
+            "Size: 5\nSHA-256: 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        ));
+        assert!(text.contains("Modified: "));
     }
 
     #[test]
     fn missing_file_has_no_hash() {
-        let text = file_system_text(Path::new("/no/such/file"));
-        assert!(text.ends_with("SHA256: "), "{text}");
+        let entry = checked("/no/such/file");
+        assert_eq!(entry.status, TrustStatus::Missing);
+        assert_eq!(
+            file_system_text(Some(&entry)),
+            "Size: Unknown\nSHA-256: Unknown"
+        );
     }
 }

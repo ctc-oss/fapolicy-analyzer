@@ -18,24 +18,26 @@
 //!
 //! Autosave semantics are the Python ones: with `--autosave`, every change to the
 //! pending changesets writes a new timestamped file and only the newest
-//! `--count` (default 2) written by this run are kept. On a normal exit every
-//! autosave file is removed, so files only survive a crash, and the next start
-//! offers to restore the newest one.
+//! `--count` (default 2) written by this run are kept. Normal exit cleans up
+//! this run's files and prior candidates unless every restore attempt failed.
 
 mod autosave;
 pub mod format;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use gtk::gio;
 use thiserror::Error;
+
+use autosave::{Job, Writer};
 
 pub use autosave::{timestamp, AutosaveFiles};
 
 use crate::cli::Options;
-use crate::operations::apply_changesets;
+use crate::operations::try_apply_locked;
 use crate::store::{Changeset, Store, Subscription};
 
 /// Default autosave file basename, under the application state/log dir.
@@ -78,16 +80,20 @@ pub enum SessionError {
         path: PathBuf,
         source: format::FormatError,
     },
-    #[error("the changes in {} could not be applied", path.display())]
-    Apply { path: PathBuf },
+    #[error("the changes in {} could not be applied: {reason}", path.display())]
+    Apply { path: PathBuf, reason: String },
+    #[error("session worker failed for {}", path.display())]
+    Worker { path: PathBuf },
 }
 
 struct Inner {
     config: SessionConfig,
-    files: AutosaveFiles,
-    /// Autosave files written by this run, oldest first.
-    written: RefCell<Vec<PathBuf>>,
-    watch: RefCell<Option<Subscription>>,
+    /// A delayed restore must not import this run's own pending edits.
+    previous: Vec<PathBuf>,
+    restored: Cell<bool>,
+    /// Only retire files that were superseded or safely recovered elsewhere.
+    retire: RefCell<Vec<PathBuf>>,
+    watch: RefCell<Option<(Subscription, Writer)>>,
 }
 
 /// Session file operations. Cheap to clone.
@@ -98,10 +104,12 @@ impl SessionManager {
     pub fn new(config: SessionConfig) -> SessionManager {
         log::info!("session config: {config:?}");
         let files = AutosaveFiles::new(&config.autosave_basename);
+        let previous = files.existing();
         SessionManager(Rc::new(Inner {
             config,
-            files,
-            written: RefCell::default(),
+            retire: RefCell::new(previous.clone()),
+            previous,
+            restored: Cell::new(false),
             watch: RefCell::default(),
         }))
     }
@@ -116,116 +124,131 @@ impl SessionManager {
             log::debug!("session autosave is disabled");
             return;
         }
-        let weak = Rc::downgrade(&self.0);
-        // `None` until the first (initial-state) callback, which is not a change.
-        let last_len = std::cell::Cell::new(None);
-        let watch = store.subscribe(move |state| {
-            let len = state.changesets.len();
-            if last_len.replace(Some(len)).is_none_or(|last| last == len) {
+        if self.0.watch.borrow().is_some() {
+            return;
+        }
+        let writer = match Writer::new(&self.0.config) {
+            Ok(writer) => writer,
+            Err(error) => {
+                log::warn!("could not start autosave writer: {error}");
                 return;
             }
-            if let Some(inner) = weak.upgrade() {
-                SessionManager(inner).autosave(&state.changesets);
+        };
+        let sender = writer.send.clone();
+        let last_revision = Cell::new(None);
+        let watch = store.subscribe(move |state| {
+            let previous = last_revision.replace(Some(state.revision));
+            if previous.is_some_and(|last| last != state.revision)
+                && sender.send(Job::Save(state.changesets.clone())).is_err()
+            {
+                log::warn!("autosave writer unavailable");
             }
         });
-        self.0.watch.replace(Some(watch));
+        self.0.watch.replace(Some((watch, writer)));
     }
 
-    /// Whether autosave files from a previous run exist.
     pub fn detect_previous_session(&self) -> bool {
-        let found = self.0.files.existing();
-        log::debug!("previous session files: {found:?}");
-        !found.is_empty()
+        !self.0.previous.is_empty() && !self.0.restored.get()
     }
 
-    /// Re-apply the newest autosaved session that loads, newest first, then remove
-    /// all autosave files. Returns whether one was restored.
+    /// Keep the same draft reservation through every fallback. A failed read
+    /// or apply never publishes a partial queue or deletes the only backup.
     pub async fn restore_previous_session(&self, store: &Store) -> bool {
-        let candidates = self.0.files.existing();
-        let mut restored = false;
-        for path in candidates.iter().rev() {
-            match self.open_edit_session(path, store).await {
+        let _reservation = store.mutation().await;
+        if self.0.restored.get() {
+            return true;
+        }
+        self.0.retire.borrow_mut().clear();
+        for (index, path) in self.0.previous.iter().enumerate().rev() {
+            match open_locked(path, store).await {
                 Ok(()) => {
                     log::info!("restored session from {}", path.display());
-                    restored = true;
-                    break;
+                    self.0.restored.set(true);
+                    let mut retire = self.0.previous[..=index].to_vec();
+                    let skipped = self.0.previous[index + 1..].to_vec();
+                    if !skipped.is_empty() {
+                        let protected = gio::spawn_blocking(move || {
+                            skipped
+                                .into_iter()
+                                .filter(|p| autosave::protect(p))
+                                .collect::<Vec<_>>()
+                        })
+                        .await
+                        .unwrap_or_default();
+                        retire.extend(protected);
+                        store.notify_user(
+                            crate::i18n::tr("Restored an older session. Newer edits were preserved in the autosave directory."),
+                            crate::store::NotificationKind::Warn,
+                        );
+                    }
+                    self.0.retire.replace(retire.clone());
+                    if let Some((_, writer)) = self.0.watch.borrow().as_ref() {
+                        let _ = writer.send.send(Job::Retire(retire));
+                    }
+                    return true;
                 }
                 Err(e) => log::warn!("could not restore {e}"),
             }
         }
-        // The restored changes were just autosaved again under a new name.
-        autosave::remove_all(&candidates);
-        restored
+        false
     }
 
-    /// Load a session file and apply its changesets on top of the current state.
+    /// Read and layer a saved session after earlier mutations have finished.
     pub async fn open_edit_session(&self, path: &Path, store: &Store) -> Result<(), SessionError> {
-        let changesets = read(path)?;
-        log::debug!("{} changesets in {}", changesets.len(), path.display());
-        if apply_changesets(store, changesets).await {
-            Ok(())
-        } else {
-            Err(SessionError::Apply {
-                path: path.to_path_buf(),
-            })
-        }
+        let _reservation = store.mutation().await;
+        open_locked(path, store).await
     }
 
-    /// Write the changesets to a session file.
-    pub fn save_edit_session(
-        &self,
-        changesets: &[Changeset],
-        path: &Path,
-    ) -> Result<(), SessionError> {
-        log::info!(
-            "saving {} changesets to {}",
-            changesets.len(),
-            path.display()
-        );
-        fs::write(path, format::to_json(changesets)).map_err(|source| SessionError::Io {
-            path: path.to_path_buf(),
-            source,
-        })
+    /// Take the snapshot inside the reservation so an overlapping Save cannot
+    /// publish stale bytes after a more recent open or edit.
+    pub async fn save_current(&self, store: &Store, path: &Path) -> Result<(), SessionError> {
+        let _reservation = store.mutation().await;
+        let changesets = store.state().changesets.clone();
+        let target = path.to_owned();
+        gio::spawn_blocking(move || write(&changesets, &target))
+            .await
+            .map_err(|_| SessionError::Worker {
+                path: path.to_owned(),
+            })?
     }
 
-    /// Write a new autosave file and drop the oldest beyond the configured count.
-    /// With nothing pending (after a deploy), this run's autosaves are removed.
-    pub fn autosave(&self, changesets: &[Changeset]) {
-        let inner = &self.0;
-        if changesets.is_empty() {
-            autosave::remove_all(&inner.written.take());
-            return;
-        }
-
-        let path = inner.files.next_path();
-        if let Err(e) = inner.files.write(&path, &format::to_json(changesets)) {
-            // same as Python: warn and carry on editing
-            log::warn!("autosave to {} failed: {e}", path.display());
-            return;
-        }
-        log::debug!("autosaved to {}", path.display());
-
-        let mut written = inner.written.borrow_mut();
-        written.push(path);
-        let excess = written
-            .len()
-            .saturating_sub(inner.config.max_autosave_files);
-        let removed: Vec<PathBuf> = written.drain(..excess).collect();
-        autosave::remove_all(&removed);
-    }
-
-    /// Remove every autosave file (this run's and any left from earlier runs).
-    /// Called on a normal exit (`SessionManager.cleanup` via atexit in Python).
+    /// Finish the serial writer before cleanup. A normal shutdown cannot leave
+    /// behind files from a write that was still in flight.
     pub fn cleanup(&self) {
-        let inner = &self.0;
-        inner.watch.take();
-        let mut files = inner.files.existing();
-        files.extend(inner.written.take());
-        files.sort();
-        files.dedup();
-        log::info!("removing {} autosave files", files.len());
-        autosave::remove_all(&files);
+        if let Some((subscription, writer)) = self.0.watch.take() {
+            drop(subscription);
+            writer.shutdown();
+        }
+        autosave::remove_all(&self.0.retire.borrow());
     }
+}
+
+async fn open_locked(path: &Path, store: &Store) -> Result<(), SessionError> {
+    let source = path.to_owned();
+    let changesets = gio::spawn_blocking(move || read(&source))
+        .await
+        .map_err(|_| SessionError::Worker {
+            path: path.to_owned(),
+        })??;
+    log::debug!("{} changesets in {}", changesets.len(), path.display());
+    try_apply_locked(store, changesets)
+        .await
+        .map_err(|reason| SessionError::Apply {
+            path: path.to_path_buf(),
+            reason,
+        })
+}
+
+fn write(changesets: &[Changeset], path: &Path) -> Result<(), SessionError> {
+    log::info!(
+        "saving {} changesets to {}",
+        changesets.len(),
+        path.display()
+    );
+    autosave::write_atomic(path, &format::to_json(changesets)).map_err(|source| SessionError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 fn read(path: &Path) -> Result<Vec<Changeset>, SessionError> {
@@ -253,7 +276,7 @@ mod tests {
         })
     }
 
-    fn rules_changeset() -> Changeset {
+    pub(super) fn rules_changeset() -> Changeset {
         let mut rules = RuleChanges::default();
         rules
             .set("[10-test.rules]\nallow perm=open all : all")
@@ -264,46 +287,44 @@ mod tests {
     #[test]
     fn autosave_keeps_newest_files() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let session = manager(dir.path(), 2);
-        let changes = vec![rules_changeset()];
+        let files = AutosaveFiles::new(dir.path().join("session"));
+        let mut rotation = autosave::Rotation::default();
+        let changes = [rules_changeset()];
         for _ in 0..4 {
-            session.autosave(&changes);
+            assert!(rotation.save(&files, 2, &changes));
         }
-        let files = session.0.files.existing();
-        assert_eq!(files.len(), 2);
-        assert_eq!(*session.0.written.borrow(), files);
-        assert!(session.detect_previous_session());
+        assert_eq!(rotation.written.len(), 2);
+        assert_eq!(rotation.written, files.existing());
     }
 
     #[test]
     fn empty_changesets_remove_this_runs_autosaves() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let session = manager(dir.path(), 2);
-        session.autosave(&[rules_changeset()]);
-        session.autosave(&[]);
-        assert!(!session.detect_previous_session());
+        let files = AutosaveFiles::new(dir.path().join("session"));
+        let startup = files.next_path();
+        files.write(&startup, "[]").expect("startup");
+        let mut rotation = autosave::Rotation::default();
+        assert!(rotation.save(&files, 2, &[rules_changeset()]));
+        assert!(rotation.save(&files, 2, &[]));
+        assert_eq!(files.existing(), vec![startup]);
     }
 
     #[test]
     fn cleanup_removes_earlier_runs_too() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let earlier = manager(dir.path(), 2);
-        earlier.autosave(&[rules_changeset()]);
-
+        let files = AutosaveFiles::new(dir.path().join("session"));
+        files.write(&files.next_path(), "[]").expect("prior save");
         let now = manager(dir.path(), 2);
         assert!(now.detect_previous_session());
         now.cleanup();
-        assert!(!now.detect_previous_session());
+        assert!(files.existing().is_empty());
     }
 
     #[test]
     fn save_then_read_back() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let session = manager(dir.path(), 2);
         let path = dir.path().join("saved.json");
-        session
-            .save_edit_session(&[rules_changeset()], &path)
-            .expect("save");
+        write(&[rules_changeset()], &path).expect("save");
         let changesets = read(&path).expect("read");
         assert!(matches!(changesets.as_slice(), [Changeset::Rules(_)]));
     }
@@ -318,6 +339,128 @@ mod tests {
             read(&dir.path().join("missing.json")),
             Err(SessionError::Io { .. })
         ));
+    }
+
+    fn loaded_store() -> Store {
+        let store = Store::new();
+        let state = crate::store::SystemState::empty(&Default::default());
+        store.dispatch(crate::store::Action::SystemLoaded(state));
+        store
+    }
+
+    fn config_edit(text: &str) -> Changeset {
+        let mut config = fapolicy_daemon::conf::ops::Changeset::default();
+        config.set(text).expect("config");
+        Changeset::DaemonConfig(config)
+    }
+
+    #[test]
+    fn delayed_restore_layers_only_startup_candidates_and_quit_drains_writer() {
+        gtk::glib::MainContext::new().block_on(async {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let files = AutosaveFiles::new(dir.path().join("session"));
+            let prior = dir.path().join("session_20260102_040000_000001.json");
+            let corrupt = dir.path().join("session_20260102_040000_000002.json");
+            write(&[rules_changeset()], &prior).expect("previous session");
+            fs::write(&corrupt, "{").expect("corrupt save");
+            let store = loaded_store();
+            let session = manager(dir.path(), 2);
+            session.watch(&store);
+            let config = config_edit("permissive = 1\n");
+            let incoming = dir.path().join("manual.json");
+            write(std::slice::from_ref(&config), &incoming).expect("manual save");
+            session
+                .open_edit_session(&incoming, &store)
+                .await
+                .expect("open");
+            assert!(session.restore_previous_session(&store).await);
+            assert!(!session.detect_previous_session());
+            // A second, already queued restore must not append the same edits.
+            assert!(session.restore_previous_session(&store).await);
+            assert_eq!(
+                format::to_json(&store.state().changesets),
+                format::to_json(&[config, rules_changeset()])
+            );
+            session.cleanup();
+            assert!(files.existing().is_empty());
+            assert!(incoming.is_file());
+            assert_eq!(
+                fs::read(
+                    dir.path()
+                        .join("unrestored-session_20260102_040000_000002.json")
+                )
+                .unwrap(),
+                b"{"
+            );
+            assert_eq!(store.state().notifications.len(), 1);
+            assert_eq!(
+                store.state().notifications[0].kind,
+                crate::store::NotificationKind::Warn
+            );
+        });
+    }
+
+    #[test]
+    fn failed_replay_preserves_prior_draft_and_recovery_files() {
+        gtk::glib::MainContext::new().block_on(async {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut trust = crate::store::TrustChanges::new();
+            trust.add(dir.path().join("missing").to_str().expect("test path"));
+            let failed = dir.path().join("session_20260102_040000_000001.json");
+            write(&[rules_changeset(), Changeset::Trust(trust)], &failed).expect("session");
+            let original = fs::read(&failed).expect("read");
+            let session = manager(dir.path(), 2);
+            let store = loaded_store();
+            session.watch(&store);
+            let edit = config_edit("permissive = 0\n");
+            let incoming = dir.path().join("draft.json");
+            write(std::slice::from_ref(&edit), &incoming).expect("draft");
+            session
+                .open_edit_session(&incoming, &store)
+                .await
+                .expect("open");
+            let revision = store.state().revision;
+            assert!(!session.restore_previous_session(&store).await);
+            assert_eq!(store.state().revision, revision);
+            assert_eq!(
+                format::to_json(&store.state().changesets),
+                format::to_json(&[edit])
+            );
+            assert!(session.detect_previous_session());
+            session.cleanup();
+            assert_eq!(fs::read(failed).expect("recoverable"), original);
+        });
+    }
+
+    #[test]
+    fn save_takes_snapshot_after_pending_edits() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+        gtk::glib::MainContext::new().block_on(async {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let session = manager(dir.path(), 2);
+            let store = loaded_store();
+            let path = dir.path().join("saved.json");
+            fs::write(&path, "old").expect("original");
+            let reservation = store.mutation().await;
+            let mut save = Box::pin(session.save_current(&store, &path));
+            assert!(save
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending());
+            assert_eq!(fs::read_to_string(&path).expect("old save"), "old");
+            try_apply_locked(&store, vec![rules_changeset()])
+                .await
+                .unwrap();
+            drop(reservation);
+            save.await.expect("save completed");
+            assert_eq!(
+                fs::read_to_string(path).expect("latest bytes"),
+                format::to_json(&[rules_changeset()])
+            );
+            assert!(session.save_current(&store, dir.path()).await.is_err());
+            assert_eq!(store.state().changesets.len(), 1);
+        });
     }
 
     #[test]

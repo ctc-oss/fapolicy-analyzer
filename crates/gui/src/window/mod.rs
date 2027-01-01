@@ -335,7 +335,13 @@ impl MainWindow {
             }
             Err(e) => {
                 log::error!("opening session failed: {e}");
-                let text = strings::session_open_error(&path.display().to_string());
+                let title = strings::session_open_error(&path.display().to_string());
+                let text = match e {
+                    crate::session::SessionError::Apply { reason, .. } => {
+                        format!("{title}\n{reason}")
+                    }
+                    _ => title,
+                };
                 ctx.store.notify_user(text, NotificationKind::Error);
             }
         }
@@ -346,16 +352,17 @@ impl MainWindow {
         if !ctx.session.restore_previous_session(&ctx.store).await {
             ctx.store
                 .notify_user(strings::autosave_restore_error(), NotificationKind::Error);
+            return;
         }
-        // In all cases, gray out Session > Restore
         self.action_set_enabled("win.session-restore", false);
     }
 
     async fn save_session(&self) {
+        crate::operations::idle(&self.ctx().store).await;
         let current = self.imp().session_file.borrow().clone();
         match current {
             Some(path) => {
-                self.write_session(&path);
+                self.write_session(&path).await;
             }
             None => self.save_session_as().await,
         }
@@ -365,16 +372,15 @@ impl MainWindow {
         let dialog = session_file_dialog(&strings::save_as_file_label());
         // GTK4's save dialog confirms overwrites itself
         if let Some(path) = chosen_path(dialog.save_future(Some(self)).await) {
-            if self.write_session(&path) {
+            if self.write_session(&path).await {
                 self.imp().session_file.replace(Some(path));
             }
         }
     }
 
-    fn write_session(&self, path: &std::path::Path) -> bool {
+    async fn write_session(&self, path: &std::path::Path) -> bool {
         let ctx = self.ctx();
-        let changesets = ctx.store.state().changesets.clone();
-        match ctx.session.save_edit_session(&changesets, path) {
+        match ctx.session.save_current(&ctx.store, path).await {
             Ok(()) => true,
             Err(e) => {
                 log::error!("saving session failed: {e}");

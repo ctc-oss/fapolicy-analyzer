@@ -23,6 +23,7 @@
 mod changeset;
 mod notification;
 pub mod profiler;
+mod serial;
 pub mod stats;
 pub mod trust;
 
@@ -31,9 +32,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-pub use changeset::Changeset;
+pub use changeset::{Changeset, TrustActionKind, TrustChanges, TrustEdit};
 pub use notification::{Notification, NotificationId, NotificationKind};
 pub use profiler::{ProfilerAction, ProfilerPhase, ProfilerState};
+pub(crate) use serial::Mutation;
 pub use stats::{StatsAction, StatsState};
 pub use trust::{CheckProgress, TrustAction, TrustCheck, TrustChecks};
 
@@ -51,6 +53,8 @@ pub struct AppState {
     pub checkpoint: Option<Arc<SystemState>>,
     /// Changesets applied since the checkpoint and not yet deployed.
     pub changesets: Vec<Changeset>,
+    /// Advances only for complete changes to the draft or its base.
+    pub revision: u64,
     /// Pending notifications, oldest first. The toast shows the first.
     pub notifications: VecDeque<Notification>,
     next_notification_id: u64,
@@ -76,14 +80,17 @@ pub enum Action {
     SystemLoaded(SystemState),
     /// A page applied changes; `system` already reflects them.
     ChangesetsApplied {
+        revision: u64,
         changesets: Vec<Changeset>,
         system: SystemState,
     },
-    /// Changes were deployed and kept; the current system becomes the checkpoint.
-    Deployed,
-    /// A deployment was reverted: the checkpoint becomes the current system again
-    /// and the pending changesets are dropped (the caller re-applies them).
-    CheckpointRestored,
+    /// One transition, after publication refresh and any required replay.
+    Publication {
+        revision: u64,
+        checkpoint: Arc<SystemState>,
+        /// None on Keep. On Revert retain the entire queue and its replayed draft.
+        replay: Option<Arc<SystemState>>,
+    },
     AddNotification {
         text: String,
         kind: NotificationKind,
@@ -103,18 +110,34 @@ pub fn reduce(state: &mut AppState, action: Action) {
             state.checkpoint = Some(Arc::clone(&system));
             state.system = Some(system);
             state.changesets.clear();
+            state.revision += 1;
         }
-        Action::ChangesetsApplied { changesets, system } => {
+        Action::ChangesetsApplied {
+            revision,
+            changesets,
+            system,
+        } => {
+            if state.revision != revision {
+                return;
+            }
             state.changesets.extend(changesets);
             state.system = Some(Arc::new(system));
+            state.revision += 1;
         }
-        Action::Deployed => {
-            state.checkpoint = state.system.clone();
-            state.changesets.clear();
-        }
-        Action::CheckpointRestored => {
-            state.system = state.checkpoint.clone();
-            state.changesets.clear();
+        Action::Publication {
+            revision,
+            checkpoint,
+            replay,
+        } => {
+            if state.revision != revision {
+                return;
+            }
+            if replay.is_none() {
+                state.changesets.clear();
+            }
+            state.system = Some(replay.unwrap_or_else(|| Arc::clone(&checkpoint)));
+            state.checkpoint = Some(checkpoint);
+            state.revision += 1;
         }
         Action::AddNotification { text, kind } => {
             let id = NotificationId(state.next_notification_id);
@@ -140,6 +163,7 @@ struct Inner {
     next_subscriber: Cell<u64>,
     queue: RefCell<VecDeque<Action>>,
     dispatching: Cell<bool>,
+    mutations: serial::Queue,
 }
 
 /// Shared handle to the store. Clones refer to the same state.
@@ -149,6 +173,16 @@ pub struct Store(Rc<Inner>);
 impl Store {
     pub fn new() -> Store {
         Store::default()
+    }
+
+    /// Serialize work that takes a snapshot, yields to the main loop, and
+    /// eventually commits a replacement. Notifications remain independent.
+    pub(crate) async fn mutation(&self) -> Mutation<'_> {
+        self.0.mutations.acquire().await
+    }
+
+    pub(crate) fn mutating(&self) -> bool {
+        self.0.mutations.busy()
     }
 
     /// Apply an action and notify subscribers.
@@ -396,12 +430,35 @@ mod tests {
     }
 
     #[test]
-    fn checkpoint_restored_drops_pending_changes() {
+    fn publication_and_replay_are_one_transition() {
         let mut state = AppState::default();
+        let snapshot = || Arc::new(SystemState::empty(&Default::default()));
+        let checkpoint = snapshot();
+        let draft = snapshot();
         state.changesets.push(Changeset::Rules(Default::default()));
-        reduce(&mut state, Action::CheckpointRestored);
-        assert!(!state.is_dirty());
-        assert!(state.system.is_none() && state.checkpoint.is_none());
+        reduce(
+            &mut state,
+            Action::Publication {
+                revision: 0,
+                checkpoint: checkpoint.clone(),
+                replay: Some(draft.clone()),
+            },
+        );
+        assert!(state.is_dirty());
+        assert!(Arc::ptr_eq(state.system.as_ref().unwrap(), &draft));
+        assert!(Arc::ptr_eq(state.checkpoint.as_ref().unwrap(), &checkpoint));
+        assert_eq!(state.revision, 1);
+        // An old completion must not clear the replayed changes.
+        reduce(
+            &mut state,
+            Action::Publication {
+                revision: 0,
+                checkpoint,
+                replay: None,
+            },
+        );
+        assert!(state.is_dirty());
+        assert_eq!(state.revision, 1);
     }
 
     #[test]
@@ -409,7 +466,38 @@ mod tests {
         let mut state = AppState::default();
         state.changesets.push(Changeset::Rules(Default::default()));
         assert!(state.is_dirty());
-        reduce(&mut state, Action::Deployed);
+        let checkpoint = Arc::new(SystemState::empty(&Default::default()));
+        reduce(
+            &mut state,
+            Action::Publication {
+                revision: 0,
+                checkpoint,
+                replay: None,
+            },
+        );
         assert!(!state.is_dirty());
+        assert!(Arc::ptr_eq(
+            state.system.as_ref().unwrap(),
+            state.checkpoint.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn stale_worker_cannot_overwrite_a_new_system_or_queue() {
+        let mut state = AppState::default();
+        let system = || SystemState::empty(&Default::default());
+        reduce(&mut state, Action::SystemLoaded(system()));
+        let loaded = state.system.clone().unwrap();
+        reduce(
+            &mut state,
+            Action::ChangesetsApplied {
+                revision: 0,
+                changesets: vec![Changeset::Rules(Default::default())],
+                system: system(),
+            },
+        );
+        assert!(Arc::ptr_eq(&loaded, state.system.as_ref().unwrap()));
+        assert!(!state.is_dirty());
+        assert_eq!(state.revision, 1);
     }
 }

@@ -337,8 +337,12 @@ impl TrustIndex {
             (TrustKind::Ancillary, TrustSource::Ancillary),
         ] {
             for entry in &checks.get(kind).entries {
-                if let Some(trust) = index.get_mut(entry.path.as_str()) {
-                    if trust.source == source {
+                if let Some(trust) = index.get_mut(entry.path()) {
+                    if trust.source == source
+                        && trust_db
+                            .get(entry.path())
+                            .is_some_and(|record| entry.matches(record))
+                    {
                         trust.status = entry.status;
                     }
                 }
@@ -906,11 +910,9 @@ pub(crate) mod tests {
         let mut checks = TrustChecks::default();
         let entry = |path: &str, status| {
             Rc::new(TrustEntry {
-                path: path.into(),
-                size: 1,
-                hash: "a".into(),
+                record: db.get(path).expect("fixture").clone(),
                 status,
-                actual: None,
+                destination: None,
             })
         };
         checks

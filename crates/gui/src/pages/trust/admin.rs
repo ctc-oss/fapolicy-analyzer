@@ -18,7 +18,7 @@
 //! `ancillary_trust_database_admin.py` (plus `add_file_button.py` and
 //! `remove_deleted_dialog.py`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -30,8 +30,8 @@ use super::row::{Clock, RowData, TrustRow};
 use crate::dialogs;
 use crate::i18n::tr;
 use crate::page::PageContext;
-use crate::store::{AppState, CheckProgress};
-use crate::trust::changes::PendingTrustChanges;
+use crate::store::{AppState, CheckProgress, NotificationKind, SystemState, TrustActionKind};
+use crate::trust::changes::{PendingTrustChanges, TrustTarget};
 use crate::trust::{apply, TrustKind, TrustStatus};
 
 /// The action buttons, which differ per database.
@@ -42,7 +42,93 @@ enum Buttons {
     Ancillary {
         trust: gtk::Button,
         untrust: gtk::Button,
+        add_file: gtk::Button,
+        destination: Destination,
     },
+}
+
+/// The native GTK4 chooser no longer embeds arbitrary controls. Keep the
+/// destination alongside the Add File button, with the same primary default.
+struct Destination {
+    choice: gtk::DropDown,
+    custom: gtk::Entry,
+}
+
+impl Destination {
+    fn new(parent: &gtk::Box) -> Self {
+        let choice = gtk::DropDown::builder().hexpand(true).build();
+        let hint = tr("Select a file or enter a new name in trust.d");
+        choice.set_tooltip_text(Some(&hint));
+        let custom = gtk::Entry::builder()
+            .placeholder_text(&hint)
+            .visible(false)
+            .build();
+        let title = gtk::Label::new(Some(&tr("Trust destination")));
+        title.set_mnemonic_widget(Some(&choice));
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.append(&title);
+        line.append(&choice);
+        parent.append(&line);
+        parent.append(&custom);
+        let entry = custom.clone();
+        choice.connect_selected_notify(move |choice| {
+            entry.set_visible(is_custom(choice));
+        });
+        Self { choice, custom }
+    }
+
+    fn update(&self, system: Option<&SystemState>, editable: bool) {
+        let mut names = vec![tr("Primary trust file")];
+        if let Some(system) = system {
+            let dir = Path::new(&system.config.system.trust_dir_path);
+            names.extend(
+                system
+                    .trust_db
+                    .source_files()
+                    .keys()
+                    .filter_map(|path| path.strip_prefix(dir).ok()?.to_str().map(str::to_owned)),
+            );
+        }
+        names.push(tr("New..."));
+        let choices = gtk::StringList::new(&[]);
+        for name in &names {
+            choices.append(name);
+        }
+        let previous = self.name();
+        self.choice.set_model(Some(&choices));
+        self.choice.set_selected(0);
+        if let Some(previous) = previous.filter(|name| !name.is_empty()) {
+            let idx = names[1..names.len() - 1]
+                .iter()
+                .position(|n| n == &previous)
+                .map_or(names.len() - 1, |i| i + 1);
+            self.choice.set_selected(idx as u32);
+        }
+        self.custom.set_visible(is_custom(&self.choice));
+        self.choice.set_sensitive(editable);
+        self.custom.set_sensitive(editable);
+    }
+
+    fn name(&self) -> Option<String> {
+        if self.choice.selected() == 0 {
+            return Some(String::new());
+        }
+        if is_custom(&self.choice) {
+            let name = self.custom.text();
+            return (!name.is_empty()).then(|| name.to_string());
+        }
+        self.choice
+            .selected_item()?
+            .downcast::<gtk::StringObject>()
+            .ok()
+            .map(|item| item.string().to_string())
+    }
+}
+
+fn is_custom(choice: &gtk::DropDown) -> bool {
+    choice
+        .model()
+        .is_some_and(|model| choice.selected().checked_add(1) == Some(model.n_items()))
 }
 
 /// What the list currently shows, to tell a new check run from more results.
@@ -73,6 +159,10 @@ mod imp {
         pub(super) list: OnceCell<TrustFileList>,
         pub(super) buttons: OnceCell<Buttons>,
         pub(super) selection: RefCell<Vec<TrustRow>>,
+        pub(super) source_error: OnceCell<gtk::Label>,
+        pub(super) editable: Cell<bool>,
+        pub(super) revision: Cell<Option<u64>>,
+        pub(super) pending: RefCell<PendingTrustChanges>,
         pub(super) shown: Cell<Shown>,
         pub(super) subscription: RefCell<Option<Subscription>>,
     }
@@ -119,8 +209,17 @@ impl TrustAdmin {
         imp.kind.set(Some(kind));
         let _ = imp.ctx.set(ctx.clone());
 
+        let source_error = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .selectable(true)
+            .max_width_chars(45)
+            .visible(false)
+            .build();
+        source_error.add_css_class("error");
+        imp.left_box.append(&source_error);
+        let _ = imp.source_error.set(source_error);
         let list = TrustFileList::new(kind, kind == TrustKind::Ancillary);
-        imp.left_box.append(&list);
         let this = admin.downgrade();
         list.connect_selection_changed(move |rows| {
             if let Some(this) = this.upgrade() {
@@ -131,12 +230,14 @@ impl TrustAdmin {
 
         let buttons = admin.create_buttons(kind);
         let _ = imp.buttons.set(buttons);
+        imp.left_box.append(admin.list());
 
         let this = admin.downgrade();
         let subscription = ctx.store.select(
             move |state| {
                 let check = state.trust.get(kind);
                 (
+                    state.revision,
                     check.generation,
                     check.entries.len(),
                     check.progress.clone(),
@@ -183,16 +284,14 @@ impl TrustAdmin {
             TrustKind::System => {
                 let add_to_ancillary = button(&tr("Add To Ancillary Trust Database"));
                 self.on_click(&add_to_ancillary, |this| async move {
-                    let paths = this.selected_paths();
-                    apply::add_files(&this.ctx().store, &paths).await;
+                    this.trust_selected().await;
                 });
                 Buttons::System { add_to_ancillary }
             }
             TrustKind::Ancillary => {
                 let trust = button(&tr("Trust"));
                 self.on_click(&trust, |this| async move {
-                    let paths = this.selected_paths();
-                    apply::add_files(&this.ctx().store, &paths).await;
+                    this.trust_selected().await;
                 });
                 let untrust = button(&tr("Untrust"));
                 self.on_click(
@@ -201,7 +300,7 @@ impl TrustAdmin {
                 );
 
                 let add_file = gtk::Button::builder()
-                    .icon_name("list-add")
+                    .icon_name("list-add-symbolic")
                     .tooltip_text(tr("Add File"))
                     .valign(gtk::Align::Center)
                     .build();
@@ -211,7 +310,13 @@ impl TrustAdmin {
                 );
                 self.list().add_action_button(&add_file);
 
-                Buttons::Ancillary { trust, untrust }
+                let destination = Destination::new(&self.imp().left_box);
+                Buttons::Ancillary {
+                    trust,
+                    untrust,
+                    add_file,
+                    destination,
+                }
             }
         }
     }
@@ -237,6 +342,10 @@ impl TrustAdmin {
         let kind = self.kind();
         let ctx = self.ctx();
         let state = ctx.store.state();
+        if self.imp().revision.replace(Some(state.revision)) != Some(state.revision) {
+            self.update_sources(&state);
+            self.imp().pending.replace(pending_changes(kind, &state));
+        }
         let check = state.trust.get(kind);
         let list = self.list();
         let shown = self.imp().shown.get();
@@ -244,11 +353,11 @@ impl TrustAdmin {
 
         if check.generation != shown.generation {
             // A new run: rebuild, listing pending deletes first (ancillary only).
-            let pending = pending_changes(kind, &state);
+            let pending = self.imp().pending.borrow();
             let mut rows: Vec<TrustRow> = pending
                 .deleted
                 .iter()
-                .map(|path| TrustRow::new(RowData::pending_delete(path, &clock)))
+                .map(|path| TrustRow::new(RowData::pending_delete(path)))
                 .collect();
             let deletes = rows.len();
             rows.extend(
@@ -260,7 +369,7 @@ impl TrustAdmin {
             list.set_changes_column_visible(!pending.is_empty());
             self.on_selection_changed(Vec::new());
         } else if check.entries.len() > shown.entries {
-            let pending = pending_changes(kind, &state);
+            let pending = self.imp().pending.borrow();
             let rows: Vec<TrustRow> = check.entries[shown.entries..]
                 .iter()
                 .map(|entry| TrustRow::new(RowData::from_entry(entry.clone(), &pending, &clock)))
@@ -276,18 +385,48 @@ impl TrustAdmin {
         list.set_loading(check.progress == CheckProgress::Running && check.entries.is_empty());
     }
 
+    fn update_sources(&self, state: &AppState) {
+        let system = state.system.as_deref();
+        let errors = system
+            .map(fapolicy_app::sys::trust_source_errors)
+            .unwrap_or_default();
+        let editable = system.is_some() && errors.is_empty();
+        self.imp().editable.set(editable);
+        if let Some(label) = self.imp().source_error.get() {
+            label.set_visible(!errors.is_empty());
+            if let Some(first) = errors.first() {
+                label.set_text(&format!(
+                    "{}\n{first}",
+                    tr("Trust sources are read-only. Correct the problem and reload.")
+                ));
+                label.set_tooltip_text(Some(&errors.join("\n")));
+            }
+        }
+        if let Some(Buttons::Ancillary {
+            add_file,
+            destination,
+            ..
+        }) = self.imp().buttons.get()
+        {
+            add_file.set_sensitive(editable);
+            destination.update(system, editable);
+        }
+        self.on_selection_changed(self.list().selected_rows());
+    }
+
     fn on_selection_changed(&self, rows: Vec<TrustRow>) {
         let imp = self.imp();
-        let all =
-            |pred: fn(&RowData) -> bool| !rows.is_empty() && rows.iter().all(|r| pred(r.data()));
+        let all = |pred: fn(&RowData) -> bool| {
+            imp.editable.get() && !rows.is_empty() && rows.iter().all(|r| pred(r.data()))
+        };
 
         match imp.buttons.get() {
             Some(Buttons::System { add_to_ancillary }) => {
-                add_to_ancillary.set_sensitive(all(|d| d.status != TrustStatus::Trusted));
+                add_to_ancillary.set_sensitive(all(RowData::is_trustable));
             }
-            Some(Buttons::Ancillary { trust, untrust }) => {
-                trust.set_sensitive(all(RowData::is_trustable));
-                untrust.set_sensitive(all(RowData::is_untrustable));
+            Some(Buttons::Ancillary { trust, untrust, .. }) => {
+                trust.set_sensitive(all(|d| d.destination().is_some() && d.is_trustable()));
+                untrust.set_sensitive(all(|d| d.destination().is_some() && d.is_untrustable()));
             }
             None => {}
         }
@@ -299,22 +438,60 @@ impl TrustAdmin {
         imp.selection.replace(rows);
     }
 
-    fn selected_paths(&self) -> Vec<String> {
+    fn targets(&self, action: TrustActionKind) -> Option<Vec<TrustTarget>> {
+        if !self.imp().editable.get() {
+            return None;
+        }
         self.imp()
             .selection
             .borrow()
             .iter()
-            .map(|row| row.data().path.clone())
+            .map(|row| {
+                let data = row.data();
+                if !match action {
+                    TrustActionKind::Add => data.is_trustable(),
+                    TrustActionKind::Del => data.is_untrustable(),
+                } {
+                    return None;
+                }
+                let destination = match self.kind() {
+                    TrustKind::System => None,
+                    TrustKind::Ancillary => Some(data.destination()?.to_owned()),
+                };
+                Some(TrustTarget {
+                    path: data.path.clone(),
+                    destination,
+                })
+            })
             .collect()
     }
 
+    async fn trust_selected(&self) {
+        if let Some(targets) = self.targets(TrustActionKind::Add) {
+            apply::files(&self.ctx().store, targets, TrustActionKind::Add).await;
+        }
+    }
+
     async fn untrust_selected(&self) {
-        let paths = self.selected_paths();
-        let missing = paths.iter().filter(|p| !Path::new(p).is_file()).count();
+        let Some(targets) = self.targets(TrustActionKind::Del) else {
+            return;
+        };
+        let missing = self
+            .imp()
+            .selection
+            .borrow()
+            .iter()
+            .filter(|row| row.data().status == TrustStatus::Missing)
+            .count();
+        let revision = self.ctx().store.state().revision;
         if missing > 0 && !self.confirm_remove_missing(missing).await {
             return;
         }
-        apply::delete_files(&self.ctx().store, &paths).await;
+        if self.ctx().store.state().revision == revision
+            && self.targets(TrustActionKind::Del).as_ref() == Some(&targets)
+        {
+            apply::files(&self.ctx().store, targets, TrustActionKind::Del).await;
+        }
     }
 
     async fn confirm_remove_missing(&self, missing: usize) -> bool {
@@ -343,6 +520,14 @@ impl TrustAdmin {
         let Some(window) = self.root().and_downcast::<gtk::Window>() else {
             return;
         };
+        let Some(Buttons::Ancillary { destination, .. }) = self.imp().buttons.get() else {
+            return;
+        };
+        let Some(name) = destination.name() else {
+            destination.custom.grab_focus();
+            return;
+        };
+        let revision = self.ctx().store.state().revision;
         let dialog = gtk::FileDialog::builder()
             .title(tr("Add File"))
             .accept_label(tr("Add"))
@@ -357,52 +542,38 @@ impl TrustAdmin {
                 return;
             }
         };
-        let paths: Vec<PathBuf> = files
-            .iter::<gio::File>()
-            .filter_map(Result::ok)
-            .filter_map(|f| f.path())
-            .filter(|p| p.is_file())
-            .collect();
-
-        let (accepted, rejected) = split_whitespace_paths(paths);
-        if !rejected.is_empty() {
-            warn_whitespace(&window, &rejected).await;
+        if !self.imp().editable.get() || self.ctx().store.state().revision != revision {
+            return;
         }
-        if !accepted.is_empty() {
-            apply::add_files(&self.ctx().store, &accepted).await;
+        let targets: Option<Vec<TrustTarget>> = files
+            .iter::<gio::File>()
+            .map(|file| add_target(&file.ok()?.path()?, &name))
+            .collect();
+        if let Some(targets) = targets {
+            apply::files(&self.ctx().store, targets, TrustActionKind::Add).await;
+        } else {
+            self.ctx()
+                .store
+                .notify_user(tr("Error applying changes"), NotificationKind::Error);
         }
     }
+}
+
+fn add_target(path: &Path, name: &str) -> Option<TrustTarget> {
+    let path = path.to_str()?;
+    (!path.contains(['\r', '\n', '\0'])).then(|| TrustTarget {
+        path: path.to_owned(),
+        destination: Some(name.to_owned()),
+    })
 }
 
 fn pending_changes(kind: TrustKind, state: &AppState) -> PendingTrustChanges {
-    match kind {
-        TrustKind::Ancillary => PendingTrustChanges::from_changesets(&state.changesets),
-        TrustKind::System => PendingTrustChanges::default(),
+    match (kind, state.system.as_deref(), state.checkpoint.as_deref()) {
+        (TrustKind::Ancillary, Some(current), Some(previous)) => {
+            PendingTrustChanges::between(&state.changesets, current, previous)
+        }
+        _ => PendingTrustChanges::default(),
     }
-}
-
-/// fapolicyd does not support paths containing whitespace (fapolicyd issue 109),
-/// so those are rejected before they reach the trust file.
-fn split_whitespace_paths(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    paths
-        .into_iter()
-        .partition(|p| !p.to_string_lossy().chars().any(char::is_whitespace))
-}
-
-async fn warn_whitespace(window: &gtk::Window, rejected: &[PathBuf]) {
-    let list = rejected
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let detail = tr("fapolicyd currently does not support paths containing spaces. The following paths will not be added to the Trusted Files List.\n(fapolicyd: V TBD)\n\n") + &list;
-    let dialog = gtk::AlertDialog::builder()
-        .modal(true)
-        .message(tr("File path(s) contains embedded whitespace."))
-        .detail(detail)
-        .buttons([tr("OK")])
-        .build();
-    let _ = dialog.choose_future(Some(window)).await;
 }
 
 #[cfg(test)]
@@ -411,12 +582,18 @@ mod tests {
 
     #[test]
     fn whitespace_paths_are_rejected() {
-        let (accepted, rejected) = split_whitespace_paths(vec![
-            PathBuf::from("/usr/bin/ok"),
-            PathBuf::from("/tmp/has space"),
-            PathBuf::from("/tmp/has\ttab"),
-        ]);
-        assert_eq!(accepted, vec![PathBuf::from("/usr/bin/ok")]);
-        assert_eq!(rejected.len(), 2);
+        // Only record separators are forbidden by the current trust format.
+        assert!(add_target(Path::new("/tmp/a\nb"), "").is_none());
+        assert!(add_target(Path::new("/tmp/a\rb"), "").is_none());
+        let spaced = add_target(Path::new("/tmp/has space"), "site.trust").expect("valid path");
+        assert_eq!(spaced.path, "/tmp/has space");
+        assert_eq!(spaced.destination.as_deref(), Some("site.trust"));
+        assert_eq!(
+            add_target(Path::new("/tmp/a"), "")
+                .expect("primary")
+                .destination
+                .as_deref(),
+            Some("")
+        );
     }
 }

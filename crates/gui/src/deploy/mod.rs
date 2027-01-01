@@ -32,7 +32,7 @@ use std::sync::Arc;
 use gtk::gio;
 use gtk::prelude::*;
 
-use crate::operations::apply_changesets;
+use crate::operations::{finish_publication, Decision};
 use crate::page::UnsavedChanges;
 use crate::session::timestamp;
 use crate::store::{Action, NotificationKind, Store, SystemState};
@@ -53,6 +53,10 @@ pub async fn deploy_changesets(
         }
     }
 
+    let _reservation = store.mutation().await;
+    if !store.state().is_dirty() {
+        return;
+    }
     let (changesets, system, checkpoint) = {
         let state = store.state();
         match (state.system.clone(), state.checkpoint.clone()) {
@@ -95,7 +99,7 @@ pub async fn deploy_changesets(
     store.notify_user(strings::deploy_success(), NotificationKind::Success);
 
     if dialogs::keep_changes(parent, REVERT_SECONDS).await {
-        store.dispatch(Action::Deployed);
+        finish_publication(store, Decision::Keep).await;
         return;
     }
 
@@ -105,9 +109,7 @@ pub async fn deploy_changesets(
         store.notify_user(strings::deploy_error(), NotificationKind::Error);
         return;
     }
-    store.dispatch(Action::CheckpointRestored);
-    // the changes go back to being pending, as in the Python UI
-    if apply_changesets(store, changesets).await {
+    if finish_publication(store, Decision::Revert).await {
         store.notify_user(strings::revert_success(), NotificationKind::Success);
     }
 }
@@ -138,7 +140,13 @@ async fn run_deploy(state: Arc<SystemState>, backup: bool) -> Result<(), String>
                 Err(e) => log::warn!("fapolicyd pre-deploy backup failed, continuing: {e}"),
             }
         }
-        backend::deploy(&state).map_err(|e| e.to_string())
+        backend::deploy(&state).map_err(|e| e.to_string())?;
+        // The inherited file writer can return success on an empty plan.
+        // Never treat a stale checkpoint as a successful restoration.
+        if !backup && fapolicy_app::sys::is_stale(&state) {
+            return Err("Restoration could not be confirmed. Pending edits were kept.".into());
+        }
+        Ok(())
     })
     .await
     .unwrap_or_else(|_| Err("deploy worker panicked".to_string()))

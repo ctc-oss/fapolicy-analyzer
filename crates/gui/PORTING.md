@@ -1,16 +1,17 @@
 # fapolicy-gui GTK4 port
 
-**Checkpoint 1B · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
+**Checkpoint 2A · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
 
 This is a development preview of the Rust UI for EL9 and EL10. Preserve the
 existing Python code, tests, Glade files, resources, translations, launchers,
 packages and PyO3 bindings. The existing Rust crates are read-only dependencies.
 The two GUIs must remain independently launchable.
 
-**Use only isolated, disposable data.** The inherited deployment path can report
-a successful Revert without restoring the original bytes. The profiler creates
-an event file that HEAD requires to be absent. Version 2 trust sessions are
-unsupported. Do not use this preview to deploy, profile or edit real sessions.
+**Use only isolated, disposable data.** The inherited deployment writer can
+skip actual restoration. A stale checkpoint now blocks a success report, but
+the service transaction and rollback still need checkpoint 3A. The profiler
+creates an event file that HEAD requires to be absent. Never use this preview
+to deploy, profile or manage real sessions.
 
 ## Building and testing
 
@@ -20,7 +21,7 @@ build inputs, an isolated display harness and the test logs. Leave upstream
 `Cargo.toml` and `Cargo.lock` unchanged.
 
 The GUI pins gtk4-rs 0.11.5 with the GTK 4.12 API floor and requires Rust 1.92.
-PR #1157 keeps its existing Rust 1.88 workflow. The 1B runs used upstream Rust
+PR #1157 keeps its existing Rust 1.88 workflow. The 2A runs used upstream Rust
 1.92.0 on x86_64 in separate Rocky 9.9 and 10.3 RPM roots with matching EPEL
 repositories enabled. These roots shared the host kernel. The scripts use
 checksum-verified, locked sources with Cargo offline and the network isolated.
@@ -34,11 +35,11 @@ checksum-verified, locked sources with Cargo offline and the network isolated.
   `openssl-devel` for the existing util crate's libcrypto dependency. The
   current lmdb-sys build compiles its own LMDB C source even with lmdb-devel
   present. Check the packaging treatment of this copy at checkpoint 6.
-  The detail panes use `stat` from coreutils.
+  The trust details pane now uses the checked record snapshot.
 
 `audit` enables the Audit Log action, `stats` the Cache Stats action and `xdg`
 per-user XDG paths. The current EL packages enable audit only. On each target,
-default, audit only, stats only, XDG only and all features passed the 144 GUI
+default, audit only, stats only, XDG only and all features passed the 165 GUI
 library tests, Clippy on all GUI targets with warnings denied, symbol checks
 and CLI help. Package formatting passed. The binary has no separate tests.
 The profiler argument test now creates its own non-executable file because
@@ -75,6 +76,7 @@ checks remain separate milestones.
 | `strings.py` (main-window strings, same msgids) | `src/strings.rs` |
 | About dialog + build-info.json | `src/window/mod.rs`, `build.rs`, `src/build_info.rs` |
 | `database_admin_page.py` | `src/pages/trust/mod.rs` |
+| `system_feature.py` draft, checkpoint and refresh | `src/operations.rs`, `src/store/mod.rs`, `src/store/serial.rs` |
 | `system_trust_database_admin.py`, `ancillary_trust_database_admin.py` (+ glade) | `src/pages/trust/admin.rs`, `resources/ui/trust_admin.ui` |
 | `searchable_list.py`, `trust_file_list.py`, `ancillary_trust_file_list.py` | `src/pages/trust/list.rs`, `resources/ui/trust_file_list.ui` |
 | `trust_file_details.py` (+ glade) | `src/pages/trust/details.rs`, `resources/ui/trust_file_details.ui` |
@@ -116,6 +118,44 @@ checks remain separate milestones.
 | (WebKit's HTML rendering) | `src/help/html.rs` (tokenizer), `src/help/document.rs` (text layout) |
 | `help/unavailable.html` | `resources/help/unavailable.html` (embedded) |
 
+## Trust, drafts and sessions at 2A
+
+### Behavior kept
+
+The System tab checks the last published LMDB records. The Ancillary tab
+checks the editable primary file and fragments, including pending changes.
+A row retains the backend record and its source through verification,
+selection, the detail view and edits. Two sources for one path can have
+different results. Add File accepts spaces. The empty destination selects the
+primary file, a relative name selects a fragment, and a null destination
+delegates an older path-only edit to the backend. Incomplete sources or
+unavailable snapshots make trust edits read-only. Session replay enforces
+the same guard even if the user never opens the trust page.
+
+The GUI preserves the complete ordered edit queue. It displays only net
+trust changes relative to the checkpoint, by source and path. A temporary
+add followed by removal leaves no marker for a previously absent entry.
+Rules, configuration and filter sessions retain the original input text.
+The Python JSON array uses sorted keys, four-space indentation and ASCII
+escaping. Trust data is itself a JSON string, either a legacy map or a
+version 2 edit list for repeated paths or explicit destinations. The two
+fixtures in `src/session/fixtures` come from the PR #1157 Python writer.
+
+Open and Restore layer whole sessions over the draft. A failed batch
+commits nothing. The main loop queues draft operations, takes their base
+snapshots in order and rejects stale completions. Session Save waits for
+pending edits. Quit waits for the queue before prompting. The autosave
+writer serializes and rotates successful writes in order. Normal shutdown
+joins the writer before removing this run's autosaves.
+
+After a successful file operation, Keep refreshes the published view against
+the old checkpoint. Revert uses the opposite pair, refreshes the old base and
+replays the queue privately. The store swaps the checkpoint, draft and queue
+together. An unconfirmed publication or a failed read produces a warning.
+Replay failure preserves the recoverable draft and queue. These post-write
+paths were tested with simulated publication results. The virtual displays
+only preview and cancel a deployment.
+
 ## Inherited screens and controls
 
 The following descriptions document the recovered implementation. Earlier timing
@@ -130,19 +170,11 @@ on close/quit, unsaved-page prompt on navigation, 5 s auto-dismiss toast (errors
 5 s daemon poll (`DISABLE_DAEMON_MONITORING`), session file filters, load failure dialog
 with exit status 1.
 
-Trust page behavior kept: system and ancillary tabs (ancillary opens first); T / D markup
-and row colors per status; MTime as time-of-day for today, else date; "n / total files";
-progress while loading; multi-select with the same button rules (Add To Ancillary only when
-none are trusted; Trust only for discrepancies; Untrust for trusted or missing entries);
-"Changes" column with Add / Delete, shown only when there are pending trust changes, and
-pending deletes listed as plain rows; confirm before untrusting files missing on disk;
-whitespace paths rejected from Add File with the same warning; ancillary re-check whenever
-changes are applied.
-
-The session manager supports the legacy changeset array and autosave rotation.
-Byte equivalence for Unicode, ordered version 2 trust edits, repeated paths and
-explicit destinations must be established at 2A. Keep real sessions away from
-this build.
+The ancillary tab opens first. Both tabs keep status colors, multi-selection,
+progress, modification dates and selection details. The Changes column appears
+only while trust edits have an effect. Pending deletes cannot be edited again.
+Missing files require confirmation before removal. Read errors and unverifiable
+entries remain distinguishable from missing files.
 
 The Deploy dialog offers a preview, optional archive and a 30-second countdown.
 Keep the controls isolated until checkpoint 3A switches to the service-aware
@@ -299,42 +331,45 @@ web link.
   disabled meanwhile. Escape closes the details and countdown windows.
 - Backups are written with the `tar` and `flate2` crates; no `tar` binary is needed.
 
-### Session: deliberate differences
+### Deliberate differences in session and draft handling
 
-- Errors are reported instead of raised: a failed save shows a toast (new msgid), and a
-  failed open shows one toast rather than Python's two.
-- Restore tries older autosaves when the newest one fails to *apply*, not only when it
-  fails to parse, and removes the restored run's autosave files right away.
-- With nothing pending (for example after a deploy) this run's autosaves are deleted,
-  as the Python docstring intended; Python wrote an empty `[]` autosave instead.
-- Changesets are applied on a worker thread; a failing apply (e.g. an added file that no
-  longer exists) leaves the state unchanged and reports "Error applying changes".
-- The restore prompt still says Restore is under the "File" menu (it is under Session);
-  the text is kept so the existing translation matches, but it should be fixed in both.
+- A single ordered queue and revision checks prevent older workers from replacing
+  newer drafts. Typing during a save updates the comparison baseline without
+  replacing the more recent editor buffer.
+- File I/O runs off the GTK thread. Saves use GLib consistent and durable writes
+  with private permissions for new files. A write failure leaves the last good
+  file intact. A failed Open leaves the previous Save destination unchanged.
+- Restore examines only files present at startup. It tries older candidates on
+  decode or apply failure. A successful fallback warns once and retains newer
+  failed files under `unrestored-` names. If a recovery link cannot be created,
+  the original is preserved. An entirely failed restore remains retryable.
+- Autosave discovery accepts timestamped regular files only, protecting manual
+  exports and symlinks. A clean draft clears this run's autosaves. Normal
+  cleanup waits for pending writes. The Python restore prompt still names
+  the File menu. The GUI retains its existing translation and Session menu.
 
-### Trust page: deliberate differences
+### Deliberate differences in trust handling
 
-- **Results are kept** in the store and refreshed by a new **Refresh** toolbar action,
-  at startup, and (ancillary only) whenever changes are applied. The Python page re-hashed
-  the whole system trust every time it was opened.
-- **Filtering is live** (as you type) and stays available while loading; Python filtered
-  on Enter and disabled the search during loads.
-- **Loading is much faster**: rows are added in coalesced batches (at most 4 updates/s)
-  instead of 200 rows every 200 ms. 150k entries list in under 2 s when hashing is cheap.
-- **Details are computed off the main thread**; `stat` runs without a shell, so paths
-  with quotes no longer break (or inject into) the command.
-- **MTime sorts numerically** instead of by its display string.
-- **Selected rows stay visible**: a translucent highlight is drawn over the status colors.
-  (Fixed in this drop: the earlier `box-shadow` with `@theme_selected_bg_color` did not
-  draw on GTK 4.14; it is now a gradient overlay, shared with the analysis lists.)
-
+- GTK4 puts the destination control above the list because the native chooser
+  lacks the old extra widget. Select an existing fragment, Primary or New.
+  Ambiguous path-only analysis edits are disabled to avoid guessing a source.
+- Details show the same checked snapshot as the row, avoiding a second hash
+  of a potentially different file. Refresh starts a new check. The diagnostic
+  markers distinguish missing (U), failed reads (E) and unverifiable records (?).
+- Checks persist across navigation. Editing a draft leaves the published
+  check running. Incoming batches carry their run generation. Older results
+  cannot replace newer rows. Verification uses bounded worker messages and
+  coalesced updates. Search filters live, modification times sort numerically
+  and the highlight gradient keeps selections visible over row colors.
+- The store retains every trust edit for session replay. The trust page and
+  deployment preview compare only touched paths against their previous sources,
+  so canceled edits do not appear as pending writes.
 
 ## Known issues and next steps
 
-- **2A and 2B** — Preserve ordered trust operations, source identity, complete
-  diagnostics and original editor text. The backend now exposes
-  `try_apply_trust_changes`, `DB::text()` and target-aware validation.
-  Checkpoint 1A updated two stale test expectations in these areas.
+- **2B** — Use original document text and target-aware validation in the rules,
+  configuration and filter editors. Session byte fidelity does not establish
+  editor or publication fidelity.
 - **3A and 3B** — Use `deploy_with_service` with explicit rollback. Let the
   profiler create its own log and manage cancellation, reload and restoration.
   Upstream now bounds FIFO writes and waits for daemon readiness.
@@ -350,6 +385,8 @@ web link.
 The checkpoint bundle contains separate build scripts and an Xvfb harness
 using synthetic files, a private display and a private D-Bus daemon without
 systemd or service activation. The GUI runs in the matching read-only RPM root.
+The bundle also includes Python fixture verification and xdotool interaction
+tests for trust editing, preview cancellation and session recovery.
 The recovered `devtools/fake-systemd` and `devtools/fake-fapolicyd` helpers are
 for future disposable-guest integration tests. Never install them over live
 system files. No service operation is needed to run the model tests.

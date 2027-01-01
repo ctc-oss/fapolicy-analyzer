@@ -148,17 +148,17 @@ impl DeploySummary {
         current: &SystemState,
         previous: &SystemState,
     ) -> DeploySummary {
-        let pending = PendingTrustChanges::from_changesets(changesets);
+        let pending = PendingTrustChanges::between(changesets, current, previous);
         let mut rows: Vec<ChangeRow> = pending
             .added
             .iter()
             .map(|path| ChangeRow {
                 action: Action::AddTrust,
-                change: path.clone(),
+                change: path.to_string(),
             })
             .chain(pending.deleted.iter().map(|path| ChangeRow {
                 action: Action::DeleteTrust,
-                change: path.clone(),
+                change: path.to_string(),
             }))
             .collect();
 

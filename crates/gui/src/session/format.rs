@@ -29,21 +29,22 @@
 //! ]
 //! ```
 //!
-//! `trust` data is a JSON object (path to "Add" / "Del"), itself encoded as a
-//! compact JSON string; Python also accepted a plain object, so we do too.
+//! `trust` data is compact JSON within a string, or a plain object on input.
+//! Python keeps a legacy path map for unique undirected edits. Repeated paths
+//! and explicit destinations require the ordered version 2 representation.
 //! `rules`, `config` and `filter` data are the full edited text.
 
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 use fapolicy_daemon::conf::ops::Changeset as DaemonConfigChanges;
 use fapolicy_rules::ops::Changeset as RuleChanges;
 use fapolicy_trust::filter::ops::Changeset as TrustFilterChanges;
-use fapolicy_trust::ops::{get_path_action_map, Changeset as TrustChanges};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::store::Changeset;
+use crate::store::{Changeset, TrustActionKind, TrustChanges, TrustEdit};
 
 #[derive(Debug, Error)]
 pub enum FormatError {
@@ -82,17 +83,57 @@ pub fn to_json(changesets: &[Changeset]) -> String {
     records
         .serialize(&mut serializer)
         .expect("serializing strings to memory cannot fail");
-    String::from_utf8(out).expect("serde_json writes UTF-8")
+    ensure_ascii(String::from_utf8(out).expect("serde_json writes UTF-8"))
+}
+
+/// Python's ensure_ascii=True also escapes DEL and uses two UTF-16 escapes
+/// outside the BMP. Apply this once per JSON layer, before quoting trust data.
+fn ensure_ascii(json: String) -> String {
+    if json.as_bytes().iter().all(|&b| b < 0x7f) {
+        return json;
+    }
+    let mut output = String::with_capacity(json.len());
+    for unit in json.encode_utf16() {
+        if unit < 0x7f {
+            output.push(unit as u8 as char);
+        } else {
+            write!(output, "\\u{unit:04x}").expect("writing to String cannot fail");
+        }
+    }
+    output
+}
+
+fn trust_text(cs: &TrustChanges) -> String {
+    let action = |edit: &TrustEdit| match edit.action {
+        TrustActionKind::Add => "Add",
+        TrustActionKind::Del => "Del",
+    };
+    let mut map = BTreeMap::new();
+    let ordered = cs
+        .edits()
+        .iter()
+        .any(|edit| edit.destination.is_some() || map.insert(&edit.path, action(edit)).is_some());
+    let json = if ordered {
+        #[derive(Serialize)]
+        struct Ordered<'a> {
+            edits: Vec<(&'a str, &'static str, Option<&'a str>)>,
+            version: u8,
+        }
+        let edits = cs
+            .edits()
+            .iter()
+            .map(|e| (e.path.as_str(), action(e), e.destination.as_deref()))
+            .collect();
+        serde_json::to_string(&Ordered { edits, version: 2 })
+    } else {
+        serde_json::to_string(&map)
+    };
+    ensure_ascii(json.expect("trust edits contain only JSON strings, null and numbers"))
 }
 
 fn record(changeset: &Changeset) -> Record {
     let (kind, data) = match changeset {
-        Changeset::Trust(cs) => {
-            // BTreeMap: sorted keys, like json.dumps(sort_keys=True, separators=(",", ":"))
-            let actions: BTreeMap<String, String> = get_path_action_map(cs).into_iter().collect();
-            let text = serde_json::to_string(&actions).expect("string map serializes");
-            ("trust", text)
-        }
+        Changeset::Trust(cs) => ("trust", trust_text(cs)),
         Changeset::Rules(cs) => ("rules", cs.src().cloned().unwrap_or_default()),
         Changeset::DaemonConfig(cs) => ("config", cs.src().cloned().unwrap_or_default()),
         Changeset::TrustFilter(cs) => ("filter", cs.src().cloned().unwrap_or_default()),
@@ -117,7 +158,7 @@ pub fn from_json(text: &str) -> Result<Vec<Changeset>, FormatError> {
 
 fn changeset(index: usize, record: Record) -> Result<Changeset, FormatError> {
     let text = |kind: &'static str| match &record.data {
-        Value::String(s) => Ok(s.trim().to_string()),
+        Value::String(s) => Ok(s.as_str()),
         _ => Err(FormatError::WrongData {
             index,
             kind,
@@ -134,19 +175,17 @@ fn changeset(index: usize, record: Record) -> Result<Changeset, FormatError> {
         "trust" => trust(index, &record.data).map(Changeset::Trust),
         "rules" => {
             let mut cs = RuleChanges::default();
-            cs.set(&text("rules")?).map_err(|e| invalid("rules", &e))?;
+            cs.set(text("rules")?).map_err(|e| invalid("rules", &e))?;
             Ok(Changeset::Rules(cs))
         }
         "config" => {
             let mut cs = DaemonConfigChanges::default();
-            cs.set(&text("config")?)
-                .map_err(|e| invalid("config", &e))?;
+            cs.set(text("config")?).map_err(|e| invalid("config", &e))?;
             Ok(Changeset::DaemonConfig(cs))
         }
         "filter" => {
             let mut cs = TrustFilterChanges::default();
-            cs.set(&text("filter")?)
-                .map_err(|e| invalid("filter", &e))?;
+            cs.set(text("filter")?).map_err(|e| invalid("filter", &e))?;
             Ok(Changeset::TrustFilter(cs))
         }
         other => Err(FormatError::UnknownType {
@@ -160,24 +199,63 @@ fn trust(index: usize, data: &Value) -> Result<TrustChanges, FormatError> {
     let wrong = || FormatError::WrongData {
         index,
         kind: "trust",
-        expected: "a path to action map",
+        expected: "a path to action map or version 2 edits",
     };
-    let map: BTreeMap<String, String> = match data {
-        Value::String(s) => serde_json::from_str(s).map_err(|_| wrong())?,
-        Value::Object(_) => serde_json::from_value(data.clone()).map_err(|_| wrong())?,
-        _ => return Err(wrong()),
+    let decoded;
+    let data = if let Value::String(raw) = data {
+        decoded = serde_json::from_str::<Value>(raw).map_err(|_| wrong())?;
+        &decoded
+    } else {
+        data
     };
-
-    let mut changes = TrustChanges::new();
-    for (path, action) in &map {
-        match action.as_str() {
-            "Add" => changes.add(path),
-            "Del" => changes.del(path),
-            // "Ins" carried size/hash that the map format cannot hold; Python skipped it too
-            other => log::warn!("session: ignoring trust action '{other}' for {path}"),
+    let map = data.as_object().ok_or_else(wrong)?;
+    let mut edits = Vec::new();
+    let mut push = |path: &str, action: &str, destination: Option<&str>| {
+        let action = match action {
+            "Add" => TrustActionKind::Add,
+            "Del" => TrustActionKind::Del,
+            unknown => {
+                return Err(FormatError::Invalid {
+                    index,
+                    kind: "trust",
+                    message: format!("unsupported trust action '{unknown}'"),
+                })
+            }
+        };
+        edits.push(TrustEdit {
+            path: path.to_owned(),
+            action,
+            destination: destination.map(str::to_owned),
+        });
+        Ok(())
+    };
+    if let Some(version) = map.get("version") {
+        if version.as_u64() != Some(2) {
+            return Err(wrong());
+        }
+        let entries = map
+            .get("edits")
+            .and_then(Value::as_array)
+            .ok_or_else(wrong)?;
+        for edit in entries {
+            let [Value::String(path), Value::String(action), destination] =
+                edit.as_array().ok_or_else(wrong)?.as_slice()
+            else {
+                return Err(wrong());
+            };
+            let destination = match destination {
+                Value::Null => None,
+                Value::String(name) => Some(name.as_str()),
+                _ => return Err(wrong()),
+            };
+            push(path, action, destination)?;
+        }
+    } else {
+        for (path, action) in map {
+            push(path, action.as_str().ok_or_else(wrong)?, None)?;
         }
     }
-    Ok(changes)
+    Ok(TrustChanges::from_edits(edits))
 }
 
 #[cfg(test)]
@@ -196,9 +274,9 @@ mod tests {
     }
 ]"#;
 
-    fn trust_actions(cs: &Changeset) -> BTreeMap<String, String> {
+    fn edits(cs: &Changeset) -> &[TrustEdit] {
         match cs {
-            Changeset::Trust(t) => get_path_action_map(t).into_iter().collect(),
+            Changeset::Trust(t) => t.edits(),
             other => panic!("expected trust changeset, got {other:?}"),
         }
     }
@@ -207,9 +285,11 @@ mod tests {
     fn reads_python_session() {
         let changesets = from_json(PYTHON_SESSION).expect("parse");
         assert_eq!(changesets.len(), 2);
-        let actions = trust_actions(&changesets[0]);
-        assert_eq!(actions["/usr/bin/env"], "Add");
-        assert_eq!(actions["/home/dev/build/myapp"], "Del");
+        let actions = edits(&changesets[0]);
+        assert_eq!(actions[0].path, "/home/dev/build/myapp");
+        assert!(matches!(actions[0].action, TrustActionKind::Del));
+        assert_eq!(actions[1].path, "/usr/bin/env");
+        assert!(matches!(actions[1].action, TrustActionKind::Add));
         assert!(matches!(&changesets[1], Changeset::Rules(r)
             if r.src().map(String::as_str) == Some("[10-test.rules]\nallow perm=open all : all")));
     }
@@ -243,7 +323,9 @@ mod tests {
     #[test]
     fn accepts_trust_data_as_object_and_null_session() {
         let parsed = from_json(r#"[{"type": "trust", "data": {"/a": "Add"}}]"#).expect("parse");
-        assert_eq!(trust_actions(&parsed[0])["/a"], "Add");
+        let edit = &edits(&parsed[0])[0];
+        assert_eq!(edit.path, "/a");
+        assert!(matches!(edit.action, TrustActionKind::Add));
         assert!(from_json("null").expect("null").is_empty());
         assert!(from_json("[]").expect("empty").is_empty());
     }
@@ -267,5 +349,99 @@ mod tests {
             Err(FormatError::Invalid { kind: "rules", .. })
         ));
         assert!(from_json("{not json").is_err());
+    }
+
+    #[test]
+    fn all_four_types_match_upstream_python_bytes_in_both_directions() {
+        let fixture = include_str!("fixtures/python-all.json");
+        let parsed = from_json(fixture).expect("read Python session");
+        assert_eq!(parsed.len(), 5);
+        let ordered = edits(&parsed[1]);
+        assert_eq!(ordered.len(), 4);
+        assert!(matches!(ordered[0].action, TrustActionKind::Del));
+        assert!(matches!(ordered[1].action, TrustActionKind::Add));
+        assert_eq!(ordered[0].path, "/a/💾");
+        assert_eq!(ordered[1].path, ordered[0].path);
+        assert_eq!(ordered[0].destination.as_deref(), Some(""));
+        assert_eq!(ordered[1].destination.as_deref(), Some("équipe.trust"));
+        assert_eq!(ordered[2].destination, None);
+        assert_eq!(ordered[3].destination.as_deref(), Some("source.trust"));
+        assert_eq!(to_json(&parsed), fixture);
+
+        // Start with a fresh Rust draft as well, including unsorted legacy paths.
+        let mut legacy = TrustChanges::new();
+        legacy.add("/usr/bin/😺");
+        legacy.del("/a b/é \"Δ\"\\name\u{7f}");
+        let mut moved = TrustChanges::new();
+        moved.del_from("/a/💾", "");
+        moved.add_to("/a/💾", "équipe.trust");
+        moved.add("/auto");
+        moved.del_from("/fragment", "source.trust");
+        let mut rules = RuleChanges::default();
+        rules
+            .set("[10-test.rules]\r\n# α 😺\r\nallow perm=open all : all\r\n\r\n")
+            .expect("rules");
+        let mut config = DaemonConfigChanges::default();
+        config
+            .set("  # café\t💾\r\npermissive = 1\r\n\r\n")
+            .expect("config");
+        let mut filter = TrustFilterChanges::default();
+        filter
+            .set("\n# UTF-8 😺\n+ /\n  - /tmp/\t\n")
+            .expect("filter");
+        assert_eq!(
+            to_json(&[
+                Changeset::Trust(legacy),
+                Changeset::Trust(moved),
+                Changeset::Rules(rules),
+                Changeset::DaemonConfig(config),
+                Changeset::TrustFilter(filter),
+            ]),
+            fixture
+        );
+    }
+
+    #[test]
+    fn repeated_paths_and_explicit_primary_each_require_v2() {
+        let fixture = include_str!("fixtures/python-v2.json");
+        let parsed = from_json(fixture).expect("read ordered session");
+        assert_eq!(edits(&parsed[0]).len(), 2);
+        assert_eq!(edits(&parsed[1])[0].destination.as_deref(), Some(""));
+        assert_eq!(to_json(&parsed), fixture);
+
+        let bare = r#"[{"type":"trust","data":{"edits":[["/x","Add",null]],"version":2}}]"#;
+        let changes = from_json(bare).expect("plain ordered object");
+        assert_eq!(edits(&changes[0])[0].destination, None);
+        assert_eq!(
+            trust_text(&TrustChanges::from_edits(edits(&changes[0]).to_vec())),
+            r#"{"/x":"Add"}"#
+        );
+    }
+
+    #[test]
+    fn invalid_edits_abort_the_entire_import() {
+        for data in [
+            r#"{"/x":"Ins"}"#,
+            r#"{"/x":"Unknown"}"#,
+            r#"{"edits":[["/x","Del",null],["/x","Bogus",""]],"version":2}"#,
+            r#"{"edits":[["/x","Add"]],"version":2}"#,
+            r#"{"edits":[["/x","Add",false]],"version":2}"#,
+            r#"{"edits":[["/x","Add",null,null]],"version":2}"#,
+            r#"{"edits":[],"version":3}"#,
+            r#"{"version":2}"#,
+        ] {
+            let records = serde_json::json!([
+                {"type":"trust","data":{"/first":"Del"}},
+                {"type":"trust","data":data}
+            ]);
+            assert!(
+                matches!(
+                    from_json(&records.to_string()),
+                    Err(FormatError::Invalid { index: 1, .. }
+                        | FormatError::WrongData { index: 1, .. })
+                ),
+                "{data}"
+            );
+        }
     }
 }

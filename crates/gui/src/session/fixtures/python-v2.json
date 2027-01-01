@@ -1,0 +1,10 @@
+[
+    {
+        "data": "{\"edits\":[[\"/same\",\"Del\",null],[\"/same\",\"Add\",null]],\"version\":2}",
+        "type": "trust"
+    },
+    {
+        "data": "{\"edits\":[[\"/new\",\"Add\",\"\"]],\"version\":2}",
+        "type": "trust"
+    }
+]

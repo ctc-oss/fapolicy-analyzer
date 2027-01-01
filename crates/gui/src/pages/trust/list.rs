@@ -166,6 +166,24 @@ impl TrustFileList {
             order::status,
             kind,
         ));
+        let source = column(
+            &tr(if with_changes {
+                "Source"
+            } else {
+                "Published source"
+            }),
+            false,
+            |label, data, kind| {
+                label.set_text(&data.source);
+                label.set_tooltip_text(Some(&data.source));
+                label.set_css_classes(&["trust-cell", data.style(kind).css_class]);
+            },
+            order::source,
+            kind,
+        );
+        if !with_changes {
+            view.append_column(&source);
+        }
         view.append_column(&column(
             &tr("MTime"),
             false,
@@ -187,6 +205,9 @@ impl TrustFileList {
             kind,
         );
         view.append_column(&file_column);
+        if with_changes {
+            view.append_column(&source);
+        }
 
         let sorted = gtk::SortListModel::new(Some(filtered.clone()), view.sorter());
         sorted.set_incremental(true);
@@ -371,6 +392,7 @@ fn column(
         if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
             let label = gtk::Label::builder()
                 .xalign(0.0)
+                .single_line_mode(true)
                 .hexpand(true)
                 .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .build();

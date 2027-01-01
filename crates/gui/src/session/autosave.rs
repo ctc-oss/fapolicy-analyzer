@@ -19,6 +19,10 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+
+use super::{format, Changeset, SessionConfig};
 
 use gtk::glib;
 
@@ -36,7 +40,8 @@ impl AutosaveFiles {
     }
 
     /// Existing autosave files, oldest first (timestamps sort lexically).
-    /// Equivalent to `glob(basename + "_*.json")`.
+    /// A manual save such as `session_export.json` must survive cleanup even
+    /// when the autosave basename is `session`. Only accept timestamp names.
     pub fn existing(&self) -> Vec<PathBuf> {
         let Some(prefix) = self.prefix() else {
             return Vec::new();
@@ -50,10 +55,12 @@ impl AutosaveFiles {
             .filter(|entry| {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                name.starts_with(&prefix) && name.ends_with(".json")
+                name.strip_prefix(&prefix)
+                    .and_then(|suffix| suffix.strip_suffix(".json"))
+                    .is_some_and(is_timestamp)
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
             })
             .map(|entry| entry.path())
-            .filter(|path| path.is_file())
             .collect();
         files.sort();
         files
@@ -62,15 +69,14 @@ impl AutosaveFiles {
     /// A new, unused autosave path stamped with the local time.
     pub fn next_path(&self) -> PathBuf {
         let stamp = timestamp();
-        let candidate = self.path_for(&stamp);
-        if !candidate.exists() {
-            return candidate;
+        let mut path = self.path_for(&stamp);
+        let mut suffix = 0u64;
+        while path.symlink_metadata().is_ok() {
+            // Two saves within the same microsecond. Keep their lexical order.
+            suffix += 1;
+            path = self.path_for(&format!("{stamp}{suffix:03}"));
         }
-        // Two saves within the same microsecond; keep the name sortable and unique.
-        (1u32..)
-            .map(|n| self.path_for(&format!("{stamp}{n:03}")))
-            .find(|path| !path.exists())
-            .expect("an unused name exists")
+        path
     }
 
     /// Write an autosave file, creating its directory if needed.
@@ -78,7 +84,7 @@ impl AutosaveFiles {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(path, contents)
+        write_atomic(path, contents)
     }
 
     fn path_for(&self, stamp: &str) -> PathBuf {
@@ -101,6 +107,115 @@ impl AutosaveFiles {
     }
 }
 
+fn is_timestamp(stamp: &str) -> bool {
+    let mut fields = stamp.split('_');
+    let (Some(date), Some(time), Some(micros), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return false;
+    };
+    date.len() == 8
+        && time.len() == 6
+        && (micros.len() == 6 || micros.len() >= 9)
+        && [date, time, micros]
+            .iter()
+            .all(|field| field.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Write to a private file in the target directory. Failed writes must not
+/// truncate a user's previous session or leave a partial recovery candidate.
+pub(super) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    use glib::FileSetContentsFlags as Flags;
+    glib::file_set_contents_full(
+        path,
+        text.as_bytes(),
+        Flags::CONSISTENT | Flags::DURABLE,
+        0o600,
+    )
+    .map_err(io::Error::other)
+}
+
+#[derive(Default)]
+pub(super) struct Rotation {
+    pub(super) written: Vec<PathBuf>,
+}
+
+impl Rotation {
+    pub(super) fn save(
+        &mut self,
+        files: &AutosaveFiles,
+        count: usize,
+        changes: &[Changeset],
+    ) -> bool {
+        if changes.is_empty() {
+            remove_all(&self.written);
+            self.written.clear();
+            return true;
+        }
+        let path = files.next_path();
+        if let Err(e) = files.write(&path, &format::to_json(changes)) {
+            log::warn!("autosave to {} failed: {e}", path.display());
+            return false;
+        }
+        log::debug!("autosaved to {}", path.display());
+        self.written.push(path);
+        let excess = self.written.len().saturating_sub(count.max(1));
+        remove_all(&self.written[..excess]);
+        self.written.drain(..excess);
+        true
+    }
+}
+
+pub(super) enum Job {
+    Save(Vec<Changeset>),
+    Retire(Vec<PathBuf>),
+    Shutdown,
+}
+
+/// A single writer preserves notification order even when a slow disk
+/// overlaps multiple saves. No GTK objects or store borrows cross threads.
+pub(super) struct Writer {
+    pub send: mpsc::Sender<Job>,
+    task: thread::JoinHandle<()>,
+}
+
+impl Writer {
+    pub fn new(config: &SessionConfig) -> io::Result<Self> {
+        let files = AutosaveFiles::new(&config.autosave_basename);
+        let count = config.max_autosave_files;
+        let (send, receive) = mpsc::channel();
+        let task = thread::Builder::new()
+            .name("autosave".into())
+            .spawn(move || {
+                let mut rotation = Rotation::default();
+                let mut saved = false;
+                for job in receive {
+                    match job {
+                        Job::Save(changes) => saved = rotation.save(&files, count, &changes),
+                        Job::Retire(previous) => {
+                            // The store subscriber queued the restored draft first.
+                            if saved {
+                                remove_all(&previous);
+                            }
+                        }
+                        Job::Shutdown => {
+                            remove_all(&rotation.written);
+                            break;
+                        }
+                    }
+                }
+            })?;
+        Ok(Self { send, task })
+    }
+
+    pub fn shutdown(self) {
+        let _ = self.send.send(Job::Shutdown);
+        if self.task.join().is_err() {
+            log::warn!("autosave writer stopped unexpectedly");
+        }
+    }
+}
+
 /// Local time as `YYYYmmdd_HHMMSS_ffffff`, the Python `strftime("%Y%m%d_%H%M%S_%f")`.
 pub fn timestamp() -> String {
     glib::DateTime::now_local()
@@ -112,7 +227,24 @@ pub fn timestamp() -> String {
         .unwrap_or_else(|| "00000000_000000_000000".to_string())
 }
 
-/// Remove files, logging (not failing on) any that are already gone.
+/// Preserve a newer, failed candidate outside the rotation pattern before
+/// allowing cleanup of its original name. Never replace an earlier recovery.
+pub(super) fn protect(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let mut recovery = std::ffi::OsString::from("unrestored-");
+    recovery.push(name);
+    match fs::hard_link(path, path.with_file_name(recovery)) {
+        Ok(()) => true,
+        Err(error) => {
+            log::warn!("leaving {} in place: {error}", path.display());
+            false
+        }
+    }
+}
+
+/// Remove known autosaves, allowing for files already gone.
 pub fn remove_all(paths: &[PathBuf]) {
     for path in paths {
         if let Err(e) = fs::remove_file(path) {
@@ -126,6 +258,24 @@ pub fn remove_all(paths: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_write_does_not_rotate_away_the_last_good_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let good = AutosaveFiles::new(dir.path().join("session"));
+        let mut rotation = Rotation::default();
+        let changes = [super::super::tests::rules_changeset()];
+        assert!(rotation.save(&good, 1, &changes));
+        let previous = good.existing();
+        let bad = AutosaveFiles::new(previous[0].join("session"));
+        assert!(!rotation.save(&bad, 1, &changes));
+        assert_eq!(good.existing(), previous);
+        assert_eq!(rotation.written, previous);
+        assert_eq!(
+            fs::read_to_string(&previous[0]).expect("previous"),
+            format::to_json(&changes)
+        );
+    }
 
     #[test]
     fn names_match_and_sort_by_time() {
@@ -142,6 +292,13 @@ mod tests {
         // unrelated files are ignored
         fs::write(dir.path().join("fapolicy-analyzer.tmp.json"), "").expect("write");
         fs::write(dir.path().join("other_20260101.json"), "").expect("write");
+        fs::write(dir.path().join("fapolicy-analyzer.tmp_export.json"), "").expect("write");
+        std::os::unix::fs::symlink(
+            &first,
+            dir.path()
+                .join("fapolicy-analyzer.tmp_20260101_000000_000000.json"),
+        )
+        .expect("symlink");
 
         assert_eq!(files.existing(), vec![first.clone(), second]);
         let name = first

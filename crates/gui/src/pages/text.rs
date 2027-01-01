@@ -31,7 +31,7 @@ use gtk::subclass::prelude::*;
 
 use crate::dialogs;
 use crate::i18n::tr;
-use crate::operations::apply_changesets;
+use crate::operations::apply_locked;
 use crate::page::{Page, PageContext, UnsavedChanges};
 use crate::pages::editor::{Syntax, TextEditor};
 use crate::pages::tree::{status_nodes, TreeList};
@@ -59,6 +59,8 @@ mod imp {
         pub(super) status: OnceCell<TreeList>,
         /// Document text as last loaded from the system state.
         pub(super) loaded_text: RefCell<Option<String>>,
+        /// Buffer submitted by the writer currently holding the queue.
+        pub(super) submitted: RefCell<Option<String>>,
         /// The editor text is known to be valid (loaded, or validated since the
         /// last edit without errors).
         pub(super) validated: Cell<bool>,
@@ -165,8 +167,14 @@ impl TextAdminPage {
         if imp.loaded_text.borrow().as_deref() == Some(text.as_str()) {
             return;
         }
-        if self.is_dirty() {
-            log::info!("{doc:?} changed underneath unsaved edits; reloading");
+        // A session import or a slow save can complete after the user
+        // has typed again. Update the comparison base, never the newer text.
+        if self.is_dirty()
+            && imp.submitted.borrow().as_deref() != Some(self.editor().text().as_str())
+        {
+            imp.loaded_text.replace(Some(text));
+            self.ctx().navigator.refresh_toolbar();
+            return;
         }
         self.editor().set_text(&text);
         imp.loaded_text.replace(Some(text));
@@ -231,14 +239,18 @@ impl TextAdminPage {
 
     /// Save button. Text with errors needs confirmation (`saveOverrideDialog`).
     pub async fn save(&self) {
+        let submitted = self.editor().text();
         let Some(parsed) = self.parse() else {
             return;
         };
         if !parsed.valid && !self.confirm_override().await {
             return;
         }
-        // On success the system changes and `load_from_system` shows the saved text.
-        apply_changesets(&self.ctx().store, vec![parsed.changeset]).await;
+        let store = &self.ctx().store;
+        let _reservation = store.mutation().await;
+        self.imp().submitted.replace(Some(submitted));
+        apply_locked(store, vec![parsed.changeset]).await;
+        self.imp().submitted.take();
     }
 
     async fn confirm_override(&self) -> bool {

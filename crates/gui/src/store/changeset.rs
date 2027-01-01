@@ -21,9 +21,83 @@
 use fapolicy_daemon::conf::ops::Changeset as DaemonConfigChanges;
 use fapolicy_rules::ops::Changeset as RuleChanges;
 use fapolicy_trust::filter::ops::Changeset as TrustFilterChanges;
-use fapolicy_trust::ops::Changeset as TrustChanges;
+use fapolicy_trust::ops::Changeset as BackendChanges;
 
 use super::SystemState;
+
+/// The backend's path map cannot represent repeated operations or destinations.
+/// Keep the ordered input until we are ready to apply it to an immutable snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustActionKind {
+    Add,
+    Del,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustEdit {
+    pub path: String,
+    pub action: TrustActionKind,
+    /// None delegates source resolution. An empty name selects the primary file.
+    pub destination: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrustChanges(Vec<TrustEdit>);
+
+impl TrustChanges {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_edits(edits: Vec<TrustEdit>) -> Self {
+        Self(edits)
+    }
+
+    pub fn edits(&self) -> &[TrustEdit] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn push(&mut self, path: &str, action: TrustActionKind, destination: Option<&str>) {
+        self.0.push(TrustEdit {
+            path: path.to_owned(),
+            action,
+            destination: destination.map(str::to_owned),
+        });
+    }
+
+    pub fn add(&mut self, path: &str) {
+        self.push(path, TrustActionKind::Add, None);
+    }
+
+    pub fn del(&mut self, path: &str) {
+        self.push(path, TrustActionKind::Del, None);
+    }
+
+    pub fn add_to(&mut self, path: &str, destination: &str) {
+        self.push(path, TrustActionKind::Add, Some(destination));
+    }
+
+    pub fn del_from(&mut self, path: &str, destination: &str) {
+        self.push(path, TrustActionKind::Del, Some(destination));
+    }
+
+    fn backend(&self) -> BackendChanges {
+        let mut changes = BackendChanges::new();
+        for edit in self.edits() {
+            match (edit.action, edit.destination.as_deref()) {
+                (TrustActionKind::Add, None) => changes.add(&edit.path),
+                (TrustActionKind::Del, None) => changes.del(&edit.path),
+                (TrustActionKind::Add, Some(name)) => changes.add_to(&edit.path, name),
+                (TrustActionKind::Del, Some(name)) => changes.del_from(&edit.path, name),
+            }
+        }
+        changes
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum Changeset {
@@ -34,16 +108,22 @@ pub enum Changeset {
 }
 
 impl Changeset {
-    /// The system with this change applied (`apply_to_system` in Python).
-    ///
-    /// Blocking: trust additions hash files. May panic on I/O errors inside
-    /// `fapolicy_trust::ops::Changeset::apply`; callers run it on a worker.
-    pub fn apply_to(&self, system: &SystemState) -> SystemState {
+    /// Apply on a worker. A failed source check or file read abandons the
+    /// candidate before the store or its pending changes are updated.
+    pub fn apply_to(&self, system: &SystemState) -> Result<SystemState, String> {
         match self {
-            Changeset::Trust(cs) => system.apply_trust_changes(cs.clone()),
-            Changeset::Rules(cs) => system.apply_rule_changes(cs.clone()),
-            Changeset::DaemonConfig(cs) => system.apply_config_changes(cs.clone()),
-            Changeset::TrustFilter(cs) => system.apply_trust_filter_changes(cs.clone()),
+            Changeset::Trust(cs) => {
+                let errors = fapolicy_app::sys::trust_source_errors(system);
+                if !cs.is_empty() && !errors.is_empty() {
+                    return Err(errors.join("\n"));
+                }
+                system
+                    .try_apply_trust_changes(cs.backend())
+                    .map_err(|e| e.to_string())
+            }
+            Changeset::Rules(cs) => Ok(system.apply_rule_changes(cs.clone())),
+            Changeset::DaemonConfig(cs) => Ok(system.apply_config_changes(cs.clone())),
+            Changeset::TrustFilter(cs) => Ok(system.apply_trust_filter_changes(cs.clone())),
         }
     }
 }

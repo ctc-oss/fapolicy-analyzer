@@ -56,6 +56,7 @@ pub struct MainWindow {
     /// Set once the user agreed to discard unapplied changes, so the second
     /// close request goes through.
     pub(super) close_confirmed: Cell<bool>,
+    closing: Cell<bool>,
 }
 
 #[glib::object_subclass]
@@ -181,16 +182,23 @@ impl WindowImpl for MainWindow {
     /// changesets that were never deployed.
     fn close_request(&self) -> glib::Propagation {
         let obj = self.obj();
-        let dirty = obj.ctx().store.state().is_dirty();
-        if !dirty || self.close_confirmed.get() {
+        let store = &obj.ctx().store;
+        if self.close_confirmed.get() || (!store.mutating() && !store.state().is_dirty()) {
             return self.parent_close_request();
         }
-
+        if self.closing.replace(true) {
+            return glib::Propagation::Stop;
+        }
         let win = obj.clone();
         glib::spawn_future_local(async move {
-            if crate::dialogs::discard_unapplied_changes(&win).await {
+            let store = &win.ctx().store;
+            crate::operations::idle(store).await;
+            let dirty = store.state().is_dirty();
+            if !dirty || crate::dialogs::discard_unapplied_changes(&win).await {
                 win.imp().close_confirmed.set(true);
                 win.close();
+            } else {
+                win.imp().closing.set(false);
             }
         });
         glib::Propagation::Stop

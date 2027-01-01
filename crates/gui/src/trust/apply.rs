@@ -15,36 +15,27 @@
 
 //! Ancillary trust edits from the trust page (`TrustChangeset` add/delete).
 
-use std::path::Path;
-
-use fapolicy_trust::ops::Changeset as TrustChanges;
-
+use super::changes::TrustTarget;
 use crate::operations::apply_changesets;
-use crate::store::{Changeset, Store};
+use crate::store::{Changeset, Store, TrustActionKind, TrustChanges, TrustEdit};
 
-/// Add files to the ancillary trust (or refresh their size/hash if already there).
-pub async fn add_files<P: AsRef<Path>>(store: &Store, paths: &[P]) {
-    let mut changes = TrustChanges::new();
-    for path in paths {
-        match path.as_ref().to_str() {
-            Some(path) => changes.add(path),
-            None => log::warn!("skipping non UTF-8 path {}", path.as_ref().display()),
-        }
+/// Submit one ordered transaction, including the source of each selected row.
+/// A backend read failure abandons the entire selection.
+pub async fn files(store: &Store, targets: Vec<TrustTarget>, action: TrustActionKind) {
+    if targets.is_empty() {
+        return;
     }
-    apply(store, changes).await;
-}
-
-/// Remove files from the ancillary trust.
-pub async fn delete_files(store: &Store, paths: &[String]) {
-    let mut changes = TrustChanges::new();
-    for path in paths {
-        changes.del(path);
-    }
-    apply(store, changes).await;
-}
-
-async fn apply(store: &Store, changes: TrustChanges) {
-    if !changes.is_empty() {
-        apply_changesets(store, vec![Changeset::Trust(changes)]).await;
-    }
+    let edits = targets
+        .into_iter()
+        .map(|target| TrustEdit {
+            path: target.path,
+            destination: target.destination,
+            action,
+        })
+        .collect();
+    apply_changesets(
+        store,
+        vec![Changeset::Trust(TrustChanges::from_edits(edits))],
+    )
+    .await;
 }
