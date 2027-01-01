@@ -40,10 +40,11 @@ pub struct Span {
 }
 
 /// Keywords of the `config-key` context in fapolicyd-config.lang.
-const CONFIG_KEYS: [&str; 16] = [
+const CONFIG_KEYS: [&str; 21] = [
     "permissive",
     "nice_val",
     "q_size",
+    "decision_threads",
     "uid",
     "gid",
     "do_stat_report",
@@ -52,11 +53,15 @@ const CONFIG_KEYS: [&str; 16] = [
     "subj_cache_size",
     "obj_cache_size",
     "watch_fs",
+    "ignore_mounts",
     "trust",
     "integrity",
     "syslog_format",
     "rpm_sha256_only",
     "allow_filesystem_mark",
+    "report_interval",
+    "reset_strategy",
+    "timing_collection",
 ];
 
 fn is_word(c: char) -> bool {
@@ -138,6 +143,18 @@ mod tests {
                 ("# off".into(), Style::Comment),
             ]
         );
+        for key in [
+            "decision_threads",
+            "ignore_mounts",
+            "report_interval",
+            "reset_strategy",
+            "timing_collection",
+        ] {
+            assert_eq!(
+                styled(TextDoc::Config, &format!("{key} = "))[0],
+                (key.into(), Style::Key)
+            );
+        }
         // unknown keys, and known words not used as keys, are plain
         assert_eq!(
             styled(TextDoc::Config, "bogus=trust"),

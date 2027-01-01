@@ -23,7 +23,8 @@ use gtk::prelude::*;
 
 use crate::i18n::tr;
 use crate::pages::tree::{self, NodeData, TreeList, TreeNode};
-use crate::rules::{status_lines, RuleItem, Severity};
+use crate::rules::{RuleItem, Severity};
+use crate::textdoc::{status_lines, Diagnostic};
 
 fn rule_class(rule: &RuleItem) -> &'static str {
     match rule.worst() {
@@ -106,9 +107,13 @@ pub fn rule_nodes(rules: &[RuleItem], query: &str) -> Vec<TreeNode> {
     roots
 }
 
-/// The three severity groups with "rule N: message" lines.
-pub fn status_nodes(rules: &[RuleItem]) -> Vec<TreeNode> {
-    tree::status_nodes(status_lines(rules), &tr("invalid rule(s) found"), "status")
+/// Policy diagnostics include sets even when every rule row is valid.
+pub fn status_nodes(diagnostics: &[Diagnostic]) -> Vec<TreeNode> {
+    tree::status_nodes(
+        status_lines(diagnostics),
+        &tr("rule syntax error(s)"),
+        "status",
+    )
 }
 
 /// Search box, rule tree and count (`RulesListView` on a `SearchableList`).
@@ -151,9 +156,14 @@ impl RulesView {
             search,
             count,
         };
-        let this = view.clone();
-        view.search
-            .connect_search_changed(move |_| this.render_current());
+        // The search entry owns this closure. Capturing the entire view
+        // would keep the entry, its parent and every policy row alive.
+        let tree = view.tree.clone();
+        let count = view.count.clone();
+        let rules = Rc::clone(&view.rules);
+        view.search.connect_search_changed(move |search| {
+            Self::render_current(&tree, &count, &rules.borrow(), &search.text());
+        });
         view
     }
 
@@ -163,24 +173,20 @@ impl RulesView {
 
     pub fn render(&self, rules: Vec<RuleItem>) {
         self.rules.replace(rules);
-        self.render_current();
+        Self::render_current(
+            &self.tree,
+            &self.count,
+            &self.rules.borrow(),
+            &self.search.text(),
+        );
     }
 
-    fn render_current(&self) {
-        let query = self.search.text().to_string();
-        let rules = self.rules.borrow();
-        let nodes = rule_nodes(&rules, &query);
-        let shown: usize = if query.is_empty() {
-            rules.len()
-        } else {
-            rules
-                .iter()
-                .filter(|r| r.text.contains(&query) || r.origin.contains(&query))
-                .count()
-        };
-        self.tree.set_roots(nodes);
+    fn render_current(tree: &TreeList, count: &gtk::Label, rules: &[RuleItem], query: &str) {
+        let nodes = rule_nodes(rules, query);
+        let shown: usize = nodes.iter().map(|node| node.children().len()).sum();
+        tree.set_roots(nodes);
         let noun = if shown == 1 { tr("Rule") } else { tr("Rules") };
-        self.count.set_text(&format!("{shown} {noun}"));
+        count.set_text(&format!("{shown} {noun}"));
     }
 
     pub fn highlight_rule(&self, rule_id: usize) -> bool {
@@ -255,11 +261,22 @@ mod tests {
 
     #[test]
     fn status_counts() {
-        let nodes = status_nodes(&rules());
-        assert_eq!(nodes[0].data().label, "1 invalid rule(s) found");
+        let nodes = status_nodes(&[
+            Diagnostic {
+                severity: Severity::Error,
+                message: "a.rules:4: bad set".into(),
+                line: Some(4),
+            },
+            Diagnostic {
+                severity: Severity::Warning,
+                message: "rule 3: b.rules:1: dup".into(),
+                line: Some(6),
+            },
+        ]);
+        assert_eq!(nodes[0].data().label, "1 rule syntax error(s)");
         assert_eq!(nodes[1].data().label, "1 warning(s) found");
         assert_eq!(nodes[2].data().label, "0 informational message(s)");
         assert_eq!(nodes[2].data().css_classes, vec!["rule-normal"]);
-        assert_eq!(nodes[0].children()[0].data().label, "rule 2: bad");
+        assert_eq!(nodes[0].children()[0].data().label, "a.rules:4: bad set");
     }
 }

@@ -228,16 +228,18 @@ impl MainWindow {
         glib::spawn_future_local(async move { win.navigate(request).await });
     }
 
-    /// Replace the current page, confirming first if it has unsaved edits
-    /// (the Python `__pack_main_content`).
-    pub async fn navigate(&self, request: PageRequest) {
-        let unsaved = self
-            .imp()
+    fn unsaved_page(&self) -> Option<page::UnsavedChanges> {
+        self.imp()
             .page
             .borrow()
             .as_ref()
-            .and_then(|page| page.unsaved_changes());
-        if let Some(kind) = unsaved {
+            .and_then(|page| page.unsaved_changes())
+    }
+
+    /// Replace the current page, confirming first if it has unsaved edits
+    /// (the Python `__pack_main_content`).
+    pub async fn navigate(&self, request: PageRequest) {
+        if let Some(kind) = self.unsaved_page() {
             if !dialogs::discard_unsaved_page(self, kind).await {
                 return;
             }
@@ -313,7 +315,7 @@ impl MainWindow {
         }
         imp.toolbar.refresh_sensitivity();
 
-        let unsaved = imp.page.borrow().as_ref().and_then(|p| p.unsaved_changes());
+        let unsaved = self.unsaved_page();
         deploy::deploy_changesets(self, &self.ctx().store, unsaved).await;
 
         imp.deploying.set(false);

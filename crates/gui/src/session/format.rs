@@ -158,6 +158,13 @@ pub fn from_json(text: &str) -> Result<Vec<Changeset>, FormatError> {
 
 fn changeset(index: usize, record: Record) -> Result<Changeset, FormatError> {
     let text = |kind: &'static str| match &record.data {
+        // GTK text cannot represent an embedded NUL. Reject the whole
+        // session before applying any record, as the file readers do.
+        Value::String(s) if s.contains('\0') => Err(FormatError::Invalid {
+            index,
+            kind,
+            message: "editor text contains a NUL character".into(),
+        }),
         Value::String(s) => Ok(s.as_str()),
         _ => Err(FormatError::WrongData {
             index,
@@ -278,6 +285,20 @@ mod tests {
         match cs {
             Changeset::Trust(t) => t.edits(),
             other => panic!("expected trust changeset, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejects_hidden_editor_suffixes_before_session_replay() {
+        for doc in ["rules", "config", "filter"] {
+            let records = serde_json::json!([
+                {"type": "config", "data": "permissive = 1\n"},
+                {"type": doc, "data": "# visible\0hidden"},
+            ]);
+            assert!(matches!(
+                from_json(&records.to_string()),
+                Err(FormatError::Invalid { index: 1, kind, .. }) if kind == doc
+            ));
         }
     }
 

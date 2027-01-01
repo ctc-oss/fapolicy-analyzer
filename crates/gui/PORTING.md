@@ -1,6 +1,6 @@
 # fapolicy-gui GTK4 port
 
-**Checkpoint 2A · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
+**Checkpoint 2B · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
 
 This is a development preview of the Rust UI for EL9 and EL10. Preserve the
 existing Python code, tests, Glade files, resources, translations, launchers,
@@ -21,7 +21,7 @@ build inputs, an isolated display harness and the test logs. Leave upstream
 `Cargo.toml` and `Cargo.lock` unchanged.
 
 The GUI pins gtk4-rs 0.11.5 with the GTK 4.12 API floor and requires Rust 1.92.
-PR #1157 keeps its existing Rust 1.88 workflow. The 2A runs used upstream Rust
+PR #1157 keeps its existing Rust 1.88 workflow. The 2B runs used upstream Rust
 1.92.0 on x86_64 in separate Rocky 9.9 and 10.3 RPM roots with matching EPEL
 repositories enabled. These roots shared the host kernel. The scripts use
 checksum-verified, locked sources with Cargo offline and the network isolated.
@@ -39,7 +39,7 @@ checksum-verified, locked sources with Cargo offline and the network isolated.
 
 `audit` enables the Audit Log action, `stats` the Cache Stats action and `xdg`
 per-user XDG paths. The current EL packages enable audit only. On each target,
-default, audit only, stats only, XDG only and all features passed the 165 GUI
+default, audit only, stats only, XDG only and all features passed the 175 GUI
 library tests, Clippy on all GUI targets with warnings denied, symbol checks
 and CLI help. Package formatting passed. The binary has no separate tests.
 The profiler argument test now creates its own non-executable file because
@@ -156,6 +156,70 @@ Replay failure preserves the recoverable draft and queue. These post-write
 paths were tested with simulated publication results. The virtual displays
 only preview and cancel a deployment.
 
+## Rules, configuration and trust filters at 2B
+
+### Behavior kept
+
+Rules Editor and Rules View share the Status Information pane. Validate checks the
+current text. Save is available for changed text and the editor tab gains an asterisk.
+Rules View groups rules by source, supports search and selects a requested rule.
+The profile action still depends on a running profiler and a clean buffer.
+The configuration and filter pages share one editor with their own Validate and
+Save actions. All three pages prompt on navigation with unsaved text. Quit checks
+both editor text and pending changes after queued writes finish. Cancel keeps the
+text. Deploy has its own unsaved changes prompt.
+
+- **Rules.** Load the backend's `editor_text()` representation. It orders fragments
+  by version, generates a marker and LF per file and separates bodies with one
+  LF. The bodies retain spaces, tabs, blank lines, CRLF and missing final newlines.
+  A markerless policy receives the backend's default name `00-analyzer.rules`
+  on reload. Session records keep the submitted text, including typed marker order.
+  Set `rules_target()` on the changeset before parsing. Check `validation_error()`
+  for the entire policy. A bad set can require confirmation even if every rule
+  is valid. Structural errors such as a malformed marker or an empty policy
+  cannot be staged. Rules View shows rule rows. Status lists both sets and rules.
+- **Configuration.** Use the loaded database text and `config_target()` for
+  daemon version, capabilities and available worker limits. Use the parser's
+  one-based line numbers. A `DraftOnly` diagnostic permits a normal save.
+  The upstream publication plan rejects such a change until it is resolved.
+- **Trust filter.** Read the selected path from the loaded system. An explicit
+  setting wins. Otherwise the backend prefers a readable `rpm-filter.conf`,
+  even if malformed, then `fapolicyd-filter.conf`. Keep the raw text. The backend
+  supplies a `Line N: ` prefix for located diagnostics and emits warnings only
+  for a complete tree. Unlocated diagnostics stay in the status pane.
+- **Save.** A readable draft with errors shows “This draft failed validation.
+  Save it anyway?” under “Confirm Rule Save” or “Confirm Config Save”. The
+  filter retains the latter title and the configuration wording for navigation.
+  Config and filter validation remains available after errors. The status headings
+  keep the original strings, including “invalid filters(s) found”. A confirmed
+  save adds the change to the draft. Session Save As, autosave and replay use
+  that exact text. Publication has additional checks.
+
+### Deliberate differences from Python
+
+- GTK TextView supplies undo on EL9 without requiring GtkSourceView. Tokenizers
+  follow the original language files and rule style. Config keys use the theme
+  foreground for dark-theme readability. Red and orange wavy underlines mark
+  errors and warnings. Errors take priority. Absolute character offsets keep
+  the marks aligned through Unicode, CRLF and paragraph separators.
+- Status rows include the physical file and line for rule and set problems.
+  Loaded files use the backend's source boundaries. Before save, typed markers
+  locate diagnostics even if the user reordered files. This avoids highlighting
+  an identical line in the wrong fragment. Rules View search keeps matching
+  rules with their file and messages so a matching child remains visible.
+- The filter frame shows the selected path to make legacy precedence visible.
+  Draft-only configuration warnings explicitly say “Draft only. Resolve before
+  deployment.” to distinguish them from ordinary advice.
+- Editing clears obsolete messages, underlines and rule rows. A new target
+  invalidates previous validation. A save waits for the writer, checks that the
+  page and requested edit are still current, then validates. Later typing survives
+  imports and delayed saves, even when it restores the previous text. Clearing a
+  document counts as an edit to prevent silent loss on navigation or quit.
+- The editor reads the loaded state directly. An unreadable source stops startup
+  before a partial editor can open. Parser panics during validation become errors.
+  Session import rejects embedded NULs in editor records to prevent a hidden
+  suffix from being lost when passing text through GTK.
+
 ## Inherited screens and controls
 
 The following descriptions document the recovered implementation. Earlier timing
@@ -179,31 +243,6 @@ entries remain distinguishable from missing files.
 The Deploy dialog offers a preview, optional archive and a 30-second countdown.
 Keep the controls isolated until checkpoint 3A switches to the service-aware
 backend transaction and tests Keep, timeout, close and Revert.
-
-Rules page behavior kept: editor and Rules View tabs with the Status Information pane
-below; tab reads "Rules Editor *" while the text differs from the saved rules; toolbar
-Validate (enabled until the text is validated), Save (enabled when changed) and Profile
-(enabled only while profiling and nothing is unsaved); Save asks "Confirm Rule Save" when
-there are invalid rules; a text that cannot be parsed at all (bad `[file]` marker, no
-rules) reports "Error parsing the rules text"; Rules View groups rules by file with each
-rule's messages under it, colors by severity, search, "N Rules" count, files expanded and
-rules collapsed by default, expansion remembered across re-renders; Status Information
-counts invalid rules / warnings / info with "rule N: message" lines; navigating away with
-unsaved edits asks first (also before Deploy); `RulesAdmin { highlight_rule }` opens Rules
-View and selects that rule. Saved rules are a normal rules changeset, so session save,
-autosave, restore and Deploy (with Rule Details) already cover them.
-
-Config and trust filter page behavior kept (the two Python pages were copies of each
-other and are one `TextAdminPage` here): editor with Status Information below; toolbar
-group "config" / "trust filter" with Validate (enabled until the text validates without
-errors) and Save (enabled when changed), tooltips "Validate Config" / "Save Config" and
-"Validate Filter" / "Save Filter"; Save asks "Confirm Config Save" (the title of both
-glade dialogs) when there are errors; a text that cannot be read at all reports the
-Python parse error msgid; Status Information lists "invalid config(s)" / "invalid
-filters(s)" (msgid kept, typo included), warnings and info, groups collapsed; navigating
-away or deploying with unsaved edits uses the config text for both pages, as Python did.
-Saves are normal `DaemonConfig` / `TrustFilter` changesets, so sessions and Deploy
-(Config Details / Filter Details) already cover them.
 
 ## Policy analysis at 1A
 
@@ -285,36 +324,6 @@ web link.
 - Images are scaled with gdk-pixbuf and `gdk::Texture::for_pixbuf`, which GTK 4.20
   deprecates; revisit if the GTK floor ever moves that far.
 
-### Config and trust filter pages in the recovered GUI
-
-- Same editor as the rules page (no GtkSourceView): `fapolicyd-config.lang` keys are
-  underlined and `=` is bold, `#` comments are gray italic. The key color is left to the
-  theme (the Python style forced black, unreadable on dark themes).
-- Problems are underlined in the editor (red errors, orange warnings), located by
-  matching the parser's non-blank lines to the editor's lines.
-- After Validate with errors, Validate stays enabled (Python set `validated = valid`;
-  the rules page differs and is kept as it was).
-- An empty editor counts as a change (Python ignored an empty text for Save).
-- A system change that does not change the document no longer reloads the editor.
-- The "Error loading Config/Package Filter text" paths are gone: the text comes from the
-  loaded state and cannot fail.
-- A parser panic is caught and reported as a parse error instead of aborting.
-
-### Rules page: deliberate differences
-
-- No GtkSourceView (not on EL9): the editor is a plain TextView with built-in undo and
-  the same colors as `fapolicyd.xml`, highlighted by a small tokenizer that follows
-  `fapolicyd-rules.lang`.
-- Validation is shown in the editor too: invalid rules get a red wavy underline, rules
-  with warnings an orange one (located per file, so duplicate rule text in two files
-  maps to the right line).
-- A system change that does not change the rules (e.g. a trust edit) no longer reloads
-  the editor; Python reloaded on every changeset change and dropped unsaved edits.
-- Rules View search keeps whole rules (with their file and messages) whose text or file
-  name matches; the Python filter hid child rows of non-matching file headers.
-- Profile is wired (writes `compiled.rules` and signals fapolicyd) but stays disabled
-  until the profiler page publishes its running state.
-
 ### Deploy: deliberate differences
 
 - If the requested "Save As..." archive cannot be written, nothing is deployed (Python
@@ -367,9 +376,16 @@ web link.
 
 ## Known issues and next steps
 
-- **2B** — Use original document text and target-aware validation in the rules,
-  configuration and filter editors. Session byte fidelity does not establish
-  editor or publication fidelity.
+- **Shared backend limitation.** A literal line like `[other.rules]` in a
+  malformed on-disk fragment is displayed as a body line. On reparse, the
+  upstream editor format treats it as a marker. Python uses the same format.
+  Check fragment boundaries when repairing malformed input. The load failure
+  dialog shared with Python still mentions the trust database and rules even
+  when a configuration or filter read fails. Consult the log for the cause.
+- **Preview.** The inherited confirmation dialog still offers Yes on an
+  invalid draft. The existing text preview can miss moves and duplicates.
+  Cancel the preview. The direct profiler rule writer also needs replacement
+  with the active session's reload operation before use.
 - **3A and 3B** — Use `deploy_with_service` with explicit rollback. Let the
   profiler create its own log and manage cancellation, reload and restoration.
   Upstream now bounds FIFO writes and waits for daemon readiness.
@@ -386,7 +402,10 @@ The checkpoint bundle contains separate build scripts and an Xvfb harness
 using synthetic files, a private display and a private D-Bus daemon without
 systemd or service activation. The GUI runs in the matching read-only RPM root.
 The bundle also includes Python fixture verification and xdotool interaction
-tests for trust editing, preview cancellation and session recovery.
+tests for all three editors, trust editing, preview cancellation and session
+recovery. A separate offline probe runs the GUI models and upstream file writer
+in a new guest with temporary `/etc` and `/tmp` for each filter selection.
+It checks exact bytes, file presence and rejection of invalid publication plans.
 The recovered `devtools/fake-systemd` and `devtools/fake-fapolicyd` helpers are
 for future disposable-guest integration tests. Never install them over live
 system files. No service operation is needed to run the model tests.

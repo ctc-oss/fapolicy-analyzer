@@ -17,8 +17,6 @@
 //! `resources/sourceview/language-specs/fapolicyd-rules.lang` (GtkSourceView 5 is
 //! not available on EL9). Spans are char offsets within one line.
 
-use super::RuleItem;
-
 /// Highlight classes; colors live in the editor (from `styles/fapolicyd.xml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Style {
@@ -162,34 +160,9 @@ pub fn highlight_line(line: &str) -> Vec<Span> {
     spans
 }
 
-/// Lines (0-based) holding each rule's text, located by walking the editor text
-/// file by file in rule order. Rules whose text cannot be found are skipped.
-pub fn rule_lines(text: &str, rules: &[RuleItem]) -> Vec<(usize, usize)> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut found = Vec::new();
-    let mut origin: Option<&str> = None;
-    let mut next_rule = 0;
-    for (number, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if let Some(name) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            origin = Some(name);
-            continue;
-        }
-        let Some(rule) = rules.get(next_rule) else {
-            break;
-        };
-        if Some(rule.origin.as_str()) == origin && trimmed == rule.text.trim() {
-            found.push((rule.id, number));
-            next_rule += 1;
-        }
-    }
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::Parsed;
 
     fn styled(line: &str) -> Vec<(String, Style)> {
         let chars: Vec<char> = line.chars().collect();
@@ -249,14 +222,5 @@ mod tests {
                 style: Style::Comment
             }]
         );
-    }
-
-    #[test]
-    fn locates_rule_lines_per_file() {
-        let text = "[a.rules]\n# comment\nallow perm=open all : all\n\n[b.rules]\nallow perm=open all : all\nallow bogus";
-        let parsed = Parsed::from_text(text).expect("parse");
-        let lines = rule_lines(text, &parsed.rules);
-        // the identical rule text in b.rules maps to its own line, not a.rules'
-        assert_eq!(lines, vec![(1, 2), (2, 5), (3, 6)]);
     }
 }

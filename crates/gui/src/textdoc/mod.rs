@@ -21,13 +21,12 @@
 
 pub mod highlight;
 
-use std::fmt::Display;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use fapolicy_daemon::conf::ops::Changeset as ConfigChanges;
-use fapolicy_daemon::conf::Line as ConfLine;
+use fapolicy_daemon::conf::{self, ValidationTarget};
+use fapolicy_trust::filter;
 use fapolicy_trust::filter::ops::Changeset as FilterChanges;
-use fapolicy_trust::filter::Line as FilterLine;
 use thiserror::Error;
 
 use crate::i18n::tr;
@@ -43,6 +42,18 @@ pub enum TextDoc {
     Filter,
 }
 
+/// A refresh may replace a clean editor. While a save is in flight even
+/// reverting to the old baseline is a newer edit, so compare to the submission.
+pub(crate) fn preserve_buffer(
+    current: &str,
+    loaded: Option<&str>,
+    submitted: Option<&str>,
+) -> bool {
+    submitted
+        .or(loaded)
+        .is_some_and(|previous| previous != current)
+}
+
 /// One status message, with the editor line it belongs to when known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -52,82 +63,49 @@ pub struct Diagnostic {
     pub line: Option<usize>,
 }
 
-/// One document line's state as reported by the parser.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LineInfo {
-    blank: bool,
-    message: Option<(Severity, String)>,
-}
-
-fn conf_line(line: &ConfLine) -> LineInfo {
-    let message = match line {
-        ConfLine::Invalid { k, v } => Some(format!("Invalid: {k}={v}")),
-        ConfLine::Malformed(s) => Some(format!("Malformed: {s}")),
-        ConfLine::Duplicate(s) => Some(format!("Duplicated: {s}")),
-        ConfLine::Valid(_) | ConfLine::Comment(_) | ConfLine::BlankLine => None,
-    };
-    LineInfo {
-        blank: matches!(line, ConfLine::BlankLine),
-        message: message.map(|m| (Severity::Error, m)),
-    }
-}
-
-fn filter_line(line: &FilterLine) -> LineInfo {
-    let message = match line {
-        FilterLine::Invalid(s) => Some((Severity::Error, format!("Invalid: {s}"))),
-        FilterLine::Malformed(s) => Some((Severity::Error, format!("Malformed: {s}"))),
-        FilterLine::Duplicate(s) => Some((Severity::Error, format!("Duplicated: {s}"))),
-        FilterLine::ValidWithWarning(_, m) => Some((Severity::Warning, m.clone())),
-        FilterLine::Valid(_) | FilterLine::Comment(_) | FilterLine::BlankLine => None,
-    };
-    LineInfo {
-        blank: matches!(line, FilterLine::BlankLine),
-        message,
-    }
-}
-
-/// Lines joined for the editor (`conf_to_text` / `filter_to_text`).
-fn lines_text<T: Display>(lines: impl Iterator<Item = T>) -> String {
-    lines
-        .map(|line| line.to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim_start()
-        .to_owned()
-}
-
-/// Editor lines (0-based) that the parser turned into non-blank document lines,
-/// in order. The text is trimmed before parsing; the config parser drops blank
-/// and whitespace-only lines while the filter parser keeps every line, so only
-/// truly empty lines are skipped for the filter.
-fn content_lines(doc: TextDoc, text: &str) -> Vec<usize> {
-    let trimmed = text.trim();
-    let leading = text.trim_start();
-    let first_line = text[..text.len() - leading.len()].matches('\n').count();
-    trimmed
-        .split('\n')
-        .enumerate()
-        .filter(|(_, line)| match doc {
-            TextDoc::Config => !line.trim().is_empty(),
-            TextDoc::Filter => !line.is_empty(),
+fn config_diagnostics(db: &conf::DB, target: ValidationTarget<'_>) -> Vec<Diagnostic> {
+    db.diagnostics(target)
+        .into_iter()
+        .map(|item| {
+            let severity = match item.severity {
+                conf::Severity::Error => Severity::Error,
+                conf::Severity::Warning | conf::Severity::DraftOnly => Severity::Warning,
+                conf::Severity::Info => Severity::Info,
+            };
+            // DraftOnly never requires the save override. Make the separate
+            // publication restriction explicit among the ordinary warnings.
+            let message = if item.severity == conf::Severity::DraftOnly {
+                format!("{} {item}", tr("Draft only. Resolve before deployment."))
+            } else {
+                item.to_string()
+            };
+            Diagnostic {
+                severity,
+                message,
+                line: item.line.checked_sub(1),
+            }
         })
-        .map(|(i, _)| first_line + i)
         .collect()
 }
 
-/// Messages of a parsed document, located in `text` (the text it was parsed from).
-fn diagnostics(doc: TextDoc, text: &str, lines: Vec<LineInfo>) -> Vec<Diagnostic> {
-    let mut editor_lines = content_lines(doc, text).into_iter();
-    lines
-        .into_iter()
-        .filter(|info| !info.blank)
-        .filter_map(|info| {
-            let line = editor_lines.next();
-            info.message.map(|(severity, message)| Diagnostic {
-                severity,
-                message,
-                line,
-            })
+// The filter API embeds the one-based line in its message. Keep messages
+// without a location (e.g. an empty filter) in the status pane only.
+fn filter_line(message: &str) -> Option<usize> {
+    let (number, _) = message.strip_prefix("Line ")?.split_once(": ")?;
+    number.parse::<usize>().ok()?.checked_sub(1)
+}
+
+fn filter_diagnostics(db: &filter::DB) -> Vec<Diagnostic> {
+    db.diagnostics()
+        .iter()
+        .map(|item| Diagnostic {
+            severity: if item.warning {
+                Severity::Warning
+            } else {
+                Severity::Error
+            },
+            message: item.message.clone(),
+            line: filter_line(&item.message),
         })
         .collect()
 }
@@ -147,6 +125,7 @@ pub enum ParseError {
 pub struct Parsed {
     pub changeset: Changeset,
     pub diagnostics: Vec<Diagnostic>,
+    /// Only errors require an override to save a draft.
     pub valid: bool,
 }
 
@@ -154,57 +133,50 @@ impl TextDoc {
     /// The document text of a system (`config_text()` / `trust_filter_text()`).
     pub fn text(self, system: &SystemState) -> String {
         match self {
-            TextDoc::Config => lines_text(system.daemon_config.iter()),
-            TextDoc::Filter => lines_text(system.trust_filter_config.iter()),
+            TextDoc::Config => system.daemon_config.text().to_owned(),
+            TextDoc::Filter => system.trust_filter_config.text().to_owned(),
         }
     }
 
     /// Messages for a system's document, located in [`TextDoc::text`]
     /// (`config_info()` / `trust_filter_info()`).
     pub fn diagnostics(self, system: &SystemState) -> Vec<Diagnostic> {
-        let text = self.text(system);
-        let lines = match self {
-            TextDoc::Config => system.daemon_config.iter().map(conf_line).collect(),
-            TextDoc::Filter => system.trust_filter_config.iter().map(filter_line).collect(),
-        };
-        diagnostics(self, &text, lines)
+        match self {
+            TextDoc::Config => config_diagnostics(&system.daemon_config, system.config_target()),
+            TextDoc::Filter => filter_diagnostics(&system.trust_filter_config),
+        }
     }
 
-    /// Parse editor text (`ConfigChangeset.parse` / `TrustFilterChangeset.parse`).
-    /// Invalid lines are reported through `diagnostics`; an error means the text
-    /// could not be read at all.
-    pub fn parse(self, text: &str) -> Result<Parsed, ParseError> {
-        // The parsers are not hardened against every input; a panic in one must
-        // not take the UI down with it.
-        catch_unwind(AssertUnwindSafe(|| self.parse_unguarded(text)))
+    /// Validate and stage the exact editor contents against the selected system.
+    pub fn parse(self, text: &str, target: ValidationTarget<'_>) -> Result<Parsed, ParseError> {
+        // The parsers are not hardened against every input. Keep a parser
+        // panic from taking the UI down.
+        catch_unwind(AssertUnwindSafe(|| self.parse_unguarded(text, target)))
             .unwrap_or(Err(ParseError::Panicked))
     }
 
-    fn parse_unguarded(self, text: &str) -> Result<Parsed, ParseError> {
-        match self {
+    fn parse_unguarded(
+        self,
+        text: &str,
+        target: ValidationTarget<'_>,
+    ) -> Result<Parsed, ParseError> {
+        let (changeset, diagnostics) = match self {
             TextDoc::Config => {
                 let mut changes = ConfigChanges::default();
-                let db = changes.set(text.trim())?;
-                let valid = db.is_valid();
-                let lines = db.iter().map(conf_line).collect();
-                Ok(Parsed {
-                    diagnostics: diagnostics(self, text, lines),
-                    valid,
-                    changeset: Changeset::DaemonConfig(changes),
-                })
+                let diagnostics = config_diagnostics(changes.set(text)?, target);
+                (Changeset::DaemonConfig(changes), diagnostics)
             }
             TextDoc::Filter => {
                 let mut changes = FilterChanges::default();
-                let db = changes.set(text.trim())?;
-                let valid = db.is_valid();
-                let lines = db.iter().map(filter_line).collect();
-                Ok(Parsed {
-                    diagnostics: diagnostics(self, text, lines),
-                    valid,
-                    changeset: Changeset::TrustFilter(changes),
-                })
+                let diagnostics = filter_diagnostics(changes.set(text)?);
+                (Changeset::TrustFilter(changes), diagnostics)
             }
-        }
+        };
+        Ok(Parsed {
+            valid: !diagnostics.iter().any(|d| d.severity == Severity::Error),
+            diagnostics,
+            changeset,
+        })
     }
 
     /// Toolbar group name (the Python action dict key).
@@ -241,7 +213,7 @@ impl TextDoc {
     /// spelling is the Python one, so the catalog entry matches).
     pub fn invalid_header(self) -> String {
         tr(match self {
-            TextDoc::Config => "invalid config(s) found",
+            TextDoc::Config => "configuration syntax error(s)",
             TextDoc::Filter => "invalid filters(s) found",
         })
     }
@@ -266,86 +238,205 @@ pub fn status_lines(diagnostics: &[Diagnostic]) -> Vec<(Severity, Vec<String>)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fapolicy_daemon::{conf::WorkerLimits, fapolicyd::Version};
 
-    fn located(diagnostics: &[Diagnostic]) -> Vec<(Severity, Option<usize>)> {
-        diagnostics.iter().map(|d| (d.severity, d.line)).collect()
+    fn parse(doc: TextDoc, text: &str) -> Parsed {
+        doc.parse(text, ValidationTarget::default()).expect("parse")
     }
 
     #[test]
-    fn config_messages_and_lines() {
-        let text = "\n\n# fapolicyd\npermissive = 0\n\n\n\nbogus = 1\nq_size = 640\nnot a pair\nuid = fapolicyd\n";
-        let parsed = TextDoc::Config.parse(text).expect("parse");
+    fn imports_and_save_completions_preserve_later_edits() {
+        let loaded = Some("old");
+        let submitted = Some("saved");
+        assert!(!preserve_buffer("", None, None));
+        assert!(!preserve_buffer("old", loaded, None));
+        assert!(preserve_buffer("edited", loaded, None));
+        assert!(!preserve_buffer("saved", loaded, submitted));
+        assert!(preserve_buffer("edited", loaded, submitted));
+        assert!(preserve_buffer("old", loaded, submitted));
+    }
+
+    #[test]
+    fn exact_text_and_diagnostics_survive_draft_reload() {
+        let mut system = SystemState::empty(&Default::default());
+        system.daemon_version = Version::Unknown;
+        for (doc, text) in [
+            (
+                TextDoc::Config,
+                "\n  # café  \r\n \npermissive=0\n\nbogus = 1\n  ",
+            ),
+            (
+                TextDoc::Filter,
+                "  + /usr/\r\n\n   \n# café\n\t- invalid  \n\n",
+            ),
+        ] {
+            let parsed = parse(doc, text);
+            assert!(!parsed.valid);
+            let source = match &parsed.changeset {
+                Changeset::DaemonConfig(cs) => cs.src(),
+                Changeset::TrustFilter(cs) => cs.src(),
+                _ => unreachable!(),
+            };
+            assert_eq!(source.map(String::as_str), Some(text));
+            let draft = parsed.changeset.apply_to(&system).expect("stage");
+            assert_eq!(doc.text(&draft), text);
+            assert_eq!(doc.diagnostics(&draft), parsed.diagnostics);
+        }
+    }
+
+    #[test]
+    fn config_errors_keep_their_source_lines() {
+        let text = "\n\n# fapolicyd\npermissive = 0\n\n\n\nbogus = 1\nq_size = 640\nnot a pair\n";
+        let parsed = parse(TextDoc::Config, text);
         assert!(!parsed.valid);
-        assert!(matches!(parsed.changeset, Changeset::DaemonConfig(_)));
-        let messages: Vec<_> = parsed
-            .diagnostics
-            .iter()
-            .map(|d| d.message.as_str())
-            .collect();
-        assert_eq!(messages, vec!["Invalid: bogus=1", "Malformed: not a pair"]);
+        assert_eq!(parsed.diagnostics[0].line, Some(7));
+        assert_eq!(parsed.diagnostics[1].line, Some(9));
         assert_eq!(
-            located(&parsed.diagnostics),
-            vec![(Severity::Error, Some(7)), (Severity::Error, Some(9))]
+            status_lines(&parsed.diagnostics)[0].1,
+            ["Line 8: Invalid: bogus=1", "Line 10: Malformed: not a pair"]
         );
     }
 
     #[test]
-    fn valid_config() {
-        let parsed = TextDoc::Config
-            .parse("permissive = 0\nq_size = 640")
-            .expect("parse");
+    fn draft_only_warns_without_requiring_a_save_override() {
+        let target = ValidationTarget::default();
+        // Missing final newline is a compatibility issue on an unknown target.
+        let parsed = parse(TextDoc::Config, "q_size = 640");
         assert!(parsed.valid);
-        assert!(parsed.diagnostics.is_empty());
-    }
-
-    #[test]
-    fn filter_messages_and_lines() {
-        let text = "\n# filter\n+ /usr\n - share\n    + doc\n\n+ relative\n";
-        let parsed = TextDoc::Filter.parse(text).expect("parse");
-        assert!(!parsed.valid);
-        assert!(matches!(parsed.changeset, Changeset::TrustFilter(_)));
-        assert_eq!(
-            located(&parsed.diagnostics),
-            vec![
-                (Severity::Warning, Some(2)),
-                (Severity::Error, Some(4)),
-                (Severity::Warning, Some(6)),
-            ]
-        );
-        // A skipped nesting level is invalid. Directory fallback and
-        // relative-root diagnostics are advisory in the current parser.
-        let status = status_lines(&parsed.diagnostics);
-        assert_eq!(status[0].1, ["Invalid:     + doc"]);
-        assert_eq!(
-            status[1].1,
-            [
-                "A parent rule without a trailing '/' has no directory fallback",
-                "Top-level filter path is relative",
-            ]
-        );
-        assert!(status[2].1.is_empty());
-    }
-
-    #[test]
-    fn whitespace_only_filter_line_counts() {
-        // the filter parser keeps a whitespace-only line as an entry
-        let text = "+ /usr\n  \n+ /opt\n - x\n   bad";
-        let parsed = TextDoc::Filter.parse(text).expect("parse");
-        let db_lines = match &parsed.changeset {
-            Changeset::TrustFilter(cs) => cs.get().iter().count(),
-            _ => unreachable!(),
-        };
-        assert_eq!(db_lines, 5);
-        assert_eq!(content_lines(TextDoc::Filter, text), vec![0, 1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn text_round_trips_through_parse() {
-        let text = "# c\npermissive = 0\n\nq_size = 640";
-        let parsed = TextDoc::Config.parse(text).expect("parse");
         let Changeset::DaemonConfig(cs) = parsed.changeset else {
             unreachable!()
         };
-        assert_eq!(lines_text(cs.get().iter()), text);
+        assert!(cs.get().first_error(target).is_none());
+        assert!(cs.get().publication_error(target).is_some());
+        assert_eq!(parsed.diagnostics.len(), 1);
+        let warning = &parsed.diagnostics[0];
+        assert_eq!(warning.severity, Severity::Warning);
+        assert_eq!(warning.line, Some(0));
+        assert!(warning.message.contains("Draft only"));
+        assert!(parse(TextDoc::Config, "q_size = 640\n")
+            .diagnostics
+            .is_empty());
+    }
+
+    #[test]
+    fn target_capabilities_distinguish_advice_from_deployment_blockers() {
+        let text = "integrity = ima\n";
+        for (ima, expected) in [
+            (None, Some(Severity::Info)),
+            (Some(false), Some(Severity::Warning)),
+            (Some(true), None),
+        ] {
+            let target = ValidationTarget {
+                ima,
+                ..Default::default()
+            };
+            let parsed = TextDoc::Config.parse(text, target).expect("parse");
+            assert!(parsed.valid);
+            assert_eq!(parsed.diagnostics.first().map(|d| d.severity), expected);
+            let Changeset::DaemonConfig(cs) = parsed.changeset else {
+                unreachable!()
+            };
+            assert_eq!(
+                cs.get().publication_error(target).is_some(),
+                ima == Some(false)
+            );
+        }
+    }
+
+    #[test]
+    fn config_validation_uses_the_target_version_and_worker_limits() {
+        let text = "\n# workers\ndecision_threads = 4\n";
+        let mut system = SystemState::empty(&Default::default());
+        system.daemon_version = Version::Release {
+            major: 1,
+            minor: 5,
+            patch: 0,
+        };
+        let old = TextDoc::Config
+            .parse(text, system.config_target())
+            .expect("parse");
+        assert!(!old.valid);
+        assert!(old.diagnostics[0]
+            .message
+            .contains("requires fapolicyd 2.0.0"));
+        let mut draft = old.changeset.apply_to(&system).expect("stage");
+        assert_eq!(TextDoc::Config.diagnostics(&draft), old.diagnostics);
+
+        draft.daemon_version = Version::Release {
+            major: 2,
+            minor: 0,
+            patch: 0,
+        };
+        let offline = TextDoc::Config
+            .parse(text, draft.config_target())
+            .expect("parse");
+        assert!(offline.valid);
+        assert_eq!(TextDoc::Config.diagnostics(&draft), offline.diagnostics);
+        assert!(offline
+            .diagnostics
+            .iter()
+            .all(|d| d.severity == Severity::Info));
+        assert!(offline
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("Offline target")));
+
+        let limited = ValidationTarget {
+            workers: Some(WorkerLimits {
+                online_cpus: Some(2),
+                max_open_files: Some(65536),
+                memory_budget: None,
+            }),
+            ..draft.config_target()
+        };
+        let parsed = TextDoc::Config.parse(text, limited).expect("parse");
+        assert!(!parsed.valid);
+        assert!(parsed.diagnostics.iter().any(|d| d.line == Some(2)
+            && d.severity == Severity::Error
+            && d.message.contains("online CPU count of 2")));
+    }
+
+    #[test]
+    fn filter_errors_use_parser_diagnostics_without_incomplete_tree_warnings() {
+        let parsed = parse(
+            TextDoc::Filter,
+            "\n# filter\n+ /usr\n - share\n    + doc\n\n+ relative\n",
+        );
+        assert!(!parsed.valid);
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert_eq!(parsed.diagnostics[0].line, Some(4));
+        assert_eq!(
+            status_lines(&parsed.diagnostics)[0].1,
+            ["Line 5: Malformed: Indentation skips a parent level"]
+        );
+    }
+
+    #[test]
+    fn filter_warnings_follow_the_source_even_across_blank_lines() {
+        let parsed = parse(
+            TextDoc::Filter,
+            "\n+ /usr\n  \n# comment\n - share\n+ relative\n",
+        );
+        assert!(parsed.valid);
+        assert_eq!(parsed.diagnostics[0].line, Some(1));
+        assert_eq!(parsed.diagnostics[1].line, Some(5));
+        assert_eq!(
+            status_lines(&parsed.diagnostics)[1].1,
+            [
+                "Line 2: A parent rule without a trailing '/' has no directory fallback",
+                "Line 6: Top-level filter path is relative",
+            ]
+        );
+    }
+
+    #[test]
+    fn filter_without_rules_has_a_document_error() {
+        for text in ["", "  \n# no rules\n"] {
+            let parsed = parse(TextDoc::Filter, text);
+            assert!(!parsed.valid);
+            assert_eq!(parsed.diagnostics.len(), 1);
+            assert_eq!(parsed.diagnostics[0].line, None);
+            assert_eq!(parsed.diagnostics[0].severity, Severity::Error);
+        }
     }
 }

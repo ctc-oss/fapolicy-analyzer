@@ -20,6 +20,7 @@
 //! underline and lines with warnings an orange one.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gtk::pango;
@@ -197,9 +198,12 @@ impl TextEditor {
         };
 
         let this = editor.clone_weak();
-        editor
-            .buffer
-            .connect_changed(move |_| this.schedule_highlight());
+        editor.buffer.connect_changed(move |buffer| {
+            // Marks describe the last validated snapshot only. Syntax tags
+            // can wait for idle, but stale errors must disappear immediately.
+            clear_marks(buffer);
+            this.schedule_highlight();
+        });
         editor
     }
 
@@ -245,29 +249,70 @@ impl TextEditor {
     /// replacing earlier marks.
     pub fn mark_lines(&self, lines: impl IntoIterator<Item = (usize, Severity)>) {
         self.clear_marks();
-        for (line, severity) in lines {
-            let tag = match severity {
-                Severity::Error => ERROR_LINE,
-                Severity::Warning => WARNING_LINE,
-                Severity::Info => continue,
+        let marks = strongest_marks(lines);
+        if marks.is_empty() {
+            return;
+        }
+        for (number, (offset, line)) in source_lines(&self.text()).enumerate() {
+            let tag = match marks.get(&number) {
+                Some(Severity::Error) => ERROR_LINE,
+                Some(Severity::Warning) => WARNING_LINE,
+                _ => continue,
             };
-            let Ok(line) = i32::try_from(line) else {
-                continue;
-            };
-            if let Some(start) = self.buffer.iter_at_line(line) {
-                let mut end = start;
-                if !end.ends_line() {
-                    end.forward_to_line_end();
-                }
-                self.buffer.apply_tag_by_name(tag, &start, &end);
-            }
+            tag_range(&self.buffer, tag, offset, offset + line.chars().count());
         }
     }
 
     pub fn clear_marks(&self) {
-        let (start, end) = self.buffer.bounds();
-        self.buffer.remove_tag_by_name(ERROR_LINE, &start, &end);
-        self.buffer.remove_tag_by_name(WARNING_LINE, &start, &end);
+        clear_marks(&self.buffer);
+    }
+}
+
+fn clear_marks(buffer: &gtk::TextBuffer) {
+    let (start, end) = buffer.bounds();
+    buffer.remove_tag_by_name(ERROR_LINE, &start, &end);
+    buffer.remove_tag_by_name(WARNING_LINE, &start, &end);
+}
+
+fn strongest_marks(
+    lines: impl IntoIterator<Item = (usize, Severity)>,
+) -> BTreeMap<usize, Severity> {
+    let mut marks = BTreeMap::new();
+    for (line, severity) in lines {
+        if severity != Severity::Info {
+            marks
+                .entry(line)
+                .and_modify(|prior: &mut Severity| *prior = (*prior).min(severity))
+                .or_insert(severity);
+        }
+    }
+    marks
+}
+
+/// The parser splits on LF and CRLF. GTK also treats a standalone CR and
+/// paragraph separator as line breaks. Use absolute Unicode character offsets
+/// in the unmodified buffer so syntax and diagnostics agree with the parser.
+fn source_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split_inclusive('\n').scan(0, |offset, part| {
+        let start = *offset;
+        *offset += part.chars().count();
+        let line = part
+            .strip_suffix("\r\n")
+            .or_else(|| part.strip_suffix('\n'))
+            .unwrap_or(part);
+        Some((start, line))
+    })
+}
+
+fn tag_range(buffer: &gtk::TextBuffer, tag: &str, from: usize, to: usize) {
+    if from < to {
+        if let (Ok(from), Ok(to)) = (i32::try_from(from), i32::try_from(to)) {
+            buffer.apply_tag_by_name(
+                tag,
+                &buffer.iter_at_offset(from),
+                &buffer.iter_at_offset(to),
+            );
+        }
     }
 }
 
@@ -306,20 +351,48 @@ fn highlight(buffer: &gtk::TextBuffer, syntax: Syntax) {
         buffer.remove_tag_by_name(tag, &start, &end);
     }
     let text = buffer.text(&start, &end, true);
-    for (line_number, line) in text.split('\n').enumerate() {
-        let Ok(line_index) = i32::try_from(line_number) else {
-            break;
-        };
+    for (offset, line) in source_lines(&text) {
         for (from, to, tag) in spans(syntax, line) {
-            let (Ok(from), Ok(to)) = (i32::try_from(from), i32::try_from(to)) else {
-                continue;
-            };
-            if let (Some(a), Some(b)) = (
-                buffer.iter_at_line_offset(line_index, from),
-                buffer.iter_at_line_offset(line_index, to),
-            ) {
-                buffer.apply_tag_by_name(tag, &a, &b);
-            }
+            tag_range(buffer, tag, offset + from, offset + to);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_use_parser_lines_and_buffer_character_offsets() {
+        let source = "é\t中\r\n\n\r\n#\r\u{2029}x\n z\r";
+        assert_eq!(
+            source_lines(source).collect::<Vec<_>>(),
+            [
+                (0, "é\t中"),
+                (5, ""),
+                (6, ""),
+                (8, "#\r\u{2029}x"),
+                (13, " z\r")
+            ]
+        );
+        assert_eq!(source_lines("").count(), 0);
+        assert_eq!(source_lines("a\n").count(), 1);
+    }
+
+    #[test]
+    fn warnings_cannot_mask_errors_on_the_same_line() {
+        use Severity::*;
+        let marks = strongest_marks([
+            (0, Info),
+            (1, Warning),
+            (1, Error),
+            (2, Error),
+            (2, Warning),
+            (3, Warning),
+        ]);
+        assert_eq!(
+            marks,
+            BTreeMap::from([(1, Error), (2, Error), (3, Warning)])
+        );
     }
 }

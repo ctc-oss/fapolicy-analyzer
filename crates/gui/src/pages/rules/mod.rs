@@ -25,6 +25,7 @@ mod view;
 
 use std::sync::Arc;
 
+use fapolicy_rules::{db::DB as RulesDB, Target};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
@@ -35,9 +36,9 @@ use crate::operations::apply_locked;
 use crate::page::{Page, PageContext, UnsavedChanges};
 use crate::pages::editor::{Syntax, TextEditor};
 use crate::pages::tree::TreeList;
-use crate::rules::highlight::rule_lines;
-use crate::rules::{rule_items, rules_text, Parsed, RuleItem};
-use crate::store::{Changeset, NotificationKind};
+use crate::rules::{diagnostics, loaded_diagnostics, rule_items, rules_text, Parsed};
+use crate::store::{Action, Changeset, NotificationId, NotificationKind};
+use crate::textdoc::{preserve_buffer, Diagnostic};
 use crate::toolbar::{ActionGroups, UiAction};
 
 use view::{status_nodes, RulesView};
@@ -68,6 +69,8 @@ mod imp {
         pub(super) status: OnceCell<TreeList>,
         /// Rules text as last loaded from the system state.
         pub(super) loaded_text: RefCell<Option<String>>,
+        pub(super) target: Cell<Option<Target>>,
+        pub(super) validation_note: Cell<Option<NotificationId>>,
         /// Buffer submitted by the writer currently holding the queue.
         pub(super) submitted: RefCell<Option<String>>,
         /// The editor text has been validated since the last edit.
@@ -97,6 +100,7 @@ mod imp {
         fn dispose(&self) {
             self.subscription.take();
             self.profiler_watch.take();
+            self.obj().dismiss_validation_note();
             self.dispose_template();
             crate::widget::unparent_children(&*self.obj());
         }
@@ -183,42 +187,68 @@ impl RulesAdminPage {
         };
         let text = rules_text(&system.rules_db);
         let imp = self.imp();
-        if imp.loaded_text.borrow().as_deref() == Some(text.as_str()) {
-            return;
-        }
-        // A session import or a slow save can complete after the user
-        // has typed again. Update the comparison base, never the newer text.
-        if self.is_dirty()
-            && imp.submitted.borrow().as_deref() != Some(self.editor().text().as_str())
+        let target = system.rules_target();
+        let same_target = imp.target.replace(Some(target)) == Some(target);
+        if same_target
+            && imp.submitted.borrow().is_none()
+            && imp.loaded_text.borrow().as_deref() == Some(text.as_str())
         {
-            imp.loaded_text.replace(Some(text));
-            self.update_dirty_state();
             return;
         }
 
-        let rules = rule_items(&system.rules_db);
-        self.editor().set_text(&text);
+        let current = self.editor().text();
+        let preserve = preserve_buffer(
+            &current,
+            imp.loaded_text.borrow().as_deref(),
+            imp.submitted.borrow().as_deref(),
+        );
+        if preserve && current != text {
+            // A load or a slow save completed after the user typed again.
+            // Retain even an edit that reverted to the previous baseline.
+            if !same_target {
+                self.editor().clear_marks();
+                self.invalidate();
+            }
+        } else {
+            self.dismiss_validation_note();
+            if current != text {
+                self.editor().set_text(&text);
+            }
+            self.show_rules(&system.rules_db, &loaded_diagnostics(&system.rules_db));
+        }
         imp.loaded_text.replace(Some(text));
-        self.show_rules(&rules);
-        imp.validated.set(true);
         self.update_dirty_state();
     }
 
-    fn show_rules(&self, rules: &[RuleItem]) {
-        self.view().render(rules.to_vec());
-        self.status().set_roots(status_nodes(rules));
-        let editor = self.editor();
-        let lines = rule_lines(&editor.text(), rules)
-            .into_iter()
-            .filter_map(|(id, line)| {
-                let rule = rules.iter().find(|r| r.id == id)?;
-                Some((line, rule.worst()?))
-            });
-        editor.mark_lines(lines);
+    fn show_rules(&self, db: &RulesDB, messages: &[Diagnostic]) {
+        self.view().render(rule_items(db));
+        self.show_diagnostics(messages);
+        self.imp().validated.set(true);
+    }
+
+    fn show_diagnostics(&self, messages: &[Diagnostic]) {
+        self.status().set_roots(status_nodes(messages));
+        self.editor()
+            .mark_lines(messages.iter().filter_map(|d| Some((d.line?, d.severity))));
+    }
+
+    fn dismiss_validation_note(&self) {
+        if let Some(id) = self.imp().validation_note.take() {
+            self.ctx().store.dispatch(Action::RemoveNotification(id));
+        }
+    }
+
+    fn invalidate(&self) {
+        let imp = self.imp();
+        if imp.validated.replace(false) || imp.validation_note.get().is_some() {
+            self.dismiss_validation_note();
+            self.view().render(Vec::new());
+            self.status().set_roots(Vec::new());
+        }
     }
 
     fn on_edited(&self) {
-        self.imp().validated.set(false);
+        self.invalidate();
         self.update_dirty_state();
     }
 
@@ -241,45 +271,58 @@ impl RulesAdminPage {
         self.ctx().navigator.refresh_toolbar();
     }
 
-    /// Parse the editor text; a text that cannot be parsed at all is reported.
-    fn parse(&self) -> Option<Parsed> {
-        match Parsed::from_text(&self.editor().text()) {
-            Ok(parsed) => Some(parsed),
+    /// Both Validate and Save report document diagnostics, including sets.
+    fn parse(&self, text: &str) -> Option<Parsed> {
+        let target = self.imp().target.get()?;
+        self.dismiss_validation_note();
+        let (parsed, note) = match Parsed::from_text(text, target) {
+            Ok(parsed) => {
+                let db = parsed.changes.get();
+                self.show_rules(db, &diagnostics(db, text));
+                let note = parsed
+                    .validation_error
+                    .as_ref()
+                    .map(|error| tr("Policy validation failed. {error}").replace("{error}", error));
+                (Some(parsed), note)
+            }
             Err(e) => {
                 log::error!("Error setting changeset rules: {e}");
-                self.ctx().store.notify_user(
-                    tr("Error parsing the rules text. See log for more details."),
-                    NotificationKind::Error,
-                );
-                None
+                self.imp().validated.set(false);
+                self.view().render(Vec::new());
+                self.show_diagnostics(&[e.diagnostic()]);
+                let title = tr("Error parsing the rules text. See log for more details.");
+                (None, Some(format!("{title} {e}")))
             }
+        };
+        if let Some(note) = note {
+            let id = self.ctx().store.notify_user(note, NotificationKind::Error);
+            self.imp().validation_note.set(id);
         }
+        self.ctx().navigator.refresh_toolbar();
+        parsed
     }
 
     /// Validate button.
     pub fn validate(&self) {
-        if let Some(parsed) = self.parse() {
-            self.show_rules(&parsed.rules);
-            self.imp().validated.set(true);
-            self.ctx().navigator.refresh_toolbar();
-        }
+        self.parse(&self.editor().text());
     }
 
-    /// Save button. Invalid rules need confirmation (`saveOverrideDialog`).
+    /// Save button. Invalid rules or sets need confirmation (`saveOverrideDialog`).
     pub async fn save(&self) {
         let submitted = self.editor().text();
-        let Some(parsed) = self.parse() else {
-            return;
-        };
-        self.show_rules(&parsed.rules);
-        self.imp().validated.set(true);
-        self.ctx().navigator.refresh_toolbar();
-
-        if parsed.has_errors() && !self.confirm_override().await {
-            return;
-        }
         let store = &self.ctx().store;
         let _reservation = store.mutation().await;
+        // A queued save must validate against the latest target and only
+        // submit the text the user asked to save.
+        if self.root().is_none() || submitted != self.editor().text() || !self.is_dirty() {
+            return;
+        }
+        let Some(parsed) = self.parse(&submitted) else {
+            return;
+        };
+        if parsed.validation_error.is_some() && !self.confirm_override().await {
+            return;
+        }
         self.imp().submitted.replace(Some(submitted));
         apply_locked(store, vec![Changeset::Rules(parsed.changes)]).await;
         self.imp().submitted.take();
@@ -292,7 +335,7 @@ impl RulesAdminPage {
         dialogs::confirm(
             &window,
             &tr("Confirm Rule Save"),
-            &tr("There are syntax errors in the text editor.\n\nProceed only if you are sure you know what you are doing."),
+            &tr("This draft failed validation. Save it anyway?"),
             &tr("Cancel"),
             &tr("Proceed"),
         )

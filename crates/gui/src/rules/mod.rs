@@ -19,13 +19,17 @@
 
 pub mod highlight;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use fapolicy_rules::db::{Entry, DB as RulesDB};
+use fapolicy_rules::error::Error as RuleError;
 use fapolicy_rules::ops::Changeset as RuleChanges;
+use fapolicy_rules::Target;
 use thiserror::Error;
 
 use crate::store::SystemState;
+use crate::textdoc::Diagnostic;
 
 /// Severity of a rule message (`Info.category`: e, w, i).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -99,73 +103,112 @@ pub fn rule_items(db: &RulesDB) -> Vec<RuleItem> {
     items
 }
 
-/// Rules as editor text, grouped by file (`rules::to_text` in fapolicy-pyo3).
+/// File markers and original fragment bodies in backend policy order.
 pub fn rules_text(db: &RulesDB) -> String {
-    let mut text = String::new();
-    let mut last_origin: Option<&str> = None;
-    for (_, (origin, entry)) in db.iter() {
-        match last_origin {
-            None => text.push_str(&format!("[{origin}]\n")),
-            Some(last) if last == origin => text.push('\n'),
-            Some(_) => text.push_str(&format!("\n\n[{origin}]\n")),
-        }
-        text.push_str(&entry_text(entry));
-        last_origin = Some(origin);
-    }
-    text
-}
-
-fn entry_text(entry: &Entry) -> String {
-    match entry {
-        Entry::Invalid { text, .. } | Entry::InvalidSet { text, .. } => text.clone(),
-        Entry::ValidRule(r) | Entry::RuleWithWarning(r, _) => r.to_string(),
-        Entry::ValidSet(s) | Entry::SetWithWarning(s, _) => s.to_string(),
-        e @ Entry::Comment(_) => e.to_string(),
-    }
+    db.editor_text()
 }
 
 #[derive(Debug, Error)]
-#[error("{0}")]
-pub struct ParseError(#[from] fapolicy_rules::error::Error);
+pub enum ParseError {
+    #[error(transparent)]
+    Rules(#[from] RuleError),
+    #[error("rules parser panicked")]
+    Panicked,
+}
 
-/// Editor text parsed into a changeset, ready to validate or save.
+impl ParseError {
+    pub fn diagnostic(&self) -> Diagnostic {
+        let line = match self {
+            Self::Rules(RuleError::MalformedFileMarker(line, _)) => line.checked_sub(1),
+            _ => None,
+        };
+        Diagnostic {
+            line,
+            severity: Severity::Error,
+            message: self.to_string(),
+        }
+    }
+}
+
+/// A structurally readable policy can still contain invalid rules or sets.
 #[derive(Debug, Clone)]
 pub struct Parsed {
     pub changes: RuleChanges,
-    pub rules: Vec<RuleItem>,
+    pub validation_error: Option<String>,
 }
 
 impl Parsed {
-    /// Parse editor text (`RuleChangeset.parse`). Fails only when the text cannot be
-    /// split into rules files at all (bad `[file]` marker, no rules); individual
-    /// invalid rules are reported through `rules`.
-    pub fn from_text(text: &str) -> Result<Parsed, ParseError> {
-        let mut changes = RuleChanges::default();
-        let rules = rule_items(changes.set(text.trim())?);
-        Ok(Parsed { changes, rules })
-    }
-
-    pub fn has_errors(&self) -> bool {
-        self.rules.iter().any(|r| !r.is_valid())
+    pub fn from_text(text: &str, target: Target) -> Result<Parsed, ParseError> {
+        std::panic::catch_unwind(|| {
+            let mut changes = RuleChanges::default();
+            changes.set_target(target);
+            let validation_error = changes.set(text)?.validation_error();
+            Ok(Parsed {
+                changes,
+                validation_error,
+            })
+        })
+        .unwrap_or(Err(ParseError::Panicked))
     }
 }
 
-/// Count of messages per severity and the "rule N: message" lines for the
-/// Status Information pane (`RulesStatusInfo.render_rule_status`).
-pub fn status_lines(rules: &[RuleItem]) -> Vec<(Severity, Vec<String>)> {
-    Severity::ALL
-        .into_iter()
-        .map(|severity| {
-            let lines = rules
-                .iter()
-                .flat_map(|rule| {
-                    rule.messages
-                        .iter()
-                        .filter(move |(s, _)| *s == severity)
-                        .map(move |(_, m)| format!("rule {}: {m}", rule.id))
-                })
-                .collect();
-            (severity, lines)
+/// For loaded documents, trust the backend's file boundaries. An invalid
+/// policy line on disk can itself look like a marker, even a duplicate one.
+pub fn loaded_diagnostics(db: &RulesDB) -> Vec<Diagnostic> {
+    let mut start = 1; // first marker
+    let mut starts = HashMap::new();
+    for (name, body) in db.source_files() {
+        starts.insert(name.as_str(), start);
+        // editor_text inserts one separator LF and the next marker.
+        start += body.matches('\n').count() + 2;
+    }
+    diagnostics_at(db, starts)
+}
+
+/// The database is version-sorted even when the user typed the fragments
+/// out of order. Relate each source location to the actual buffer via its
+/// marker. An unmarked initial fragment starts on editor line zero.
+pub fn diagnostics(db: &RulesDB, text: &str) -> Vec<Diagnostic> {
+    let starts: HashMap<_, _> = text
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let name = line.trim().strip_prefix('[')?.strip_suffix(']')?;
+            Some((name, index + 1))
+        })
+        .collect();
+    diagnostics_at(db, starts)
+}
+
+fn diagnostics_at(db: &RulesDB, starts: HashMap<&str, usize>) -> Vec<Diagnostic> {
+    let mut rule_id = 0;
+    db.iter()
+        .filter_map(|(&fk, (origin, entry))| {
+            let (severity, message, is_rule) = match entry {
+                Entry::Invalid { error, .. } => (Severity::Error, error, true),
+                Entry::InvalidSet { error, .. } => (Severity::Error, error, false),
+                Entry::RuleWithWarning(_, warning) => (Severity::Warning, warning, true),
+                Entry::SetWithWarning(_, warning) => (Severity::Warning, warning, false),
+                Entry::ValidRule(_) => {
+                    rule_id += 1;
+                    return None;
+                }
+                _ => return None,
+            };
+            let source_line = db.line(fk);
+            let start = starts.get(origin.as_str()).copied().unwrap_or(0);
+            let message = format!("{origin}:{source_line}: {message}");
+            let message = if is_rule {
+                rule_id += 1;
+                format!("rule {rule_id}: {message}")
+            } else {
+                message
+            };
+            Some(Diagnostic {
+                severity,
+                message,
+                line: Some(start + source_line - 1),
+            })
         })
         .collect()
 }
@@ -200,47 +243,122 @@ pub fn reload_profiler_rules(system: &SystemState) -> Result<(), ProfilerReloadE
 mod tests {
     use super::*;
 
-    const TEXT: &str = "[a.rules]\nallow perm=open all : all\ndeny perm=any all : all\n[b.rules]\nallow perm=execute all : all";
+    use fapolicy_rules::DEFAULT_TARGET;
 
     #[test]
-    fn text_groups_by_file() {
-        let parsed = Parsed::from_text(TEXT).expect("parse");
+    fn source_bodies_survive_validation_and_save_in_policy_order() {
+        let a = "\r\n# café\r\n  allow perm=open all : all  \r\n\r\n";
+        let b = "\t\ndeny perm=any all : all\t  ";
+        let text = format!("[10-end.rules]\n{b}\n[2-start.rules]\n{a}");
+        let parsed = Parsed::from_text(&text, DEFAULT_TARGET).expect("parse");
+        assert!(parsed.validation_error.is_none());
+        assert_eq!(parsed.changes.src(), Some(&text));
+        let db = parsed.changes.get();
         assert_eq!(
-            rules_text(parsed.changes.get()),
-            "[a.rules]\nallow perm=open all : all\ndeny perm=any all : all\n\n[b.rules]\nallow perm=execute all : all"
+            rules_text(db),
+            format!("[2-start.rules]\n{a}\n[10-end.rules]\n{b}")
+        );
+        let rules = rule_items(db);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].origin, "2-start.rules");
+        assert_eq!(rules[0].text, "  allow perm=open all : all  ");
+        assert_eq!(rules[1].origin, "10-end.rules");
+        assert_eq!(rules[1].text, "deny perm=any all : all\t  ");
+        assert_eq!(rules.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[test]
+    fn bracketed_body_is_not_a_marker_when_loading_from_disk() {
+        let dir = tempfile::tempdir().expect("rules directory");
+        let path = dir.path().join("rules.d");
+        std::fs::create_dir(&path).expect("rules.d");
+        std::fs::write(path.join("a.rules"), "[a.rules]\r\nallow bogus\r\n").expect("first file");
+        std::fs::write(path.join("b.rules"), "\ndeny bogus").expect("second file");
+        let db = fapolicy_rules::read::load_rules_db(path.to_str().expect("path")).expect("load");
+        assert_eq!(
+            rules_text(&db),
+            "[a.rules]\n[a.rules]\r\nallow bogus\r\n\n[b.rules]\n\ndeny bogus"
+        );
+        let lines: Vec<_> = loaded_diagnostics(&db)
+            .into_iter()
+            .map(|d| d.line)
+            .collect();
+        assert_eq!(lines, [Some(1), Some(2), Some(6)]);
+    }
+
+    #[test]
+    fn malformed_set_needs_override_when_every_rule_is_valid() {
+        let text = "[a.rules]\n\r\n%users=alice,\r\nallow perm=any all : all\r\n";
+        let parsed = Parsed::from_text(text, DEFAULT_TARGET).expect("parse");
+        let db = parsed.changes.get();
+        assert!(rule_items(db).iter().all(RuleItem::is_valid));
+        let problem = parsed.validation_error.expect("set error");
+        assert!(problem.starts_with("a.rules:2:"));
+        assert_eq!(
+            diagnostics(db, text),
+            vec![Diagnostic {
+                severity: Severity::Error,
+                line: Some(2),
+                message: problem
+            }]
         );
     }
 
     #[test]
-    fn items_carry_origin_and_validity() {
-        let parsed = Parsed::from_text(TEXT).expect("parse");
-        assert_eq!(parsed.rules.len(), 3);
-        assert_eq!(parsed.rules[0].origin, "a.rules");
-        assert_eq!(parsed.rules[2].origin, "b.rules");
-        assert!(!parsed.has_errors());
-        assert_eq!(
-            parsed.rules.iter().map(|r| r.id).collect::<Vec<_>>(),
-            vec![1, 2, 3]
-        );
+    fn target_specific_set_diagnostic_clears_on_newer_target() {
+        let text = "[base.rules]\n%languages=text/plain\n%languages+=text/x-ruby\nallow perm=any all : ftype=%languages";
+        let old = Parsed::from_text(text, (1, 6, 0)).expect("parse");
+        let new = Parsed::from_text(text, DEFAULT_TARGET).expect("parse");
+        assert!(old
+            .validation_error
+            .expect("unsupported append")
+            .starts_with("base.rules:2:"));
+        assert_eq!(diagnostics(old.changes.get(), text)[0].line, Some(2));
+        assert!(new.validation_error.is_none());
+        assert!(diagnostics(new.changes.get(), text).is_empty());
     }
 
     #[test]
-    fn invalid_rule_is_an_error_not_a_parse_failure() {
-        let parsed =
-            Parsed::from_text("[a.rules]\nallow perm=open all : all\nallow bogus").expect("parse");
-        assert!(parsed.has_errors());
-        let bad = &parsed.rules[1];
-        assert!(!bad.is_valid());
-        assert_eq!(bad.worst(), Some(Severity::Error));
-        let status = status_lines(&parsed.rules);
-        assert_eq!(status[0].0, Severity::Error);
-        assert_eq!(status[0].1.len(), 1);
-        assert!(status[0].1[0].starts_with("rule 2: "), "{:?}", status[0].1);
+    fn target_warnings_are_located_but_need_no_override() {
+        let text = "[test.rules]\n\nallow perm=any all : path=ld_so";
+        let parsed = Parsed::from_text(text, (2, 0, 1)).expect("parse");
+        assert!(parsed.validation_error.is_none());
+        let db = parsed.changes.get();
+        let messages = diagnostics(db, text);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].severity, Severity::Warning);
+        assert_eq!(messages[0].line, Some(2));
+        assert!(messages[0].message.contains("ld_so"));
+        assert_eq!(rule_items(db)[0].worst(), Some(Severity::Warning));
     }
 
     #[test]
-    fn empty_text_is_a_parse_failure() {
-        assert!(Parsed::from_text("").is_err());
-        assert!(Parsed::from_text("[a.rules]\n").is_err());
+    fn diagnostic_lines_follow_the_buffer_even_for_reordered_identical_rules() {
+        let text = "[b.rules]\r\n# comment\r\nallow bogus\r\n\n[a.rules]\n\nallow perm=open all : all\nallow bogus";
+        let parsed = Parsed::from_text(text, DEFAULT_TARGET).expect("parse");
+        let db = parsed.changes.get();
+        assert_eq!(rule_items(db)[1].worst(), Some(Severity::Error));
+        let messages = diagnostics(db, text);
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].message.starts_with("rule 2: a.rules:3: "));
+        assert_eq!(messages[0].line, Some(7));
+        assert!(messages[1].message.starts_with("rule 3: b.rules:2: "));
+        assert_eq!(messages[1].line, Some(2));
+    }
+
+    #[test]
+    fn unmarked_fragment_uses_the_first_line_as_its_origin() {
+        let text = "\nallow bogus\n";
+        let parsed = Parsed::from_text(text, DEFAULT_TARGET).expect("parse");
+        assert_eq!(diagnostics(parsed.changes.get(), text)[0].line, Some(1));
+    }
+
+    #[test]
+    fn structural_errors_cannot_be_saved_as_drafts() {
+        for text in ["", "[a.rules]\n", "[a.rules]\n%users=alice,\n"] {
+            assert!(Parsed::from_text(text, DEFAULT_TARGET).is_err());
+        }
+        let error = Parsed::from_text("\n\n[broken", DEFAULT_TARGET).unwrap_err();
+        assert_eq!(error.diagnostic().line, Some(2));
     }
 }

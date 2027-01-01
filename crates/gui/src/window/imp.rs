@@ -179,11 +179,13 @@ impl WidgetImpl for MainWindow {}
 
 impl WindowImpl for MainWindow {
     /// Replaces `on_delete_event` / `on_destroy`: confirm before discarding
-    /// changesets that were never deployed.
+    /// unstaged edits or changesets that were never deployed.
     fn close_request(&self) -> glib::Propagation {
         let obj = self.obj();
         let store = &obj.ctx().store;
-        if self.close_confirmed.get() || (!store.mutating() && !store.state().is_dirty()) {
+        if self.close_confirmed.get()
+            || (!store.mutating() && !store.state().is_dirty() && obj.unsaved_page().is_none())
+        {
             return self.parent_close_request();
         }
         if self.closing.replace(true) {
@@ -193,7 +195,7 @@ impl WindowImpl for MainWindow {
         glib::spawn_future_local(async move {
             let store = &win.ctx().store;
             crate::operations::idle(store).await;
-            let dirty = store.state().is_dirty();
+            let dirty = store.state().is_dirty() || win.unsaved_page().is_some();
             if !dirty || crate::dialogs::discard_unapplied_changes(&win).await {
                 win.imp().close_confirmed.set(true);
                 win.close();

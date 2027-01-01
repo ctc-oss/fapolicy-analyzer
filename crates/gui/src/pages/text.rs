@@ -23,8 +23,6 @@
 //! changeset, asking first when it has errors; the page then reloads from the
 //! new system state.
 
-use std::sync::Arc;
-
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
@@ -35,8 +33,8 @@ use crate::operations::apply_locked;
 use crate::page::{Page, PageContext, UnsavedChanges};
 use crate::pages::editor::{Syntax, TextEditor};
 use crate::pages::tree::{status_nodes, TreeList};
-use crate::store::NotificationKind;
-use crate::textdoc::{status_lines, Diagnostic, Parsed, TextDoc};
+use crate::store::{Action, NotificationId, NotificationKind};
+use crate::textdoc::{preserve_buffer, status_lines, Diagnostic, Parsed, TextDoc};
 use crate::toolbar::{ActionGroups, UiAction};
 
 mod imp {
@@ -61,9 +59,9 @@ mod imp {
         pub(super) loaded_text: RefCell<Option<String>>,
         /// Buffer submitted by the writer currently holding the queue.
         pub(super) submitted: RefCell<Option<String>>,
-        /// The editor text is known to be valid (loaded, or validated since the
-        /// last edit without errors).
-        pub(super) validated: Cell<bool>,
+        /// None after edits, Some(false) when validation reported errors.
+        pub(super) validated: Cell<Option<bool>>,
+        pub(super) validation_note: Cell<Option<NotificationId>>,
         pub(super) subscription: RefCell<Option<Subscription>>,
     }
 
@@ -86,6 +84,7 @@ mod imp {
     impl ObjectImpl for TextAdminPage {
         fn dispose(&self) {
             self.subscription.take();
+            self.obj().dismiss_validation_note();
             self.dispose_template();
             crate::widget::unparent_children(&*self.obj());
         }
@@ -124,7 +123,7 @@ impl TextAdminPage {
 
         let this = page.downgrade();
         let subscription = ctx.store.select(
-            |state| state.system.as_ref().map(|s| Arc::as_ptr(s) as usize),
+            |state| state.revision,
             move |_| {
                 if let Some(this) = this.upgrade() {
                     this.load_from_system();
@@ -154,32 +153,37 @@ impl TextAdminPage {
         self.imp().status.get().expect("set in TextAdminPage::new")
     }
 
-    /// Show the document of the current system state (Python `on_next_system`).
-    /// Edits are kept when the system changed for another reason and the
-    /// document text is what was loaded before.
+    /// Refresh the comparison base after a save or session import. Even
+    /// unchanged text can have different diagnostics on a new daemon target.
     fn load_from_system(&self) {
         let Some(system) = self.ctx().store.state().system.clone() else {
             return;
         };
         let doc = self.doc();
-        let text = doc.text(&system);
         let imp = self.imp();
-        if imp.loaded_text.borrow().as_deref() == Some(text.as_str()) {
-            return;
+        if doc == TextDoc::Filter {
+            imp.status_frame
+                .set_label(Some(&system.config.system.trust_filter_conf_path));
         }
-        // A session import or a slow save can complete after the user
-        // has typed again. Update the comparison base, never the newer text.
-        if self.is_dirty()
-            && imp.submitted.borrow().as_deref() != Some(self.editor().text().as_str())
-        {
-            imp.loaded_text.replace(Some(text));
-            self.ctx().navigator.refresh_toolbar();
-            return;
+        self.dismiss_validation_note();
+        let text = doc.text(&system);
+        let current = self.editor().text();
+        let preserve = preserve_buffer(
+            &current,
+            imp.loaded_text.borrow().as_deref(),
+            imp.submitted.borrow().as_deref(),
+        );
+        if preserve && current != text {
+            self.editor().clear_marks();
+            self.invalidate();
+        } else {
+            if current != text {
+                self.editor().set_text(&text);
+            }
+            self.show_diagnostics(&doc.diagnostics(&system));
+            imp.validated.set(Some(true));
         }
-        self.editor().set_text(&text);
         imp.loaded_text.replace(Some(text));
-        self.show_diagnostics(&doc.diagnostics(&system));
-        imp.validated.set(true);
         self.ctx().navigator.refresh_toolbar();
     }
 
@@ -197,8 +201,22 @@ impl TextAdminPage {
         );
     }
 
+    fn dismiss_validation_note(&self) {
+        if let Some(id) = self.imp().validation_note.take() {
+            self.ctx().store.dispatch(Action::RemoveNotification(id));
+        }
+    }
+
+    fn invalidate(&self) {
+        self.dismiss_validation_note();
+        // Drop stale entries even when the previous validation failed.
+        if self.imp().validated.take().is_some() {
+            self.status().set_roots(Vec::new());
+        }
+    }
+
     fn on_edited(&self) {
-        self.imp().validated.set(false);
+        self.invalidate();
         self.ctx().navigator.refresh_toolbar();
     }
 
@@ -213,20 +231,26 @@ impl TextAdminPage {
 
     /// Parse the editor text and show the result; a text that cannot be parsed at
     /// all is reported.
-    fn parse(&self) -> Option<Parsed> {
+    fn parse(&self, text: &str) -> Option<Parsed> {
         let doc = self.doc();
-        match doc.parse(&self.editor().text()) {
+        let system = self.ctx().store.state().system.clone()?;
+        self.dismiss_validation_note();
+        match doc.parse(text, system.config_target()) {
             Ok(parsed) => {
                 self.show_diagnostics(&parsed.diagnostics);
-                self.imp().validated.set(parsed.valid);
+                self.imp().validated.set(Some(parsed.valid));
                 self.ctx().navigator.refresh_toolbar();
                 Some(parsed)
             }
             Err(e) => {
+                self.editor().clear_marks();
+                self.on_edited();
                 log::error!("Error setting changeset {doc:?}: {e}");
-                self.ctx()
+                let id = self
+                    .ctx()
                     .store
                     .notify_user(doc.parse_error_message(), NotificationKind::Error);
+                self.imp().validation_note.set(id);
                 None
             }
         }
@@ -234,20 +258,23 @@ impl TextAdminPage {
 
     /// Validate button.
     pub fn validate(&self) {
-        self.parse();
+        self.parse(&self.editor().text());
     }
 
     /// Save button. Text with errors needs confirmation (`saveOverrideDialog`).
     pub async fn save(&self) {
         let submitted = self.editor().text();
-        let Some(parsed) = self.parse() else {
+        let store = &self.ctx().store;
+        let _reservation = store.mutation().await;
+        if self.root().is_none() || submitted != self.editor().text() || !self.is_dirty() {
+            return;
+        }
+        let Some(parsed) = self.parse(&submitted) else {
             return;
         };
         if !parsed.valid && !self.confirm_override().await {
             return;
         }
-        let store = &self.ctx().store;
-        let _reservation = store.mutation().await;
         self.imp().submitted.replace(Some(submitted));
         apply_locked(store, vec![parsed.changeset]).await;
         self.imp().submitted.take();
@@ -261,7 +288,7 @@ impl TextAdminPage {
             &window,
             // both glade files use this title
             &tr("Confirm Config Save"),
-            &tr("There are syntax errors in the text editor.\n\nProceed only if you are sure you know what you are doing."),
+            &tr("This draft failed validation. Save it anyway?"),
             &tr("Cancel"),
             &tr("Proceed"),
         )
@@ -283,8 +310,10 @@ impl TextAdminPage {
             },
         );
         let this = self.downgrade();
-        let validate = validate
-            .with_sensitivity(move || this.upgrade().is_some_and(|p| !p.imp().validated.get()));
+        let validate = validate.with_sensitivity(move || {
+            this.upgrade()
+                .is_some_and(|p| p.imp().validated.get() != Some(true))
+        });
 
         let this = self.downgrade();
         let save = UiAction::new(tr("Save"), doc.save_tooltip(), "document-save", move || {
