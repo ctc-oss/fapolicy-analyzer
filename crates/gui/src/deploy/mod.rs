@@ -13,155 +13,197 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Deploying pending changesets, replacing `operations/deploy_changesets_op.py`
-//! and the deploy / checkpoint epics in `system_feature.py`.
-//!
-//! Flow: warn about unsaved page edits -> confirm (with the list of changes and
-//! optional archive) -> automatic pre-deploy backup -> write configuration and
-//! restart fapolicyd -> "Keep these changes?" with a 30 second countdown. Keeping
-//! makes the deployed state the new checkpoint; anything else redeploys the
-//! checkpoint and puts the changes back as pending.
+//! Preview and deploy the current draft. A single writer reservation spans
+//! planning through Keep or rollback, including the published trust refresh.
 
 pub mod backend;
+mod backup;
 pub mod dialogs;
 pub mod summary;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use gtk::gio;
 use gtk::prelude::*;
 
+use crate::i18n::tr;
 use crate::operations::{finish_publication, Decision};
 use crate::page::UnsavedChanges;
 use crate::session::timestamp;
-use crate::store::{Action, NotificationKind, Store, SystemState};
+use crate::store::{Action, NotificationKind, PolicyCheck, Store};
 use crate::{dialogs as prompts, strings};
 
+use backend::{DeployError, Plan};
 use dialogs::{ConfirmDeploymentDialog, REVERT_SECONDS};
-use summary::DeploySummary;
 
-/// Run the whole deploy flow for the pending changesets.
+/// The main loop never waits on file access, the journal mutex or D-Bus.
+async fn worker<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, DeployError> + Send + 'static,
+) -> Result<T, DeployError> {
+    gio::spawn_blocking(job)
+        .await
+        .unwrap_or(Err(DeployError::Worker))
+}
+
 pub async fn deploy_changesets(
     parent: &impl IsA<gtk::Window>,
     store: &Store,
     unsaved: Option<UnsavedChanges>,
 ) {
     if let Some(kind) = unsaved {
-        if !confirm_discard_unsaved(parent, kind).await {
+        if !confirm_unsaved(parent, kind).await {
             return;
         }
     }
 
     let _reservation = store.mutation().await;
-    if !store.state().is_dirty() {
+    if !store.state().can_deploy() {
         return;
     }
-    let (changesets, system, checkpoint) = {
+    let (edits, draft, checkpoint) = {
         let state = store.state();
-        match (state.system.clone(), state.checkpoint.clone()) {
-            (Some(system), Some(checkpoint)) => (state.changesets.clone(), system, checkpoint),
-            _ => {
-                log::warn!("deploy requested before the system was loaded");
-                return;
-            }
-        }
+        let (Some(draft), Some(checkpoint)) = (&state.system, &state.checkpoint) else {
+            return;
+        };
+        (state.changesets.clone(), draft.clone(), checkpoint.clone())
     };
-
-    let summary = DeploySummary::new(&changesets, &system, &checkpoint);
+    let preview = worker(move || {
+        let Some(plan) = Plan::prepare(draft, checkpoint)? else {
+            return Ok(None);
+        };
+        let summary = plan.summary(&edits);
+        Ok(Some((plan, summary)))
+    })
+    .await;
+    let (plan, summary) = match preview {
+        Ok(Some(preview)) => preview,
+        Ok(None) => {
+            store.notify_user(
+                tr("There are no changes to deploy."),
+                NotificationKind::Info,
+            );
+            return;
+        }
+        Err(error) => return failed(store, error, false),
+    };
     let Some(confirmed) = ConfirmDeploymentDialog::run(parent, &summary).await else {
         log::debug!("deploy cancelled");
         return;
     };
-
-    if confirmed.save_state {
-        if let Some(archive) = choose_archive(parent).await {
-            if let Err(e) = save_archive(archive.clone()).await {
-                // Deliberately stricter than Python, which deployed anyway: the user
-                // asked for this backup, so don't change anything without it.
-                log::error!("archive {} failed: {e}", archive.display());
-                store.notify_user(strings::archive_error(), NotificationKind::Error);
-                return;
-            }
+    let archive = if confirmed.save_state {
+        match choose_archive(parent).await {
+            Ok(Some(path)) => Some(path),
+            Ok(None) => return,
+            Err(error) => return failed(store, error, false),
         }
-    }
-
+    } else {
+        None
+    };
     let progress = store.notify_user(strings::deploying(), NotificationKind::Info);
-    let deployed = run_deploy(Arc::clone(&system), true).await;
+    let stamp = timestamp();
+    let deployed = worker(move || plan.publish(archive.as_deref(), &stamp)).await;
     if let Some(id) = progress {
         store.dispatch(Action::RemoveNotification(id));
     }
-    if let Err(e) = deployed {
-        log::error!("{}: {e}", strings::deploy_error());
-        store.notify_user(strings::deploy_error(), NotificationKind::Error);
-        return;
-    }
-    store.notify_user(strings::deploy_success(), NotificationKind::Success);
+    let published = match deployed {
+        Ok(published) => published,
+        Err(error) => return failed(store, error, false),
+    };
 
-    if dialogs::keep_changes(parent, REVERT_SECONDS).await {
-        finish_publication(store, Decision::Keep).await;
+    let (decision, warning) = if dialogs::keep_changes(parent, REVERT_SECONDS).await {
+        (Decision::Keep, published.warning)
+    } else {
+        log::info!("reverting to the previous deployment");
+        match worker(move || published.revert()).await {
+            Ok(warning) => (Decision::Revert, warning),
+            Err(error) => return failed(store, error, true),
+        }
+    };
+    if !finish_publication(store, decision).await {
+        store.dispatch(Action::RecoveryRequired);
         return;
     }
-
-    log::info!("reverting to the previous deployment");
-    if let Err(e) = run_deploy(checkpoint, false).await {
-        log::error!("revert failed: {e}");
-        store.notify_user(strings::deploy_error(), NotificationKind::Error);
-        return;
-    }
-    if finish_publication(store, Decision::Revert).await {
-        store.notify_user(strings::revert_success(), NotificationKind::Success);
+    let message = match decision {
+        Decision::Keep => {
+            log::info!("Deployment kept");
+            strings::deploy_success()
+        }
+        Decision::Revert => {
+            log::info!("Deployment reverted");
+            strings::revert_success()
+        }
+    };
+    if let Some(warning) = warning {
+        log::warn!("{message} {warning}");
+        store.notify_user(format!("{message}\n{warning}"), NotificationKind::Warn);
+    } else {
+        store.notify_user(message, NotificationKind::Success);
     }
 }
 
-async fn confirm_discard_unsaved(parent: &impl IsA<gtk::Window>, kind: UnsavedChanges) -> bool {
-    let text = match kind {
-        UnsavedChanges::Rules => strings::unsaved_rules_deploy_text(),
-        UnsavedChanges::Config => strings::unsaved_config_deploy_text(),
+fn failure_message(error: &DeployError, reverting: bool) -> String {
+    let text = error.to_string();
+    let detail = text.strip_prefix("Deployment failed: ").unwrap_or(&text);
+    if reverting {
+        strings::revert_error(detail)
+    } else if matches!(error, DeployError::Archive(_)) {
+        format!("{}\n{detail}", strings::archive_error())
+    } else {
+        strings::deploy_error(detail)
+    }
+}
+
+fn failed(store: &Store, error: DeployError, reverting: bool) {
+    let mut message = failure_message(&error, reverting);
+    // A failed recovery can leave a new journal with the old checkpoint.
+    // Do not allow a later edit to silently rebase that inconsistent pair.
+    let recovery = reverting
+        || matches!(
+            error,
+            DeployError::Transaction(fapolicy_app::sys::Error::Recovery(_, _))
+                | DeployError::Worker
+        );
+    let check = if recovery {
+        store.dispatch(Action::RecoveryRequired);
+        message.push('\n');
+        message.push_str(&tr(
+            "Save your edits separately and reload the system before deploying again.",
+        ));
+        None
+    } else if message.contains("fapolicyd-cli --check-rules") {
+        Some(PolicyCheck::Rules)
+    } else if message.contains("fapolicyd-cli --check-config") {
+        Some(PolicyCheck::Config)
+    } else {
+        None
     };
+    log::error!("{message}");
+    store.dispatch(Action::AddNotification {
+        text: message,
+        kind: NotificationKind::Error,
+        check,
+    });
+}
+
+async fn confirm_unsaved(parent: &impl IsA<gtk::Window>, kind: UnsavedChanges) -> bool {
+    let editor = tr(match kind {
+        UnsavedChanges::Rules => "Rules",
+        UnsavedChanges::Config => "Configuration",
+        UnsavedChanges::Filter => "Trust filter",
+    });
     prompts::confirm(
         parent,
         &strings::unsaved_dialog_title(),
-        &text,
+        &strings::unsaved_deploy_text(&editor),
         &strings::cancel(),
         &strings::ok(),
     )
     .await
 }
 
-/// Deploy a state on a worker thread. `backup` takes the automatic pre-deploy
-/// snapshot first (a failed backup is logged, not fatal, as in Python).
-async fn run_deploy(state: Arc<SystemState>, backup: bool) -> Result<(), String> {
-    let stamp = timestamp();
-    gio::spawn_blocking(move || {
-        if backup {
-            match backend::snapshot(None, &stamp) {
-                Ok(path) => log::info!("fapolicyd backup written to {}", path.display()),
-                Err(e) => log::warn!("fapolicyd pre-deploy backup failed, continuing: {e}"),
-            }
-        }
-        backend::deploy(&state).map_err(|e| e.to_string())?;
-        // The inherited file writer can return success on an empty plan.
-        // Never treat a stale checkpoint as a successful restoration.
-        if !backup && fapolicy_app::sys::is_stale(&state) {
-            return Err("Restoration could not be confirmed. Pending edits were kept.".into());
-        }
-        Ok(())
-    })
-    .await
-    .unwrap_or_else(|_| Err("deploy worker panicked".to_string()))
-}
-
-async fn save_archive(path: PathBuf) -> Result<PathBuf, String> {
-    let stamp = timestamp();
-    gio::spawn_blocking(move || backend::snapshot(Some(&path), &stamp).map_err(|e| e.to_string()))
-        .await
-        .unwrap_or_else(|_| Err("archive worker panicked".to_string()))
-}
-
-/// Ask where to save the pre-deploy archive. `None` when cancelled, in which case
-/// the deploy continues without it (as in Python).
-async fn choose_archive(parent: &impl IsA<gtk::Window>) -> Option<PathBuf> {
+/// Canceling the archive chooser cancels deployment. A remote destination
+/// also cannot silently downgrade a requested backup to an optional one.
+async fn choose_archive(parent: &impl IsA<gtk::Window>) -> Result<Option<PathBuf>, DeployError> {
     let archives = gtk::FileFilter::new();
     archives.set_name(Some(&strings::fa_archive_files_filter_label()));
     archives.add_pattern("*.tgz");
@@ -180,12 +222,37 @@ async fn choose_archive(parent: &impl IsA<gtk::Window>) -> Option<PathBuf> {
         .initial_name(format!("fapolicyd_{}.tgz", timestamp()))
         .build();
     match dialog.save_future(Some(parent)).await {
-        Ok(file) => file.path(),
-        Err(e) => {
-            if !e.matches(gtk::DialogError::Dismissed) {
-                log::warn!("archive dialog failed: {e}");
-            }
-            None
+        Ok(file) => file.path().map(Some).ok_or_else(|| {
+            DeployError::Archive(std::io::Error::other(tr("Select a local archive file.")))
+        }),
+        Err(e)
+            if e.matches(gtk::DialogError::Dismissed) || e.matches(gtk::DialogError::Cancelled) =>
+        {
+            Ok(None)
         }
+        Err(e) => Err(DeployError::Archive(std::io::Error::other(e))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserve_source_locations_and_recovery_paths_on_failure() {
+        let detail = "10-site.rules:4: fapolicyd-cli --check-rules rejected the candidate";
+        let problem = DeployError::Transaction(std::io::Error::other(detail).into());
+        assert_eq!(
+            failure_message(&problem, false),
+            format!("Deployment failed. {detail}")
+        );
+        let recovery = fapolicy_app::sys::Error::Recovery(
+            Box::new(std::io::Error::other("service restart failed").into()),
+            "/tmp/recovery".into(),
+        );
+        let message = failure_message(&DeployError::Transaction(recovery), true);
+        assert!(message.starts_with("Could not finish reverting changes."));
+        assert!(message.contains("service restart failed"));
+        assert!(message.contains("/tmp/recovery"));
     }
 }

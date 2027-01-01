@@ -1,27 +1,28 @@
 # fapolicy-gui GTK4 port
 
-**Checkpoint 2B · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
+**Checkpoint 3A · 1 January 2027 · Backend and UI reference `eec2f2b` (PR #1157)**
 
 This is a development preview of the Rust UI for EL9 and EL10. Preserve the
 existing Python code, tests, Glade files, resources, translations, launchers,
 packages and PyO3 bindings. The existing Rust crates are read-only dependencies.
 The two GUIs must remain independently launchable.
 
-**Use only isolated, disposable data.** The inherited deployment writer can
-skip actual restoration. A stale checkpoint now blocks a success report, but
-the service transaction and rollback still need checkpoint 3A. The profiler
-creates an event file that HEAD requires to be absent. Never use this preview
-to deploy, profile or manage real sessions.
+**Use only isolated, disposable data.** Deployment and rollback have been
+exercised against a private D-Bus service with synthetic policy files. Real
+systemd, a live daemon and production recovery remain unverified. The profiler
+still creates an event file that the backend expects to create itself.
 
 ## Building and testing
 
 Place `crates/gui` beside the PR #1157 crates in a private workspace. Add it to
 that copy's workspace members. The checkpoint package includes separate locked
 build inputs, an isolated display harness and the test logs. Leave upstream
-`Cargo.toml` and `Cargo.lock` unchanged.
+`Cargo.toml` and `Cargo.lock` unchanged. The GUI now directly depends on
+`similar` and uses `tempfile` at runtime. Both were already in the locked graph.
+Use the new 3A build locks for the GUI dependency list.
 
 The GUI pins gtk4-rs 0.11.5 with the GTK 4.12 API floor and requires Rust 1.92.
-PR #1157 keeps its existing Rust 1.88 workflow. The 2B runs used upstream Rust
+PR #1157 keeps its existing Rust 1.88 workflow. The 3A runs used upstream Rust
 1.92.0 on x86_64 in separate Rocky 9.9 and 10.3 RPM roots with matching EPEL
 repositories enabled. These roots shared the host kernel. The scripts use
 checksum-verified, locked sources with Cargo offline and the network isolated.
@@ -39,7 +40,7 @@ checksum-verified, locked sources with Cargo offline and the network isolated.
 
 `audit` enables the Audit Log action, `stats` the Cache Stats action and `xdg`
 per-user XDG paths. The current EL packages enable audit only. On each target,
-default, audit only, stats only, XDG only and all features passed the 175 GUI
+default, audit only, stats only, XDG only and all features passed the 190 GUI
 library tests, Clippy on all GUI targets with warnings denied, symbol checks
 and CLI help. Package formatting passed. The binary has no separate tests.
 The profiler argument test now creates its own non-executable file because
@@ -88,7 +89,9 @@ checks remain separate milestones.
 | `operations/deploy_changesets_op.py`, deploy/checkpoint epics | `src/deploy/mod.rs` |
 | `confirm_deployment_dialog.py` (+ glade), `deploy_revert_dialog.py` | `src/deploy/dialogs.rs`, `resources/ui/confirm_deployment_dialog.ui` |
 | rules/config/filter difference dialogs, `filter_*_diff` | `src/deploy/summary.rs`, `deploy::dialogs::show_diff` |
-| `daemon::deploy` / `rollback_fapolicyd` (pyo3), `util/fapd_dbase.py` | `src/deploy/backend.rs` |
+| `daemon::deploy` / `rollback_fapolicyd` (PyO3) | `src/deploy/backend.rs` and the upstream service transaction |
+| `util/fapd_dbase.py`, archive naming in `util/xdg_utils.py` | `src/deploy/backup.rs` |
+| `main_window.py` pending changes, published trust and replay | `src/store/mod.rs`, `src/operations.rs`, `src/window/mod.rs` |
 | `rules/rules_admin_page.py` (+ glade) | `src/pages/rules/mod.rs`, `resources/ui/rules_admin_page.ui` |
 | `editable_text_view.py`, `rules_text_view.py`, sourceview lang + style | `src/pages/editor.rs`, `src/rules/highlight.rs` |
 | `rules_list_view.py`, `rules_status_info.py`, `editor_status_info.py` | `src/pages/rules/view.rs`, `src/pages/tree.rs` |
@@ -153,8 +156,8 @@ the old checkpoint. Revert uses the opposite pair, refreshes the old base and
 replays the queue privately. The store swaps the checkpoint, draft and queue
 together. An unconfirmed publication or a failed read produces a warning.
 Replay failure preserves the recoverable draft and queue. These post-write
-paths were tested with simulated publication results. The virtual displays
-only preview and cancel a deployment.
+paths were tested with simulated publication results. The 2A display tests
+only previewed and canceled deployment. The 3A tests exercise the writer.
 
 ## Rules, configuration and trust filters at 2B
 
@@ -220,16 +223,90 @@ text. Deploy has its own unsaved changes prompt.
   Session import rejects embedded NULs in editor records to prevent a hidden
   suffix from being lost when passing text through GTK.
 
+## Deployment and rollback at 3A
+
+### Behavior kept
+
+- The store keeps the entire edit history for session saves. A worker calls
+  `pending_resources` on each new draft. The title, Deploy action and quit
+  check use its cached answer so edits that cancel out leave a clean window.
+  A planning error leaves the work protected.
+- A single writer reservation covers planning, confirmation, publication,
+  the decision and the published trust refresh. A worker calls
+  `deployment_plan` before preview and again after confirmation. Empty plans
+  skip the archive, service and countdown. The backend rechecks its snapshots
+  under the policy lock before writing.
+- The preview includes only planned resources. Review the previous and new
+  configuration, filter and rules in separate searchable panes with unchanged
+  context. The GUI uses `similar`, the same line comparator as PyO3. Duplicates,
+  moves, whitespace, empty lines and missing final newlines remain visible.
+  The trust rows identify effective changes by path and source.
+- Save As writes the requested tar.gz before the automatic backup. The
+  manifest is `fapolicy_backup_manifest.txt` in the application configuration
+  directory. Its absence selects `/var/lib/fapolicyd` and `/etc/fapolicyd`.
+  Archive members omit the leading slash. The application data directory
+  holds the last three automatic `Fapolicyd_Backup_*.tgz` archives. Failure
+  of the automatic copy is logged and deployment proceeds, as in Python.
+  The backend independently creates recovery material for its transaction.
+- Use `deploy_with_service(draft, false)` for publication. The backend stops
+  and restarts a running daemon, and leaves a stopped service inactive. Keep
+  promotes the deployed snapshot and clears pending edits. No, Escape, closing
+  the decision window or reaching 30 seconds invokes
+  `deploy_with_service(checkpoint, true)` on the exact pre-edit checkpoint.
+  Its shared journal records original bytes and which paths were absent.
+  The earlier forward call on the checkpoint could return success without
+  restoring any files. PR #1157's Python binding already uses explicit rollback.
+- Keep and rollback refresh published trust from LMDB against the previous
+  inventory. After rollback the GUI privately replays the saved queue and
+  swaps the base and draft together. A delayed publication or a read failure
+  produces a warning. A replay failure leaves the queue available for export.
+  Show native checker output, source locations, local-grammar warnings and
+  recovery paths. Editing the corresponding document clears its stale native
+  checker notice.
+
+### Deliberate differences from Python
+
+- The unsaved editor prompt identifies the affected document and explains
+  that unstaged text stays in the editor and is excluded from deployment.
+  The confirmation explains that a stopped service will remain stopped.
+  Start, Stop and Deploy are disabled during the flow to avoid competing
+  service requests. A progress notification covers the write. Success is
+  reported after the user's decision and the state transition so a rollback
+  failure cannot appear alongside an earlier success message.
+- Canceling the requested archive or failing to write it cancels deployment.
+  Python can proceed in both cases. Treat the user's request as a prerequisite
+  so a write never proceeds without the chosen backup.
+- The Rust writer uses private temporary
+  files, finishes and synchronizes the archive before publishing it and
+  preserves an existing destination on failure. It rejects unsafe destinations
+  including symlinks, source overlap, policy paths, the manifest and automatic
+  backup names in the rotation directory. Blank manifest lines are ignored.
+  Broken or empty manifests fail to avoid backing up the wrong files.
+  Automatic archives stay in the data directory
+  without a fallback to a shared temporary directory. Rotation only considers
+  regular files with timestamped names and runs after a successful save.
+  This protects unrelated files and retains previous backups if the new
+  archive fails.
+- Diff panes mark changes in bold and label CRLF and lone CR explicitly to
+  expose differences that GTK would otherwise render identically. A monotonic
+  timer rejects late Keep clicks even when the main loop was delayed.
+- After partial publication, a failed rollback or failed reconciliation,
+  preserve session export and require a fresh load before another deployment.
+  This prevents a subsequent write from using a checkpoint that no longer
+  agrees with the backend journal. Check the recovery path and service status
+  before reloading. A failed restart can leave the service stopped and the new
+  files on disk.
+
 ## Inherited screens and controls
 
 The following descriptions document the recovered implementation. Earlier timing
 figures and tests are historical. Checkpoint 1A exercised Cache Stats and the
 syslog identity view. Checkpoint 1B covered startup and shutdown for all routes.
-Deployment and profiling remain separate checkpoints.
+Profiling remains a separate checkpoint.
 
 The main window uses menu sensitivity rules (root/PROF_UI_ENABLE/`/tmp/prof_ui_enable` for the
 profiler, audit/stats features, daemon start/stop by status and root), `*` title marker
-while changesets are undeployed, Deploy enabled only when dirty, unapplied-changes prompt
+while effective edits are pending, Deploy enabled only when dirty, unapplied-changes prompt
 on close/quit, unsaved-page prompt on navigation, 5 s auto-dismiss toast (errors persist),
 5 s daemon poll (`DISABLE_DAEMON_MONITORING`), session file filters, load failure dialog
 with exit status 1.
@@ -239,10 +316,6 @@ progress, modification dates and selection details. The Changes column appears
 only while trust edits have an effect. Pending deletes cannot be edited again.
 Missing files require confirmation before removal. Read errors and unverifiable
 entries remain distinguishable from missing files.
-
-The Deploy dialog offers a preview, optional archive and a 30-second countdown.
-Keep the controls isolated until checkpoint 3A switches to the service-aware
-backend transaction and tests Keep, timeout, close and Revert.
 
 ## Policy analysis at 1A
 
@@ -324,22 +397,6 @@ web link.
 - Images are scaled with gdk-pixbuf and `gdk::Texture::for_pixbuf`, which GTK 4.20
   deprecates; revisit if the GTK floor ever moves that far.
 
-### Deploy: deliberate differences
-
-- If the requested "Save As..." archive cannot be written, nothing is deployed (Python
-  ignored the failure). Cancelling the file chooser still deploys, as before.
-- Partially written archives are removed when a backup fails.
-- fapolicyd is started again even if writing the configuration failed, so a failed
-  deploy does not leave the daemon stopped.
-- Trust changes are listed as net changes (last action per path wins) rather than one
-  row per action in every changeset.
-- One details window per document shows removed (-) and added (+) lines; Python
-  showed two lists. Lines that only moved are not reported, like `filter_*_diff`
-  intended (that code skipped entries because it removed items while iterating).
-- New "Deploying changes..." toast while fapolicyd restarts (up to ~30 s); Deploy is
-  disabled meanwhile. Escape closes the details and countdown windows.
-- Backups are written with the `tar` and `flate2` crates; no `tar` binary is needed.
-
 ### Deliberate differences in session and draft handling
 
 - A single ordered queue and revision checks prevent older workers from replacing
@@ -382,13 +439,10 @@ web link.
   Check fragment boundaries when repairing malformed input. The load failure
   dialog shared with Python still mentions the trust database and rules even
   when a configuration or filter read fails. Consult the log for the cause.
-- **Preview.** The inherited confirmation dialog still offers Yes on an
-  invalid draft. The existing text preview can miss moves and duplicates.
-  Cancel the preview. The direct profiler rule writer also needs replacement
-  with the active session's reload operation before use.
-- **3A and 3B** — Use `deploy_with_service` with explicit rollback. Let the
-  profiler create its own log and manage cancellation, reload and restoration.
-  Upstream now bounds FIFO writes and waits for daemon readiness.
+- **3B** — Replace the inherited direct profiler rule writer with the active
+  session's reload operation. Let the profiler create its own log and manage
+  cancellation, reload and restoration. Upstream bounds FIFO writes and
+  waits for daemon readiness.
 - **4A and 4B** — Complete event and administration workflows, Help, icon and
   shortcut checks, file logging and translation extraction. Keep the existing
   Python catalogs unchanged.
@@ -406,6 +460,8 @@ tests for all three editors, trust editing, preview cancellation and session
 recovery. A separate offline probe runs the GUI models and upstream file writer
 in a new guest with temporary `/etc` and `/tmp` for each filter selection.
 It checks exact bytes, file presence and rejection of invalid publication plans.
-The recovered `devtools/fake-systemd` and `devtools/fake-fapolicyd` helpers are
-for future disposable-guest integration tests. Never install them over live
-system files. No service operation is needed to run the model tests.
+The separate deployment harness uses a private implementation of
+`org.freedesktop.systemd1` with a synthetic LMDB publisher. The transaction
+probe checks partial writes, stale input and a simulated native checker
+refusal. Both use disposable mounts. The original development helpers
+remain unchanged. Never install test helpers over live system files.

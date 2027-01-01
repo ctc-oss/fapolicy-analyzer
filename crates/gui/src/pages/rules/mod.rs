@@ -248,6 +248,9 @@ impl RulesAdminPage {
     }
 
     fn on_edited(&self) {
+        self.ctx()
+            .store
+            .clear_check(crate::store::PolicyCheck::Rules);
         self.invalidate();
         self.update_dirty_state();
     }

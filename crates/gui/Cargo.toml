@@ -36,6 +36,9 @@ rayon = "1.5"
 # pre-deploy backups of fapolicyd's data (fapd_dbase.py used Python's tarfile)
 tar = "0.4"
 flate2 = "1"
+tempfile = "3.3"
+# Match the ordered line diff used by the existing PyO3 bindings.
+similar = "2.1"
 
 fapolicy-analyzer = { path = "../analyzer" }
 fapolicy-app = { path = "../app" }
@@ -43,9 +46,6 @@ fapolicy-daemon = { path = "../daemon" }
 fapolicy-rules = { path = "../rules" }
 fapolicy-trust = { path = "../trust" }
 fapolicy-util = { path = "../util" }
-
-[dev-dependencies]
-tempfile = "3.3"
 
 [features]
 default = []

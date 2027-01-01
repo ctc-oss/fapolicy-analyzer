@@ -130,6 +130,8 @@ impl Daemon {
             return;
         }
 
+        // Serialize manual controls with deployment and rollback.
+        let _reservation = store.mutation().await;
         let handle = self.handle.clone();
         let result = gio::spawn_blocking(move || match command {
             Command::Start => handle.start(),

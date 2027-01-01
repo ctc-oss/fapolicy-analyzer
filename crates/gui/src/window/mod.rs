@@ -122,7 +122,7 @@ impl MainWindow {
         let win = self.downgrade();
         let deploy = deploy.with_sensitivity(move || {
             let deploying = win.upgrade().is_some_and(|w| w.imp().deploying.get());
-            store.state().is_dirty() && !deploying
+            store.state().can_deploy() && !deploying
         });
         ActionGroups::new().with_group("actions", [deploy])
     }
@@ -175,7 +175,7 @@ impl MainWindow {
             .ctx
             .get()
             .is_some_and(|ctx| ctx.daemon.control_permitted());
-        let (start, stop) = status.controls_enabled(permitted);
+        let (start, stop) = status.controls_enabled(permitted && !self.imp().deploying.get());
         self.action_set_enabled("win.fapd-start", start);
         self.action_set_enabled("win.fapd-stop", stop);
     }
@@ -315,10 +315,13 @@ impl MainWindow {
         }
         imp.toolbar.refresh_sensitivity();
 
+        let ctx = self.ctx();
+        self.show_daemon_status(ctx.store.state().daemon_status);
         let unsaved = self.unsaved_page();
-        deploy::deploy_changesets(self, &self.ctx().store, unsaved).await;
-
+        deploy::deploy_changesets(self, &ctx.store, unsaved).await;
+        let status = ctx.daemon.refresh(&ctx.store).await;
         imp.deploying.set(false);
+        self.show_daemon_status(status);
         imp.toolbar.refresh_sensitivity();
     }
 

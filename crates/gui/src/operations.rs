@@ -21,7 +21,7 @@ use std::sync::Arc;
 use gtk::gio;
 
 use crate::i18n::tr;
-use crate::store::{Action, Changeset, NotificationKind, Store, SystemState};
+use crate::store::{Action, Changeset, Draft, NotificationKind, Store, SystemState};
 
 /// Wait for all requests ahead of this one without keeping a store borrow.
 pub(crate) async fn idle(store: &Store) {
@@ -61,8 +61,8 @@ pub(crate) async fn try_apply_locked(
         (state.revision, state.system.clone())
     };
     let base = base.ok_or_else(|| "no system loaded".to_owned())?;
-    let (system, changesets) = gio::spawn_blocking(move || {
-        draft(&base, &changesets).map(|candidate| (candidate, changesets))
+    let (candidate, changesets) = gio::spawn_blocking(move || {
+        draft(&base, &changesets).map(|candidate| (Draft::new(candidate), changesets))
     })
     .await
     .map_err(|_| "apply worker panicked".to_owned())??;
@@ -72,7 +72,7 @@ pub(crate) async fn try_apply_locked(
     store.dispatch(Action::ChangesetsApplied {
         revision,
         changesets,
-        system,
+        draft: candidate,
     });
     Ok(())
 }
@@ -97,7 +97,7 @@ fn draft(base: &SystemState, edits: &[Changeset]) -> Result<SystemState, String>
         })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Decision {
     Keep,
     Revert,
@@ -172,14 +172,16 @@ async fn finish_with(
     if let Some(warning) = warning {
         log::warn!("{warning}");
         store.notify_user(warning, NotificationKind::Warn);
+    } else {
+        log::info!("System Trust refresh confirmed after {decision:?}");
     }
     let replay = if let Some(edits) = pending {
         let base = checkpoint.clone();
-        let result = gio::spawn_blocking(move || draft(&base, &edits))
+        let result = gio::spawn_blocking(move || draft(&base, &edits).map(Draft::new))
             .await
             .unwrap_or_else(|_| Err("replay worker panicked".to_owned()));
         match result {
-            Ok(candidate) => Some(Arc::new(candidate)),
+            Ok(candidate) => Some(candidate),
             Err(error) => {
                 let message = tr("The previous files were restored, but the pending edits could not be reapplied. Save your edits separately and reload the system. {error}")
                     .replace("{error}", &error);
@@ -216,7 +218,7 @@ mod tests {
     fn loaded() -> Store {
         let store = Store::new();
         store.dispatch(Action::SystemLoaded(
-            SystemState::empty(&Default::default()),
+            SystemState::empty(&Default::default()).into(),
         ));
         store
     }

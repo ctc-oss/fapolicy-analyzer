@@ -216,6 +216,11 @@ impl TextAdminPage {
     }
 
     fn on_edited(&self) {
+        if self.doc() == TextDoc::Config {
+            self.ctx()
+                .store
+                .clear_check(crate::store::PolicyCheck::Config);
+        }
         self.invalidate();
         self.ctx().navigator.refresh_toolbar();
     }
@@ -347,7 +352,9 @@ impl Page for TextPage {
     }
 
     fn unsaved_changes(&self) -> Option<UnsavedChanges> {
-        // the Python main window used the config text for both pages
-        self.0.is_dirty().then_some(UnsavedChanges::Config)
+        self.0.is_dirty().then_some(match self.0.doc() {
+            TextDoc::Config => UnsavedChanges::Config,
+            TextDoc::Filter => UnsavedChanges::Filter,
+        })
     }
 }

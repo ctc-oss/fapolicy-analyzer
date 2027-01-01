@@ -50,9 +50,17 @@ impl NotificationKind {
     }
 }
 
+/// A native checker failure only describes the input it examined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyCheck {
+    Config,
+    Rules,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
     pub id: NotificationId,
     pub text: String,
     pub kind: NotificationKind,
+    pub check: Option<PolicyCheck>,
 }

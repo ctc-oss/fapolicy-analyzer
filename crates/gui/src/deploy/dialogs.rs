@@ -17,15 +17,13 @@
 //! details (the rules/config/filter difference dialogs) and the keep-or-revert
 //! countdown (deploy_revert_dialog.py).
 
-use std::cell::Cell;
-use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
 
-use super::summary::{ChangeRow, DeploySummary, Document, TextDiff};
+use super::summary::{ChangeRow, DeploySummary, Document, Side, TextDiff};
 use crate::i18n::tr;
 
 /// Seconds before an unanswered "Keep these changes?" reverts (`cancel_time`).
@@ -152,7 +150,7 @@ impl ConfirmDeploymentDialog {
             .build();
         let imp = dialog.imp();
         imp.message.set_text(&glade_text(
-            "Are you sure you wish to deploy your changes\n                  to the fapolicyd?\n                  This will update fapolicyd and restart the service.\n                ",
+            "Are you sure you wish to deploy your changes\n                  to the fapolicyd?\n                  The service will restart only if it is running.\n                ",
         ));
         imp.save_state.set_label(Some(&glade_text(
             "\"Save As...\" fapolicyd data and\n                      configuration to archive prior to deployment.\n                    ",
@@ -268,43 +266,110 @@ fn text_column(
     column
 }
 
-/// Close a plain window with Escape, as GtkDialog did.
-/// Added (+) and removed (-) lines of one document, colored.
-pub fn show_diff(parent: &impl IsA<gtk::Window>, document: Document, diff: &TextDiff) {
-    let buffer = gtk::TextBuffer::new(None);
-    let added = buffer.create_tag(Some("added"), &[("foreground", &"#008000")]);
-    let removed = buffer.create_tag(Some("removed"), &[("foreground", &"#D8000C")]);
-
-    let mut end = buffer.end_iter();
-    let mut insert = |prefix: &str, line: &str, tag: Option<&gtk::TextTag>| match tag {
-        Some(tag) => buffer.insert_with_tags(&mut end, &format!("{prefix}{line}\n"), &[tag]),
-        None => buffer.insert(&mut end, &format!("{prefix}{line}\n")),
-    };
-    for line in &diff.removed {
-        insert("-", line, removed.as_ref());
-    }
-    for line in &diff.added {
-        insert("+", line, added.as_ref());
-    }
-
+/// The two panes preserve source order and can be searched independently.
+/// Mark changed lines in bold, so the preview works with a dark theme too.
+fn diff_pane(heading: &str, diff: &TextDiff, side: Side) -> gtk::Box {
+    let label = gtk::Label::builder()
+        .label(tr(heading))
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
+    let search = gtk::SearchEntry::new();
     let view = gtk::TextView::builder()
-        .buffer(&buffer)
         .editable(false)
         .cursor_visible(false)
         .monospace(true)
         .left_margin(8)
         .top_margin(8)
         .build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&view)
+        .has_frame(true)
+        .overlay_scrolling(false)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    let pane = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    pane.append(&label);
+    pane.append(&search);
+    pane.append(&scroll);
+
+    let diff = diff.clone();
+    let buffer = view.buffer();
+    let emphasis = buffer.create_tag(Some("changed"), &[("weight", &700)]);
+    let render = move |query: &str| {
+        let rows = diff.pane(side, query);
+        buffer.set_text(&rows.text);
+        if let Some(tag) = &emphasis {
+            for range in rows.emphasis {
+                if let (Ok(start), Ok(end)) = (i32::try_from(range.start), i32::try_from(range.end))
+                {
+                    buffer.apply_tag(
+                        tag,
+                        &buffer.iter_at_offset(start),
+                        &buffer.iter_at_offset(end),
+                    );
+                }
+            }
+        }
+        // GtkTextView defers scrolling to a mark until the layout is ready.
+        if let Ok(offset) = i32::try_from(rows.first_change) {
+            buffer.place_cursor(&buffer.iter_at_offset(offset));
+            view.scroll_to_mark(&buffer.get_insert(), 0.0, true, 0.0, 0.25);
+        }
+    };
+    render("");
+    search.connect_search_changed(move |entry| render(&entry.text()));
+    pane
+}
+
+pub fn show_diff(parent: &impl IsA<gtk::Window>, document: Document, diff: &TextDiff) {
+    let (title, previous, new) = match document {
+        Document::Rules => ("Rule Differences", "Previous Rules", "New Rules"),
+        Document::Config => ("Config Differences", "Previous Config", "New Config"),
+        Document::Filter => ("Trust Filter Differences", "Previous Filter", "New Filter"),
+    };
+    let panes = gtk::Box::builder()
+        .homogeneous(true)
+        .spacing(12)
+        .vexpand(true)
+        .build();
+    panes.append(&diff_pane(previous, diff, Side::Previous));
+    panes.append(&diff_pane(new, diff, Side::New));
+    let close = gtk::Button::builder()
+        .label(crate::strings::ok())
+        .halign(gtk::Align::End)
+        .action_name("window.close")
+        .build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    content.append(&panes);
+    content.append(&close);
     let window = gtk::Window::builder()
-        .title(document.details_title())
+        .title(tr(title))
         .transient_for(parent)
         .modal(true)
-        .default_width(640)
-        .default_height(400)
-        .child(&gtk::ScrolledWindow::builder().child(&view).build())
+        .destroy_with_parent(true)
+        .default_width(940)
+        .default_height(600)
+        .child(&content)
+        .focus_widget(&close)
         .build();
     crate::dialogs::close_on_escape(&window);
     window.present();
+}
+
+fn seconds_left(seconds: u32, elapsed: Duration) -> u32 {
+    seconds.saturating_sub(u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX))
 }
 
 /// "Keep these changes?" with a countdown; resolves to `true` to keep. Closing
@@ -352,6 +417,7 @@ pub async fn keep_changes(parent: &impl IsA<gtk::Window>, seconds: u32) -> bool 
     content.append(&buttons);
 
     let window = gtk::Window::builder()
+        .title(tr("Keep these changes?"))
         .transient_for(parent)
         .modal(true)
         .resizable(false)
@@ -360,10 +426,14 @@ pub async fn keep_changes(parent: &impl IsA<gtk::Window>, seconds: u32) -> bool 
         .build();
     crate::dialogs::close_on_escape(&window);
 
+    // A delayed main-loop tick must not extend the Keep deadline. Check it
+    // again on the affirmative action in case that event beats the timer.
+    let start = Instant::now();
+    let left = move || seconds_left(seconds, start.elapsed());
     let (tx, rx) = async_channel::bounded::<bool>(1);
     let send = tx.clone();
     yes.connect_clicked(move |_| {
-        let _ = send.try_send(true);
+        let _ = send.try_send(left() > 0);
     });
     let send = tx.clone();
     no.connect_clicked(move |_| {
@@ -372,37 +442,39 @@ pub async fn keep_changes(parent: &impl IsA<gtk::Window>, seconds: u32) -> bool 
     let send = tx.clone();
     window.connect_close_request(move |_| {
         let _ = send.try_send(false);
-        glib::Propagation::Proceed
-    });
-
-    // The countdown stops itself on the next tick once an answer is in.
-    let answered = Rc::new(Cell::new(false));
-    let left = Cell::new(seconds);
-    let finished = Rc::clone(&answered);
-    glib::timeout_add_local(Duration::from_secs(1), move || {
-        if finished.get() {
-            return glib::ControlFlow::Break;
-        }
-        let remaining = left.get().saturating_sub(1);
-        left.set(remaining);
-        if remaining == 0 {
-            let _ = tx.try_send(false);
-            return glib::ControlFlow::Break;
-        }
-        set_countdown(remaining);
-        glib::ControlFlow::Continue
+        glib::Propagation::Stop
     });
 
     window.present();
+    let timer = glib::timeout_add_local(Duration::from_secs(1), move || {
+        let remaining = left();
+        if remaining == 0 {
+            let _ = tx.try_send(false);
+        } else {
+            set_countdown(remaining);
+        }
+        glib::ControlFlow::Continue
+    });
     let keep = rx.recv().await.unwrap_or(false);
-    answered.set(true);
+    timer.remove();
     window.destroy();
     keep
 }
 
 #[cfg(test)]
 mod tests {
-    use super::glade_text;
+    use super::{glade_text, seconds_left, Duration, REVERT_SECONDS};
+
+    #[test]
+    fn delayed_ticks_do_not_extend_the_revert_deadline() {
+        assert_eq!(REVERT_SECONDS, 30);
+        for (millis, left) in [(0, 30), (8500, 22), (29999, 1), (30000, 0), (61000, 0)] {
+            assert_eq!(
+                seconds_left(REVERT_SECONDS, Duration::from_millis(millis)),
+                left
+            );
+        }
+    }
 
     #[test]
     fn glade_text_normalizes_indentation() {

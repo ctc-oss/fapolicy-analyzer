@@ -151,7 +151,7 @@ fn load() -> Result<Loaded, LoadError> {
 
 fn main_window(app: &gtk::Application, options: &Options, loaded: Loaded) -> MainWindow {
     let store = Store::new();
-    store.dispatch(Action::SystemLoaded(loaded.system));
+    store.dispatch(Action::SystemLoaded(loaded.system.into()));
     let trust = TrustChecker::new(&store);
     let profiler = ProfilerService::new(&store);
     // A running profiling session puts fapolicyd back before the app exits.

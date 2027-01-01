@@ -135,6 +135,7 @@ pub enum PageRequest {
 pub enum UnsavedChanges {
     Rules,
     Config,
+    Filter,
 }
 
 /// A main content page.

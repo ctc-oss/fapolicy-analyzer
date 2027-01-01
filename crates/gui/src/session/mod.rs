@@ -344,7 +344,7 @@ mod tests {
     fn loaded_store() -> Store {
         let store = Store::new();
         let state = crate::store::SystemState::empty(&Default::default());
-        store.dispatch(crate::store::Action::SystemLoaded(state));
+        store.dispatch(crate::store::Action::SystemLoaded(state.into()));
         store
     }
 

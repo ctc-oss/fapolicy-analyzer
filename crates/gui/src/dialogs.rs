@@ -70,7 +70,7 @@ pub async fn discard_unapplied_changes(parent: &impl IsA<gtk::Window>) -> bool {
 pub async fn discard_unsaved_page(parent: &impl IsA<gtk::Window>, kind: UnsavedChanges) -> bool {
     let text = match kind {
         UnsavedChanges::Rules => strings::unsaved_rules_navigate_text(),
-        UnsavedChanges::Config => strings::unsaved_config_navigate_text(),
+        UnsavedChanges::Config | UnsavedChanges::Filter => strings::unsaved_config_navigate_text(),
     };
     confirm(
         parent,

@@ -33,7 +33,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 pub use changeset::{Changeset, TrustActionKind, TrustChanges, TrustEdit};
-pub use notification::{Notification, NotificationId, NotificationKind};
+pub use notification::{Notification, NotificationId, NotificationKind, PolicyCheck};
 pub use profiler::{ProfilerAction, ProfilerPhase, ProfilerState};
 pub(crate) use serial::Mutation;
 pub use stats::{StatsAction, StatsState};
@@ -44,6 +44,30 @@ use crate::daemon::FapdStatus;
 /// Loaded fapolicy system state (`fapolicy_app::app::State`).
 pub type SystemState = fapolicy_app::app::State;
 
+/// Worker result. The journal lock may be held across a service operation,
+/// so toolbar and close handlers only read this cached answer.
+pub struct Draft {
+    system: Arc<SystemState>,
+    pending: bool,
+}
+
+impl Draft {
+    pub(crate) fn new(system: SystemState) -> Self {
+        let pending = match fapolicy_app::sys::pending_resources(&system) {
+            Ok(resources) => !resources.is_empty(),
+            Err(error) => {
+                // Protect pending work and let the full plan explain the failure.
+                log::warn!("Could not determine pending changes: {error}");
+                true
+            }
+        };
+        Self {
+            system: Arc::new(system),
+            pending,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AppState {
     /// Current system state, including applied changesets. `None` until loaded.
@@ -53,6 +77,10 @@ pub struct AppState {
     pub checkpoint: Option<Arc<SystemState>>,
     /// Changesets applied since the checkpoint and not yet deployed.
     pub changesets: Vec<Changeset>,
+    pending: bool,
+    /// The disk or journal may have advanced without a matching checkpoint.
+    /// Keep the session exportable, but require a fresh load before writing.
+    recovery_required: bool,
     /// Advances only for complete changes to the draft or its base.
     pub revision: u64,
     /// Pending notifications, oldest first. The toast shows the first.
@@ -69,32 +97,40 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Whether there are changesets that have not been deployed.
+    /// Whether the draft differs from the published resources. Session
+    /// history also includes edits that cancel each other out.
     pub fn is_dirty(&self) -> bool {
-        !self.changesets.is_empty()
+        self.pending || self.recovery_required
+    }
+
+    pub fn can_deploy(&self) -> bool {
+        self.pending && !self.recovery_required
     }
 }
 
 pub enum Action {
     /// Initial system load finished.
-    SystemLoaded(SystemState),
-    /// A page applied changes; `system` already reflects them.
+    SystemLoaded(Arc<SystemState>),
+    RecoveryRequired,
+    /// A page applied changes. The draft already reflects them.
     ChangesetsApplied {
         revision: u64,
         changesets: Vec<Changeset>,
-        system: SystemState,
+        draft: Draft,
     },
     /// One transition, after publication refresh and any required replay.
     Publication {
         revision: u64,
         checkpoint: Arc<SystemState>,
         /// None on Keep. On Revert retain the entire queue and its replayed draft.
-        replay: Option<Arc<SystemState>>,
+        replay: Option<Draft>,
     },
     AddNotification {
         text: String,
         kind: NotificationKind,
+        check: Option<PolicyCheck>,
     },
+    ClearCheck(PolicyCheck),
     RemoveNotification(NotificationId),
     DaemonStatusChanged(FapdStatus),
     Trust(TrustAction),
@@ -106,22 +142,33 @@ pub enum Action {
 pub fn reduce(state: &mut AppState, action: Action) {
     match action {
         Action::SystemLoaded(system) => {
-            let system = Arc::new(system);
+            state.recovery_required = false;
             state.checkpoint = Some(Arc::clone(&system));
             state.system = Some(system);
             state.changesets.clear();
+            state.pending = false;
             state.revision += 1;
         }
         Action::ChangesetsApplied {
             revision,
             changesets,
-            system,
+            draft,
         } => {
             if state.revision != revision {
                 return;
             }
+            let config = changesets
+                .iter()
+                .any(|c| matches!(c, Changeset::DaemonConfig(_)));
+            let rules = changesets.iter().any(|c| matches!(c, Changeset::Rules(_)));
+            state.notifications.retain(|n| match n.check {
+                Some(PolicyCheck::Config) => !config,
+                Some(PolicyCheck::Rules) => !rules,
+                None => true,
+            });
             state.changesets.extend(changesets);
-            state.system = Some(Arc::new(system));
+            state.pending = draft.pending;
+            state.system = Some(draft.system);
             state.revision += 1;
         }
         Action::Publication {
@@ -135,16 +182,26 @@ pub fn reduce(state: &mut AppState, action: Action) {
             if replay.is_none() {
                 state.changesets.clear();
             }
-            state.system = Some(replay.unwrap_or_else(|| Arc::clone(&checkpoint)));
+            state.pending = replay.as_ref().is_some_and(|draft| draft.pending);
+            state.system =
+                Some(replay.map_or_else(|| Arc::clone(&checkpoint), |draft| draft.system));
             state.checkpoint = Some(checkpoint);
             state.revision += 1;
         }
-        Action::AddNotification { text, kind } => {
+        Action::RecoveryRequired => state.recovery_required = true,
+        Action::ClearCheck(check) => state.notifications.retain(|n| n.check != Some(check)),
+        Action::AddNotification { text, kind, check } => {
+            if check.is_some() {
+                state.notifications.retain(|n| n.check != check);
+            }
             let id = NotificationId(state.next_notification_id);
             state.next_notification_id += 1;
-            state
-                .notifications
-                .push_back(Notification { id, text, kind });
+            state.notifications.push_back(Notification {
+                id,
+                text,
+                kind,
+                check,
+            });
         }
         Action::RemoveNotification(id) => state.notifications.retain(|n| n.id != id),
         Action::DaemonStatusChanged(status) => state.daemon_status = status,
@@ -232,11 +289,23 @@ impl Store {
         self.dispatch(Action::AddNotification {
             text: text.into(),
             kind,
+            check: None,
         });
         if self.0.dispatching.get() {
             return None;
         }
         self.state().notifications.back().map(|n| n.id)
+    }
+
+    pub(crate) fn clear_check(&self, check: PolicyCheck) {
+        if self
+            .state()
+            .notifications
+            .iter()
+            .any(|n| n.check == Some(check))
+        {
+            self.dispatch(Action::ClearCheck(check));
+        }
     }
 
     fn notify(&self) {
@@ -313,6 +382,7 @@ mod tests {
         Action::AddNotification {
             text: text.to_string(),
             kind: NotificationKind::Info,
+            check: None,
         }
     }
 
@@ -441,7 +511,10 @@ mod tests {
             Action::Publication {
                 revision: 0,
                 checkpoint: checkpoint.clone(),
-                replay: Some(draft.clone()),
+                replay: Some(Draft {
+                    system: draft.clone(),
+                    pending: true,
+                }),
             },
         );
         assert!(state.is_dirty());
@@ -462,9 +535,79 @@ mod tests {
     }
 
     #[test]
+    fn no_op_edits_remain_in_the_session_without_enabling_deploy() {
+        let mut state = AppState::default();
+        let system = || SystemState::empty(&Default::default());
+        reduce(&mut state, Action::SystemLoaded(system().into()));
+        let checkpoint = state.checkpoint.clone().unwrap();
+        for pending in [true, false] {
+            let revision = state.revision;
+            reduce(
+                &mut state,
+                Action::ChangesetsApplied {
+                    revision,
+                    changesets: vec![Changeset::Rules(Default::default())],
+                    draft: Draft {
+                        system: Arc::new(system()),
+                        pending,
+                    },
+                },
+            );
+            assert_eq!(state.is_dirty(), pending);
+            assert!(Arc::ptr_eq(state.checkpoint.as_ref().unwrap(), &checkpoint));
+        }
+        assert_eq!(state.changesets.len(), 2);
+        assert!(!state.is_dirty());
+    }
+
+    #[test]
+    fn failed_recovery_preserves_export_and_blocks_writes_until_reload() {
+        let mut state = AppState::default();
+        let system = || Arc::new(SystemState::empty(&Default::default()));
+        reduce(&mut state, Action::SystemLoaded(system()));
+        reduce(&mut state, Action::RecoveryRequired);
+        reduce(
+            &mut state,
+            Action::ChangesetsApplied {
+                revision: 1,
+                changesets: vec![Changeset::Rules(Default::default())],
+                draft: Draft {
+                    system: system(),
+                    pending: true,
+                },
+            },
+        );
+        assert_eq!(state.changesets.len(), 1);
+        assert!(state.is_dirty());
+        assert!(!state.can_deploy());
+        reduce(&mut state, Action::SystemLoaded(system()));
+        assert!(!state.is_dirty());
+        assert!(!state.recovery_required);
+    }
+
+    #[test]
+    fn editing_only_clears_corresponding_native_failures() {
+        let store = Store::new();
+        store.notify_user("preserve this", NotificationKind::Error);
+        for check in [PolicyCheck::Rules, PolicyCheck::Config, PolicyCheck::Rules] {
+            store.dispatch(Action::AddNotification {
+                text: format!("{check:?}"),
+                kind: NotificationKind::Error,
+                check: Some(check),
+            });
+        }
+        store.clear_check(PolicyCheck::Config);
+        assert_eq!(store.state().notifications.len(), 2);
+        store.clear_check(PolicyCheck::Rules);
+        assert_eq!(store.state().notifications.len(), 1);
+        assert_eq!(store.state().notifications[0].text, "preserve this");
+    }
+
+    #[test]
     fn deploy_clears_changesets() {
         let mut state = AppState::default();
         state.changesets.push(Changeset::Rules(Default::default()));
+        state.pending = true;
         assert!(state.is_dirty());
         let checkpoint = Arc::new(SystemState::empty(&Default::default()));
         reduce(
@@ -486,14 +629,17 @@ mod tests {
     fn stale_worker_cannot_overwrite_a_new_system_or_queue() {
         let mut state = AppState::default();
         let system = || SystemState::empty(&Default::default());
-        reduce(&mut state, Action::SystemLoaded(system()));
+        reduce(&mut state, Action::SystemLoaded(system().into()));
         let loaded = state.system.clone().unwrap();
         reduce(
             &mut state,
             Action::ChangesetsApplied {
                 revision: 0,
                 changesets: vec![Changeset::Rules(Default::default())],
-                system: system(),
+                draft: Draft {
+                    system: Arc::new(system()),
+                    pending: true,
+                },
             },
         );
         assert!(Arc::ptr_eq(&loaded, state.system.as_ref().unwrap()));

@@ -96,20 +96,21 @@ pub fn unapplied_changes_text() -> String {
     tr("\nThere are unapplied changes.")
 }
 
-pub fn unsaved_rules_deploy_text() -> String {
-    tr("You have unsaved changes to the rules. If you deploy, your changes will be lost.\n\nWould you like to continue deploying?")
-}
-
-pub fn unsaved_config_deploy_text() -> String {
-    tr("You have unsaved changes to the config. If you deploy, your changes will be lost.\n\nWould you like to continue deploying?")
+pub fn unsaved_deploy_text(editor: &str) -> String {
+    tr("You have unsaved changes in the following editors.\n\n{editors}\n\nThese edits will stay in the editor and will be excluded from this deployment. Would you like to continue?")
+        .replace("{editors}", editor)
 }
 
 pub fn deploy_success() -> String {
     tr("Changes successfully deployed.")
 }
 
-pub fn deploy_error() -> String {
-    tr("An error occurred trying to deploy the changes. Please try again.")
+pub fn deploy_error(detail: &str) -> String {
+    tr("Deployment failed. {error}").replace("{error}", detail)
+}
+
+pub fn revert_error(detail: &str) -> String {
+    tr("Could not finish reverting changes. {error}").replace("{error}", detail)
 }
 
 pub fn revert_success() -> String {
