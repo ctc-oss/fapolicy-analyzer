@@ -149,6 +149,8 @@ GUI Tools to assist with the configuration and management of fapolicyd.
 
 %prep
 %autosetup -n %{name}
+# Keep the Rust GTK4 preview out of Cargo resolution. The gui option controls the Python UI.
+sed -i '/^[[:space:]]*"crates\/gui"/d' Cargo.toml
 tar xzf %{SOURCE1}
 tar xzf %{SOURCE2}
 # Refuse a duplicate instead of silently shadowing a packaged source.
